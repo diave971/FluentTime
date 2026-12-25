@@ -93,9 +93,15 @@ internal static class NavIconDecorator
         bool changed)
     {
         var created = state.Icon is null;
+        // 显式锁定 16×16 避免 NavigationView 模板的 IconBox Viewbox 因字体行框二次缩小；
+        // FluentSystemIcons 自身含约 2px 四周留白，18px 字号下视觉尺寸恰好对齐原生 16px 设置齿轮，
+        // 零和 Margin(-1,1,1,-1) 在保持布局宽高仍为 16×16 的前提下把字形归中到设置齿轮同一轴线。
         state.Icon ??= new FontIcon
         {
-            FontSize = 16,
+            FontSize = FluentSystemIcons.HasBundledFonts ? 18 : 16,
+            Width = 16,
+            Height = 16,
+            Margin = FluentSystemIcons.HasBundledFonts ? new Thickness(-1, 1, 1, -1) : default,
             IsTextScaleFactorEnabled = false
         };
 

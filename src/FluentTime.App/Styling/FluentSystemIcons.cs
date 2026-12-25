@@ -513,17 +513,18 @@ internal static class FluentSystemIcons
         ResolveGlyph(glyph, filled, size);
 
     /// <summary>
-    /// 解析侧边栏一级菜单项对应的 (Regular, Filled) 16px 单色官方矢量字形对。
+    /// 解析侧边栏一级菜单项对应的 (Regular, Filled) 单色官方矢量字形对。
+    /// 侧边栏以 18px 渲染（抵消字体内边距以匹配原生 16px 设置齿轮），对应 20px 光学字形。
     /// </summary>
     public static (string Regular, string Filled) ResolveNavPair(string tag) => tag switch
     {
-        "home" => (ResolveGlyph(Home, false, 16), ResolveGlyph(HomeFilled, true, 16)),
-        "screen" => (ResolveGlyph(Desktop, false, 16), ResolveGlyph(DesktopFilled, true, 16)),
-        "keyboard" => (ResolveGlyph(Keyboard, false, 16), ResolveGlyph(KeyboardFilled, true, 16)),
-        "reports" => (ResolveGlyph(DataBarVertical, false, 16), ResolveGlyph(DataBarVerticalFilled, true, 16)),
-        "achievements" => (ResolveGlyph(Trophy, false, 16), ResolveGlyph(TrophyFilled, true, 16)),
-        "notifications" => (ResolveGlyph(Alert, false, 16), ResolveGlyph(AlertFilled, true, 16)),
-        _ => (ResolveGlyph(Home, false, 16), ResolveGlyph(HomeFilled, true, 16))
+        "home" => (ResolveGlyph(Home, false, 18), ResolveGlyph(HomeFilled, true, 18)),
+        "screen" => (ResolveGlyph(Desktop, false, 18), ResolveGlyph(DesktopFilled, true, 18)),
+        "keyboard" => (ResolveGlyph(Keyboard, false, 18), ResolveGlyph(KeyboardFilled, true, 18)),
+        "reports" => (ResolveGlyph(DataBarVertical, false, 18), ResolveGlyph(DataBarVerticalFilled, true, 18)),
+        "achievements" => (ResolveGlyph(Trophy, false, 18), ResolveGlyph(TrophyFilled, true, 18)),
+        "notifications" => (ResolveGlyph(Alert, false, 18), ResolveGlyph(AlertFilled, true, 18)),
+        _ => (ResolveGlyph(Home, false, 18), ResolveGlyph(HomeFilled, true, 18))
     };
 
     /// <summary>

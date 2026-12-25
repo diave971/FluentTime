@@ -691,7 +691,8 @@ internal sealed class MainShell : Component
         .Resources(r => r
             .Set("NavigationViewContentBackground", FluentThemeResources.NavContentBackground)
             .Set("NavigationViewContentGridBorderBrush", FluentThemeResources.NavContentBorder)
-            .Set("NavigationViewContentGridBorderThickness", new Thickness(0)))
+            .Set("NavigationViewContentGridBorderThickness", new Thickness(0))
+            .Set("NavigationViewItemContentPresenterMargin", new Thickness(4, -2, 8, 0)))
         .BackButtonVisible(NavigationViewBackButtonVisible.Collapsed)
         .IsPaneOpen(paneOpen, setPaneOpen)
         .SelectedTagChanged(tag =>
