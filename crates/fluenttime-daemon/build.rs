@@ -1,4 +1,4 @@
-//! 把图标和版本信息编译进 EchoDaemon.exe 的资源：
+//! 把图标和版本信息编译进 FluentTimeDaemon.exe 的资源：
 //! - `1`   exe 图标（assets/app.ico）
 //! - `101` 托盘图标（assets/tray/tray.ico）
 //! - `102` 夜间托盘图标（assets/tray/tray-night.ico）

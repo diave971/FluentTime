@@ -312,7 +312,7 @@ impl Daemon {
             tray::CMD_RESUME => self.resume(now_unix()),
             tray::CMD_QUIT => {
                 self.shutdown(SysEventKind::DaemonStop);
-                // 「退出 Echo」：界面和仪式卡片也一起关掉
+                // 「退出 FluentTime」：同时关闭主界面窗口
                 close_ui_windows();
                 return true;
             }

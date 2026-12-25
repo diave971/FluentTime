@@ -1,42 +1,56 @@
-# Echo 开发路线图
+# FluentTime 开发路线图
 
-> 2026-12-12 · 当前工作区版本 `0.1.0`，下一目标是能放心连续使用的 Windows 安装版。以下是建议的交付顺序，不代表已经发布或通过实机验收。
+> 当前工作区版本 `0.1.0`。本文仅列出已落地基线以及 `TECH_SPEC.md`、`UI_IMPLEMENTATION.md` 中已确定的演进与验收事项。未实际在真机/沙盒中完成的验证一律标为「待实机验收」。
 
-主页、屏幕使用、键鼠统计、提醒与仪式、周报 / 月报 / 年度回响、成就与节日均有实现。旧计划中的 v0.1–v0.5 是功能阶段，不是发行记录。旧清单可用 `git show 98b18ae:docs/ROADMAP.md` 查看。
+---
 
-**先做 A1。** 删除、暂停、排除必须和用户看到的结果一致。建议分三次交付：
+## 1. 已定型基线（核心内核与工程基础设施）
 
-| 时间安排 | 本轮要交付的结果 |
-|---|---|
-| 首个迭代 | 先修 A1、A2。同步准备安装环境，并在 12 月 15 日前用测试数据验证年度回响（B1）。 |
-| 第二个迭代 | 完成 A3、A4，打出通过安装与升级检查的候选包（B2），冻结新功能。 |
-| 同一候选版连续 7 天 | 完成 B3，期间并行核对 B4。若修复影响采集或存储，换用新候选版重新验证。 |
+以下能力已在当前仓库（`0.1.0`）落地并通过自动化门禁（`scripts\check.ps1`）：
 
-## A · 内测前：让用户能控制自己的记录
+| 阶段 / 模块 | 内容摘要 |
+| --- | --- |
+| **Rust 双进程与 FFI 架构** | `fluenttime-core`（SQLite WAL、统计聚合、日期/时区换算、TOML 配置、IPC 协议、里程碑与报告、导出）、`fluenttime-daemon`（纯单线程 Win32 `FluentTimeDaemon.exe`）、`fluenttime-ffi`（`cdylib` + `csbindgen` 自动生成 `NativeMethods.g.cs`）。 |
+| **Reactor 原生桌面端** | `src/FluentTime.App`（`.NET 10` Native AOT、`Microsoft.UI.Reactor`、`WinAppSDK 2.7.0` 自包含非打包、`Win2D 1.4.0`、零 XAML、零 WebView2、`System.Text.Json` Source Generator）。 |
+| **数据一致性与用户控制** | 安全清库（暂停 → 事务清库 → 后台 `DataReset` → 恢复原状态）、原子配置写盘与后台 `ReloadConfig` 同步、排除名单 / 白名单双模式、SQLite 一致性只读快照 CSV / JSON 导出、后台落盘状态上报。 |
+| **T0 工程基线** | 建立完整仓库基线与 `scripts\Run-Dev.ps1` / `scripts\demo.ps1` / `scripts\check.ps1` 隔离开发与 Native AOT 0 警告门禁。 |
+| **T1 安装、打包与协议注册** | 迁移 `scripts\package.ps1`（`dotnet publish` 联动 Rust 产物输出 `FluentTime-Setup-<版本>.exe`）与 `installer\fluenttime.iss`（新 AppId GUID、`FluentTime.App` AUMID、`HKCU\...\Run\FluentTime` 自启、`fluenttime://` URL 协议注册、随包附带 `LICENSE` 与 `THIRD-PARTY-NOTICES.txt`）。 |
+| **T2 系统通知统一化** | 移除旧 `launch_card` 独立窗口路径，欢迎、早安、收工与里程碑统一通过 Windows 系统 Toast 发出，点击经 `fluenttime://open/...` 唤起对应页面；保留 `ritual_log` 防重与 `notification_log` 记录。 |
+| **T3 技术验证** | 确定胶囊 `AutoSuggestBox`（保持胶囊圆角 + 独立弹层）、原生 `SelectorBar` 替换自绘分段控件、单色 `NavIconDecorator`、`Expander` + `ToggleSwitch` 及底部胶囊 Toast + `UseAnnounce` 的可行方案。 |
+| **T4 应用外壳** | 标题栏胶囊搜索框与 `Ctrl+F` 聚焦、搜索结果锚点直达设置/提醒并短暂高亮、单色导航图标（里程碑改用 `Trophy` 图标）、后台记录 PID/落盘时间收进详情。 |
 
-- [ ] **A1　删除后不再出现旧记录。** [设置页的 `delete_everything`](../crates/echo-ui/src/pages/settings.rs) 会尝试暂停、清库、恢复，但没有发送[后台已实现的 `DataReset`](../crates/echo-daemon/src/events.rs)。先用临时库和模拟管道复现，再按下方流程修复。
-  1. 区分后台确实未运行与管道超时。后台未运行时避免与新实例同时操作数据库。在线时确认暂停成功再清库；事务提交后确认 `DataReset` 成功，清掉界面中的应用名、图标、周报入口等缓存，再恢复原记录状态。已暂停的保留原截止时间。
-  2. 暂停未确认就不清库；清库失败不重置，恢复原状态。清库成功但重置未确认时，明确提示已删除和待恢复的部分，提供重试，不能把这两步当成一次成功。
-  3. 验收：运行中、已暂停、后台未启动、管道超时、数据库写失败都有测试。删除后换应用，跨两次落盘并重启；旧记录不回流，新应用不沿用旧名称或图标，设置保留。
-- [ ] **A2　排除规则可靠生效。** [配置读取](../crates/echo-core/src/config.rs)出错时会回到空排除列表；[界面保存](../crates/echo-ui/src/app.rs)失败后内存值仍可变化。区分首次启动与配置损坏，重载失败保留上次有效规则；没有可信规则时先暂停并提示修复。保存失败回滚界面，后台未确认时标明待同步。验收覆盖文件只读、无效 TOML、后台重启及前台应用当场被排除。
-- [ ] **A3　统计能对得上。** 用合成数据覆盖 04:00 / 04:30 换日、跨周、空闲回溯、暂停、排除与落盘交界。用今天的数据核对主页、屏幕使用和键盘统计，期间结束后再对照报告。总按键数来自 `input_minute`，键位来自 `key_hour`，后者按整小时汇总且没有应用 ID；验证 04:29 / 04:30 的归属，说明旧数据无法精确拆分的范围，不为对齐而保存按键序列。
-- [ ] **A4　写入失败可见、导出一致。** [后台落盘](../crates/echo-daemon/src/app.rs)失败会重试，积压超限会清掉待写批次。让用户知道上次成功写入时间、当前异常与恢复结果。验证短暂锁库后只补写一次；持续失败时不得静默丢弃。CSV / JSON 每次导出在同一已提交快照中读取所有表，标明截止范围；写入中断不能覆盖上次成功导出。
+---
 
-## B · 候选版：在真实 Windows 环境验收
+## 2. UI/UX 现代化与质量收尾（T5 – T9）
 
-- [ ] **B1　验收年度回响。** 按逻辑日验证 12 月 14 日尚未开放、15 日有数据时展示 9 张卡、空库与跨年回看。用同一份合成数据对照页面与导出的单张、整组 PNG，检查数字、应用名、中文字体与深浅色。详见[报告验收](TESTING.md)。
-- [ ] **B2　验证安装与升级。** 在 Windows 上运行 `powershell -NoProfile -File scripts/check.ps1`，再用 Inno Setup 6.3+ 运行 `powershell -NoProfile -File scripts/package.ps1`。按[安装清单](../installer/README.md)在干净的 Win10 1903+ 和 Win11 上验证首次安装、登录自启、Toast 按钮与 `echo://`、带数据覆盖升级、卸载保留 / 删除。ZIP 不替代安装验收。
-- [ ] **B3　补齐后台实测（原 S3）。** 用同一候选安装版验证管理员窗口、UWP、锁屏、睡眠、熄屏、视频及多屏切换。连续采样 1 小时，后台工作集目标 < 8 MB、平均 CPU < 0.1%；再做 7 天日常使用，要求无崩溃、无无法解释的记录缺口或重复。将环境、版本、结果及超标项填入[性能记录](perf.md)。
-- [ ] **B4　公开发布前核对分发内容。** 按[第三方声明](../installer/THIRD-PARTY-NOTICES.txt)核对 Slint（GPL-3.0）、依赖许可和字体。当前构建会嵌入拉丁字体，即使界面回退到微软雅黑 UI；无法确认再分发许可时改用系统字体且不嵌入该文件。确定发行版本，签名并验证两个程序和安装包，复测签名包，附变更说明与已知限制。
+对应 `UI_IMPLEMENTATION.md` 的分阶段交付计划（每项独立验收并通过 `scripts\check.ps1`）：
 
-**发布条件：** A、B 全部通过且有记录，才能把候选版标为正式版。发版走 GitHub Actions（推送 `v*` 标签），安装版每天检查一次更新并在后台静默升级，可在设置里关闭（见[架构约定](ARCHITECTURE.md)「更新」「发版」）；除此之外保持离线、无账号、无遥测。
+| 任务 | 目标与关键交付 | 验收重点 |
+| --- | --- | --- |
+| **T5 反馈与可逆操作** | 新增 `State/ToastStore.cs` 与 `MainShell` 底部居中胶囊 Toast 宿主；支持撤销删除应用限额、移除过滤名单项与排除应用（仅回写单项至最新配置）；输入校验改为字段旁提示；切换空白名单前显式确认；同步补齐根 `DESIGN.md` 的 Toast 规范。 | 连续触发仅留最后一条；键盘可触发撤销；悬停/聚焦不提前消失；页面切换后状态一致。 |
+| **T6 首次说明与主页精简** | 主页新增可关闭首次说明卡（状态存入 SQLite `meta`，并纳入 `export.rs` 的 `KEPT_META_KEYS`）；按新层次精简主页，移除专注守护快捷开关、主页限额列表与“按分类”切换（保留 Rust `notifications.toggle_quick` 命令兼容）。 | 有数据、无数据、后台停止、暂停、超限 5 种状态核验；后台未运行时不宣称已开始记录。 |
+| **T7 逐页 Fluent 2 视觉迁移** | 按「设置 → 提醒与通知 → 屏幕使用与应用详情 → 键鼠 → 报告 → 里程碑」逐页迁移；用原生 `SelectorBar` 替换自绘 `SegmentedSwitchControl`；全部沿用经典 `ScrollViewer` / `ListView<T>` / `GridView<T>` 且不嵌套。 | 设置保留自定义时区/换日/空闲值；提醒展开态刷新不丢失；屏幕页返回保留筛选与滚动位置；键鼠键位几何不变；报告 PNG 导出与分享脱敏复测；隐藏里程碑不泄露名称。 |
+| **T8 文档重写与旧残留清理** | 按 FluentTime 定位重写 `docs/PRODUCT.md`、`docs/ROADMAP.md`，将 `docs/DESIGN.md` 改为指向外层根目录 `DESIGN.md` 的短说明，更新 `docs/ARCHITECTURE.md`、`docs/TESTING.md`、`docs/perf.md`、`docs/spikes.md`、工作流及源码过期注释；保留许可与上游致谢，暂不重命名内部类型/ID（如 `EchoUri`、`first_echo`）。 | 门禁全通过；全仓残留 `Echo` / `echo://` 审计清单清晰区分已清理项与有意保留项。 |
+| **T9 无障碍与收尾验收** | 在隔离数据环境下开展完整真机与无障碍验收。 | 纯键盘走完看今日数据、暂停、设限额、排除、撤销、导出；高对比度、200% DPI 缩放、减少动画、760px 最小宽度；图表文字值与读屏 `AutomationProperties` 完备；深浅色视觉复核。 |
 
-## C · 稳定后：先做本地备份，再增强分享与回顾
+---
 
-| 顺序 | 用户需求 | 第一版边界与验收 |
-|---|---|---|
-| 1. 本地备份与恢复 | 换电脑后，日记还能接着看 | 现有 CSV / JSON 是导出，不是可恢复备份。用 SQLite 一致性快照和带版本的配置备份，恢复前预览日期范围、检查兼容性并保留原库。用空目录恢复后，历史总量、成就、排除规则一致；损坏或高版本备份不能改动原库。 |
-| 2. 分享时隐藏应用信息 | 想分享年报，但不想公开在用什么软件 | 保存前可预览隐藏效果。整组、单张都隐藏应用名称、图标、首字及总结中的应用名，统计总量不变，不改本机历史。 |
-| 3. 往日回响 | 让旧记录值得再打开 | 主页只在有历史时展示一条上周、上月或去年同日的回忆，可跳转对应日期、可关闭；复用本地汇总，不新增采集、评分或通知。 |
+## 3. 发布前实机与分发验收（待实机验收）
 
-每项完成后附测试结果或实机记录再勾选。产品边界见 [PRODUCT.md](PRODUCT.md)，界面规范见 [DESIGN.md](DESIGN.md)。
+在标记正式发行版前，需在真实 Windows 10 1903+ / Windows 11 环境（或 Windows Sandbox / 虚拟机）完成以下检查并留存记录：
+
+- [ ] **安装、自启与协议验收**：通过 `scripts\package.ps1` 构建 `FluentTime-Setup-<版本>.exe`，按 [安装清单](../installer/README.md) 逐项验证全新安装、开始菜单 AUMID（`FluentTime.App`）、注销重登自启、`fluenttime://open/...` 与 `fluenttime://snooze/...` 协议唤起、带数据覆盖升级、卸载保留/清除数据与注册表清理。
+- [ ] **后台采集兼容性与稳定性**：按 [手动验收清单](TESTING.md) 实测管理员窗口（UIPI）、UWP 应用、多显示器、锁屏/熄屏/睡眠与媒体播放延长；连续采样 1 小时并开展 7 天日常稳定性观测，将实测工作集（目标 `< 8 MB`）、CPU（目标 `< 0.1%`）、体积与每日写入量记录至 [性能记录](perf.md)。
+- [ ] **分发与许可核对**：复核 `LICENSE`（GPL-3.0-only）与 `THIRD-PARTY-NOTICES.txt`（含上游 `Mystic-Stars/echo`、`Microsoft.UI.Reactor`、`Microsoft Fluent System Icons`、WinAppSDK/Win2D、SQLite 与 Rust 依赖声明）；在确定正式发布仓库后对齐 `crates/fluenttime-core/src/update.rs` 的发布地址与安装包命名规则，并完成可执行文件及安装包的代码签名验证。
+
+---
+
+## 4. 本期明确不做的项
+
+依据 `UI_IMPLEMENTATION.md` §1 已定决策，下列内容不在当前版本范围内：
+
+| 项 | 决策 |
+| --- | --- |
+| **独立仪式卡片小窗（`--card`）** | 本期统一使用 Windows 系统 Toast 通知，不再维护独立浮窗。 |
+| **应用限额智能默认值（近 7 天日均）** | 本期不做，由用户按需显式设定限额。 |
+| **吉祥物插画与拟人化文案** | 永久放弃，严格坚持纯正 Windows 11 Fluent 2 系统工具风格。 |

@@ -1,6 +1,6 @@
 //! 检查更新的纯逻辑：版本号比较、解析 GitHub Releases 的 JSON、记录上次检查时间。
 //!
-//! 网络请求和安装由界面进程（`Echo.exe --update-check` / 设置页）完成，daemon 只负责按时启动它。
+//! 网络请求和安装由界面进程（`FluentTime.exe --update-check` / 设置页）完成，daemon 只负责按时启动它。
 //! 唯一请求的地址是 GitHub API 的 `releases/latest` 和安装包的下载地址，不上传任何数据。
 
 use std::cmp::Ordering;

@@ -32,7 +32,7 @@ pub fn data_dir() -> io::Result<PathBuf> {
 
 /// 命名管道、命名 Mutex 等进程间对象名字的后缀。
 ///
-/// 没设 [`DATA_DIR_ENV`] 时是空串；设了就是一套独立的 Echo（测试、演示数据），
+/// 没设 [`DATA_DIR_ENV`] 时是空串；设了就是一套独立的 FluentTime 实例（测试、演示数据），
 /// 后缀按数据目录算，保证它不会连上或拦住正在运行的正式实例，例如 `.1a2b3c4d`。
 pub fn instance_suffix() -> String {
     match std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {

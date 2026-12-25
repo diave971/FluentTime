@@ -1,13 +1,7 @@
-//! 仪式卡片小窗的命令行约定（daemon 启动、Echo.exe 解析），以及「安装后第一次运行」的判定。
+//! 仪式通知类型与「安装后第一次运行」的判定。
 //!
-//! ```text
-//! Echo.exe --card morning [--recap 2026-12-11] [--weekly 2026-12-07]
-//! Echo.exe --card wrapup --day 2026-12-11
-//! Echo.exe --card milestone --achievement hundred_days
-//! Echo.exe --card welcome
-//! ```
-//! - `--recap`：昨天没触发收工，早安卡片里补这一天的回顾；
-//! - `--weekly`：周一早安附带的上周周报（那一周的周一）。
+//! 原为独立仪式卡片小窗的命令行约定，FluentTime 本期统一改为 Windows 系统 Toast 通知，
+//! [`CardKind`] 仍用作通知 `tag`、通知历史类别及参数解析标识。
 
 use crate::Db;
 use crate::db::Result;

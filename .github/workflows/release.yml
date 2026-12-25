@@ -1,9 +1,9 @@
-# 发版：推送 v* 标签 → release 构建 → Inno Setup 打包 → 创建 GitHub Release 并上传安装包 → 重新部署官网。
+# 发版：推送 v* 标签 → Native AOT + Rust Release 构建 → Inno Setup 打包 → 创建 GitHub Release 并上传安装包与 SHA256SUMS.txt。
 #
 #   1. 修改根 Cargo.toml 的 [workspace.package] version（或运行 scripts/release.ps1 <版本>）
 #   2. git tag v<版本> && git push origin v<版本>
 #
-# 标签里带 `-`（例如 v0.2.0-beta.1）会发成预发布版本，程序的自动更新和官网都不会使用它。
+# 标签里带 `-`（例如 v0.2.0-beta.1）会发成预发布版本。
 name: release
 
 on:
@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -41,10 +40,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.94"
+          toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
 
       - name: 准备 Inno Setup 与简体中文语言文件
         shell: pwsh
@@ -65,7 +68,7 @@ jobs:
         id: files
         shell: pwsh
         run: |
-          $setup = "dist/Echo-Setup-${{ steps.ver.outputs.version }}.exe"
+          $setup = "dist/FluentTime-Setup-${{ steps.ver.outputs.version }}.exe"
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           "$hash  $(Split-Path $setup -Leaf)" | Out-File -Encoding ascii dist/SHA256SUMS.txt
           "setup=$setup" >> $env:GITHUB_OUTPUT
@@ -77,12 +80,6 @@ jobs:
         run: |
           $ghArgs = @('release', 'create', '${{ github.ref_name }}',
                     '${{ steps.files.outputs.setup }}', 'dist/SHA256SUMS.txt',
-                    '--title', 'Echo ${{ steps.ver.outputs.version }}', '--generate-notes', '--verify-tag')
+                    '--title', 'FluentTime ${{ steps.ver.outputs.version }}', '--generate-notes', '--verify-tag')
           if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
           gh @ghArgs
-
-      - name: 重新部署官网（更新下载链接）
-        if: steps.ver.outputs.prerelease == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run site.yml --ref main

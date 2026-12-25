@@ -1,9 +1,9 @@
-//! `echo://` 协议激活（Toast 按钮）。安装包把 `HKCU\Software\Classes\echo` 注册成
-//! `"{app}\Echo.exe" "%1"`，所以点按钮时 Echo.exe 会收到一个参数，例如：
+//! `fluenttime://` 协议激活（Toast 按钮）。安装包把 `HKCU\Software\Classes\fluenttime` 注册成
+//! `"{app}\FluentTime.exe" "%1"`，所以点按钮时 FluentTime.exe 会收到一个参数，例如：
 //!
 //! ```text
-//! echo://open/home                    打开主窗口某一页（home / screen / keyboard / notifications / settings / report/weekly …）
-//! echo://snooze/sedentary?minutes=10  稍后提醒（Echo.exe 转发成 Request::Snooze 给 daemon，然后直接退出）
+//! fluenttime://open/home                    打开主窗口某一页（home / screen / keyboard / reports / achievements / notifications / settings …）
+//! fluenttime://snooze/sedentary?minutes=10  稍后提醒（FluentTime.exe 转发成 Request::Snooze 给 daemon，然后直接退出）
 //! ```
 //!
 //! 浏览器 / Shell 可能在末尾补 `/`，大小写也可能被改，解析时都容忍。
@@ -26,7 +26,7 @@ pub enum EchoUri {
 }
 
 impl EchoUri {
-    /// 解析命令行参数；不是 `echo://` 或无法识别时返回 `None`。
+    /// 解析命令行参数；不是 `fluenttime://` 或无法识别时返回 `None`。
     pub fn parse(arg: &str) -> Option<Self> {
         let arg = arg.trim().trim_matches('"');
         let head = arg.get(..SCHEME.len())?;

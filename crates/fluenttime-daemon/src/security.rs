@@ -1,7 +1,7 @@
 //! 进程提权状态检测、跨完整性级别的内核对象安全描述符，以及以管理员身份重启。
 //!
-//! 如果用户选择以管理员身份运行 EchoDaemon，命名管道和单实例 Mutex 需要显式把安全描述符设为
-//! 「当前用户可访问 + Medium 完整性标签」，这样标准权限的 `Echo.exe` 和 `--quit` 仍能正常通信。
+//! 如果用户选择以管理员身份运行 FluentTimeDaemon，命名管道和单实例 Mutex 需要显式把安全描述符设为
+//! 「当前用户可访问 + Medium 完整性标签」，这样标准权限的 `FluentTime.exe` 和 `--quit` 仍能正常通信。
 
 use std::ffi::c_void;
 use std::io;
@@ -102,7 +102,7 @@ pub struct SecurityAttrs {
 
 impl SecurityAttrs {
     /// 允许 SYSTEM、管理员组及当前用户完全访问，并将强制完整性标签设为 Medium，
-    /// 使标准权限的 `Echo.exe` / `EchoDaemon.exe --quit` 能与提权后台通信，同时拦截其他用户和低完整性沙箱。
+    /// 使标准权限的 `FluentTime.exe` / `FluentTimeDaemon.exe --quit` 能与提权后台通信，同时拦截其他用户和低完整性沙箱。
     pub fn current_user_medium() -> Option<Self> {
         let sid = current_user_sid()?;
         let sddl = wide(format!(

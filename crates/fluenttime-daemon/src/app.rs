@@ -44,7 +44,7 @@ const META_BOOT: &str = "daemon.boot_ts";
 pub const META_PAUSE: &str = "daemon.paused_until";
 /// 启动后第一次检查更新前等待的秒数
 const UPDATE_FIRST_DELAY: i64 = 10 * 60;
-/// 之后每隔多久启动一次检查（Echo.exe 内部还会按 20 小时节流）
+/// 之后每隔多久启动一次检查（FluentTime.exe 内部还会按 20 小时节流）
 const UPDATE_EVERY: i64 = 6 * 3600;
 
 pub struct Daemon {
@@ -371,7 +371,7 @@ impl Daemon {
         }
     }
 
-    /// 定时启动后台检查更新（实际约一天联网一次，由 Echo.exe 按 update.json 节流）。开发构建不检查。
+    /// 定时启动后台检查更新（实际约一天联网一次，由 FluentTime.exe 按 update.json 节流）。开发构建不检查。
     fn maybe_check_update(&mut self, now: i64) {
         if now < self.next_update_check && now + UPDATE_EVERY >= self.next_update_check {
             return;

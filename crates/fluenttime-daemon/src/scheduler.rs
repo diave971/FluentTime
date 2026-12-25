@@ -1,4 +1,4 @@
-//! 提醒调度：每分钟（以及锁屏 / 解锁 / 唤醒时）推进 echo-core 的 [`ReminderState`]，
+//! 提醒调度：每分钟（以及锁屏 / 解锁 / 唤醒时）推进 fluenttime-core 的 [`ReminderState`]，
 //! 把要弹的提醒发成 Toast 并记进通知历史。
 //!
 //! - 状态每次 tick 后存进 meta（`reminder.state`），daemon 重启后接着算；

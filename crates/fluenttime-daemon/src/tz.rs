@@ -1,4 +1,4 @@
-//! 用 Win32 实现 echo-core 的 [`TimeZone`]：`GetDynamicTimeZoneInformation` + `SystemTimeToTzSpecificLocalTimeEx`。
+//! 用 Win32 实现 fluenttime-core 的 [`TimeZone`]：`GetDynamicTimeZoneInformation` + `SystemTimeToTzSpecificLocalTimeEx`。
 //!
 //! 动态时区信息包含历年的夏令时规则，所以任意时刻的偏移都是「当时的」偏移。
 //! 系统时区变化（`WM_TIMECHANGE` / `WM_SETTINGCHANGE`）时调用 [`Win32Tz::reload`]。

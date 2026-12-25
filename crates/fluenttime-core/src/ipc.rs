@@ -1,6 +1,6 @@
 //! daemon ↔ UI 的命名管道协议（只有协议和编解码，管道读写在 daemon / UI 里用 Win32 实现）。
 //!
-//! - 管道名：[`pipe_name_for_current_user`]，形如 `\\.\pipe\Echo.<用户名>`，避免多用户冲突。
+//! - 管道名：[`pipe_name_for_current_user`]，形如 `\\.\pipe\FluentTime.<用户名>`，避免多用户冲突。
 //! - 帧格式：一行一个 JSON（UTF-8，`\n` 结尾），见 [`encode_line`] / [`decode_line`]。
 //! - 一问一答：客户端写一行 [`Request`]，服务端回一行 [`Response`]。
 //!
@@ -52,7 +52,7 @@ pub fn pipe_name(user: &str) -> String {
 }
 
 /// 当前用户的管道名（读取 `USERDOMAIN` + `USERNAME` 环境变量）。
-/// 设了 `ECHO_DATA_DIR` 时带上 [`crate::paths::instance_suffix`]，独立数据目录不会连到正式的 daemon。
+/// 设了 `FLUENTTIME_DATA_DIR` 时带上 [`crate::paths::instance_suffix`]，独立数据目录不会连到正式的 daemon。
 pub fn pipe_name_for_current_user() -> String {
     let user = std::env::var("USERNAME").unwrap_or_default();
     let name = match std::env::var("USERDOMAIN") {
@@ -87,7 +87,7 @@ pub enum Request {
     /// 落盘并退出（卸载程序也用它）
     Quit,
     Status,
-    /// 「稍后提醒」：`minutes` 分钟后再提醒一次（Toast 按钮 `echo://snooze/<kind>` 经 Echo.exe 转发）
+    /// 「稍后提醒」：`minutes` 分钟后再提醒一次（Toast 按钮 `fluenttime://snooze/<kind>` 经 FluentTime.exe 转发）
     Snooze {
         kind: SnoozeKind,
         minutes: u32,

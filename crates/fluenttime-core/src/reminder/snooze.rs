@@ -1,4 +1,4 @@
-//! 「稍后提醒」：Toast 按钮 `echo://snooze/<kind>?minutes=N` → Echo.exe → 管道 `Request::Snooze`
+//! 「稍后提醒」：Toast 按钮 `fluenttime://snooze/<kind>?minutes=N` → FluentTime.exe → 管道 `Request::Snooze`
 //! → daemon 调用 [`ReminderState::snooze`]。
 //!
 //! - 到点后只在用户在场时弹出（离开期间先攒着）；

@@ -1,6 +1,6 @@
 //! 「一天的起点」换算。
 //!
-//! Echo 的「一天」不是从 0:00 开始，而是从用户设定的起点（默认 4:00）开始：凌晨 1 点仍属于「昨天」。
+//! FluentTime 的「一天」不是从 0:00 开始，而是从用户设定的起点（默认 4:00）开始：凌晨 1 点仍属于「昨天」。
 //! 这里把 unix 秒换算成「逻辑日」（[`time::Date`]），以及求某个逻辑日的 `[start, end)` unix 秒区间。
 //!
 //! 时区偏移通过 [`TimeZone`] trait 由调用方提供：
@@ -151,7 +151,7 @@ pub fn prev_day(date: Date) -> Date {
     date.previous_day().unwrap_or(date)
 }
 
-/// 所在周的周一（Echo 的一周从周一开始）。
+/// 所在周的周一（FluentTime 的一周从周一开始）。
 pub fn week_monday(date: Date) -> Date {
     let back = i64::from(date.weekday().number_days_from_monday());
     date - Duration::days(back)
