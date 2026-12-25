@@ -1,8 +1,8 @@
 //! 仪式（早安 / 收工 / 欢迎 / 里程碑）、成就解锁通知、通知历史。
 //!
-//! - 判定全部用 echo-core：`ritual::on_session_event`（内部写 `ritual_log` 防重复）、`card::take_first_run`、
+//! - 判定全部用 fluenttime-core：`ritual::on_session_event`（内部写 `ritual_log` 防重复）、`card::take_first_run`、
 //!   `achievements::evaluate`；
-//! - 富内容卡片由 `Echo.exe --card <kind>` 显示（同目录，不等待）；Echo.exe 不存在或启动失败时退回发一条 Toast；
+//! - 所有欢迎、早安、收工与里程碑通知均统一通过系统 Toast 发出，点击经 `fluenttime://open/...` 唤起对应页面；
 //! - 每条发出的通知都记进 `notification_log`。
 
 use fluenttime_core::achievements::{self, Unlocked};
@@ -14,39 +14,23 @@ use fluenttime_core::reminder::copy::Message;
 use fluenttime_core::reminder::ritual::{
     self, MorningCard, RITUAL_MORNING, Ritual, SessionEvent, WrapUpCard,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 use crate::app::Daemon;
 use crate::toast::{Action, Toast};
-use crate::win::sibling_exe;
 
-/// 用里程碑卡片（而不是普通 Toast）庆祝的成就。
+/// 按里程碑类别通知的成就。
 const MILESTONES: &[&str] = &["hundred_days", "old_friend", "keys_1m", "marathon"];
-
-/// 启动 `Echo.exe --card <kind> [args…]`，不等待。成功返回 `true`。
-pub fn launch_card(kind: CardKind, args: &[String]) -> bool {
-    let Some(exe) = sibling_exe("FluentTime.exe").filter(|p| p.exists()) else {
-        fluenttime_core::log_warn!("找不到 FluentTime.exe，卡片 {} 改发 Toast", kind.as_arg());
-        return false;
-    };
-    // 让卡片小窗能拿到前台
-    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    let mut params = vec!["--card", kind.as_arg()];
-    params.extend(args.iter().map(String::as_str));
-    match crate::security::spawn_ui(&exe, &params) {
-        Ok(_) => {
-            fluenttime_core::log_info!("已启动卡片 {}", kind.as_arg());
-            true
-        }
-        Err(e) => {
-            fluenttime_core::log_warn!("启动卡片 {} 失败：{e}", kind.as_arg());
-            false
-        }
-    }
-}
 
 fn open_uri(page: &str) -> String {
     EchoUri::Open { page: page.into() }.to_uri()
+}
+
+fn morning_page(c: &MorningCard) -> &'static str {
+    if c.weekly_report.is_some() {
+        "reports"
+    } else {
+        "home"
+    }
 }
 
 impl Daemon {
@@ -56,26 +40,25 @@ impl Daemon {
         }
     }
 
-    /// 发卡片；失败时退回 Toast。无论哪种都记进通知历史。
-    fn present_card(&mut self, kind: CardKind, args: &[String], msg: &Message, page: &str) {
+    /// 统一通过系统 Toast 发送仪式通知，并记进通知历史。
+    fn show_ritual_toast(&mut self, kind: CardKind, msg: &Message, page: &str) {
         let now = crate::win::now_unix();
-        if !launch_card(kind, args) {
-            let toast = Toast {
-                tag: kind.as_arg(),
-                title: &msg.title,
-                body: &msg.body,
-                launch: open_uri(page),
-                actions: vec![Action::Protocol {
-                    label: msg.button.into(),
-                    uri: open_uri(page),
-                }],
-            };
-            self.toaster.show(&toast);
-        }
+        let uri = open_uri(page);
+        let toast = Toast {
+            tag: kind.as_arg(),
+            title: &msg.title,
+            body: &msg.body,
+            launch: uri.clone(),
+            actions: vec![Action::Protocol {
+                label: msg.button.into(),
+                uri,
+            }],
+        };
+        self.toaster.show(&toast);
         self.log_notification(now, kind.as_arg(), &msg.title, &msg.body);
     }
 
-    /// 安装后第一次运行：欢迎卡片（同时算作今天的早安，不再重复弹早安）。
+    /// 安装后第一次运行：欢迎通知（同时算作今天的早安，不再重复弹早安）。
     pub fn check_welcome(&mut self, now: i64) {
         match card::take_first_run(&self.db, now) {
             Ok(true) => {}
@@ -93,7 +76,7 @@ impl Daemon {
             button: "打开 FluentTime",
             illustration: "",
         };
-        self.present_card(CardKind::Welcome, &[], &msg, "home");
+        self.show_ritual_toast(CardKind::Welcome, &msg, "home");
     }
 
     /// 会话事件 → 仪式。暂停记录期间不打扰。
@@ -121,19 +104,7 @@ impl Daemon {
                     illustration: "",
                 }
             });
-        let mut args = vec!["--day".to_string(), daytime::day_key(c.day)];
-        if let Some(d) = c.recap {
-            args.extend(["--recap".to_string(), daytime::day_key(d)]);
-        }
-        if let Some(d) = c.weekly_report {
-            args.extend(["--weekly".to_string(), daytime::day_key(d)]);
-        }
-        let page = if c.weekly_report.is_some() {
-            "report/weekly"
-        } else {
-            "home"
-        };
-        self.present_card(CardKind::Morning, &args, &msg, page);
+        self.show_ritual_toast(CardKind::Morning, &msg, morning_page(c));
     }
 
     fn show_wrap_up(&mut self, c: &WrapUpCard) {
@@ -147,8 +118,7 @@ impl Daemon {
                     illustration: "",
                 }
             });
-        let args = vec!["--day".to_string(), daytime::day_key(c.day)];
-        self.present_card(CardKind::WrapUp, &args, &msg, "home");
+        self.show_ritual_toast(CardKind::WrapUp, &msg, "home");
     }
 
     /// 落盘成功后：增量评估成就，新解锁的发通知并记进「待庆祝」。
@@ -177,27 +147,54 @@ impl Daemon {
         let d = u.def;
         fluenttime_core::log_info!("解锁成就 {}", d.id);
         let title = format!("解锁成就：{}", d.name);
-        if self.config.rituals.milestones
-            && MILESTONES.contains(&d.id)
-            && launch_card(
-                CardKind::Milestone,
-                &["--achievement".to_string(), d.id.to_string()],
-            )
-        {
-            self.log_notification(now, nk::KIND_MILESTONE, &title, d.description);
-            return;
-        }
+        let is_milestone = self.config.rituals.milestones && MILESTONES.contains(&d.id);
+        let (tag, kind) = if is_milestone {
+            (CardKind::Milestone.as_arg(), nk::KIND_MILESTONE)
+        } else {
+            (d.id, nk::KIND_ACHIEVEMENT)
+        };
+        let uri = open_uri("achievements");
         let toast = Toast {
-            tag: d.id,
+            tag,
             title: &title,
             body: d.description,
-            launch: open_uri("achievements"),
+            launch: uri.clone(),
             actions: vec![Action::Protocol {
-                label: "去看看".into(),
-                uri: open_uri("achievements"),
+                label: "查看里程碑".into(),
+                uri,
             }],
         };
         self.toaster.show(&toast);
-        self.log_notification(now, nk::KIND_ACHIEVEMENT, &title, d.description);
+        self.log_notification(now, kind, &title, d.description);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ritual_uris_and_tags_match_app_routes() {
+        assert_eq!(open_uri("home"), "fluenttime://open/home");
+        assert_eq!(open_uri("reports"), "fluenttime://open/reports");
+        assert_eq!(open_uri("achievements"), "fluenttime://open/achievements");
+
+        let d = daytime::parse_day_key("2026-01-01").unwrap();
+        let plain = MorningCard {
+            day: d,
+            days_together: 1,
+            weekly_report: None,
+            recap: None,
+        };
+        let weekly = MorningCard {
+            weekly_report: Some(d),
+            ..plain
+        };
+        assert_eq!(morning_page(&plain), "home");
+        assert_eq!(morning_page(&weekly), "reports");
+        assert_eq!(CardKind::Welcome.as_arg(), "welcome");
+        assert_eq!(CardKind::Morning.as_arg(), "morning");
+        assert_eq!(CardKind::WrapUp.as_arg(), "wrapup");
+        assert_eq!(CardKind::Milestone.as_arg(), "milestone");
     }
 }
