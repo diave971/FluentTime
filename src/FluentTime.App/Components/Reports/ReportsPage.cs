@@ -275,11 +275,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
 
         var canGoNext = !string.IsNullOrWhiteSpace(anchor);
 
-        // 顶部页头：28px Bold 标题 + 等高对齐的脱敏开关与导出 PNG 按钮
+        // 顶部页头：28px SemiBold 标题 + 等高对齐的脱敏开关与导出 PNG 按钮
         var titleBlock = VStack(4,
             Title("周期报告")
-                .FontSize(28)
-                .Bold()
                 .HeadingLevel(AutomationHeadingLevel.Level1),
             Caption("本地汇总周报、月报与年度回顾，支持一键隐私脱敏后导出分享")
                 .Foreground(Theme.SecondaryText));
@@ -301,22 +299,22 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     .AutomationName("分享脱敏（隐藏应用名与图标）")
             ).VAlign(VerticalAlignment.Center)
         )
-        .Height(36)
+        .MinHeight(36)
         .Background(UsageCharts.CardBackground)
         .WithBorder(UsageCharts.CardStroke, 1)
-        .CornerRadius(6)
-        .Padding(12, 0, 10, 0)
+        .CornerRadius(4)
+        .Padding(12, 4, 8, 4)
         .VAlign(VerticalAlignment.Center)
         .ToolTip("开启后隐藏所有真实应用名称与图标，安全截图或导出分享");
 
         var exportButton = Button(
-            HStack(6,
+            HStack(8,
                 FluentSystemIcons.Glyph(FluentSystemIcons.Share, size: 14),
                 TextBlock(exporting ? "正在导出…" : "导出 PNG").VAlign(VerticalAlignment.Center)),
             () => _ = ExportCardPngAsync())
             .AccentButton()
-            .Height(36)
-            .Padding(14, 0, 14, 0)
+            .MinHeight(36)
+            .Padding(16, 4, 16, 4)
             .VAlign(VerticalAlignment.Center)
             .IsEnabled(!exporting && report is { HasData: true })
             .AutomationName("导出当前报告为 PNG 图片");
@@ -347,7 +345,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             keyPrefix: "rep-kind")
             .VAlign(VerticalAlignment.Center);
 
-        var periodStepper = HStack(6,
+        var periodStepper = HStack(4,
             Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronLeft, size: 14), () => StepPeriod(-1))
                 .SubtleButton().Size(32, 32).Padding(0).ToolTip("上一期").AutomationName("上一期"),
             Border(
@@ -357,16 +355,18 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     .VAlign(VerticalAlignment.Center)
             )
             .MinWidth(164)
-            .Height(32)
-            .Padding(12, 0, 12, 0)
+            .MinHeight(32)
+            .Padding(12, 4, 12, 4)
             .CornerRadius(4)
             .Background(Theme.SubtleFill)
+            .WithBorder(UsageCharts.CardStroke, 1)
             .VAlign(VerticalAlignment.Center),
             Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 14), () => StepPeriod(1))
                 .SubtleButton().Size(32, 32).Padding(0).IsEnabled(canGoNext).ToolTip("下一期").AutomationName("下一期"),
             Button("最近一期", GoLatest)
-                .Height(32)
-                .Padding(12, 0, 12, 0)
+                .MinHeight(32)
+                .Padding(12, 4, 12, 4)
+                .Margin(4, 0, 0, 0)
                 .IsEnabled(canGoNext)
                 .AutomationName("回到最近一期"),
             Button(FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 14), RefreshNow)
@@ -440,10 +440,10 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             {
                 bodyChildren.Add(
                     UsageCharts.SwissCard(
-                        VStack(10,
+                        VStack(12,
                             FluentSystemIcons.Glyph(FluentSystemIcons.Calendar, size: 28, foreground: Theme.AccentText)
                                 .HAlign(HorizontalAlignment.Left),
-                            BodyStrong("年度总结将于年末开放").FontSize(16).SemiBold().Foreground(Theme.PrimaryText),
+                            BodyStrong("年度总结将于年末开放").FontSize(16).Foreground(Theme.PrimaryText),
                             Body("当前年度尚在记录中，你可先查看每周与每月的周期报告。")
                                 .TextWrapping(TextWrapping.WrapWholeWords)
                                 .Foreground(Theme.SecondaryText)
@@ -454,10 +454,10 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             {
                 bodyChildren.Add(
                     UsageCharts.SwissCard(
-                        VStack(10,
+                        VStack(12,
                             FluentSystemIcons.Glyph(FluentSystemIcons.DataBarVertical, size: 28, foreground: Theme.SecondaryText)
                                 .HAlign(HorizontalAlignment.Left),
-                            BodyStrong("该周期暂无使用记录").FontSize(16).SemiBold().Foreground(Theme.PrimaryText),
+                            BodyStrong("该周期暂无使用记录").FontSize(16).Foreground(Theme.PrimaryText),
                             Body($"{report.FirstDay} 至 {report.LastDay} 期间尚未记录到活跃屏幕时间，请切换其他周期查看。")
                                 .TextWrapping(TextWrapping.WrapWholeWords)
                                 .Foreground(Theme.SecondaryText)
@@ -491,8 +491,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         {
             Border(Caption($"{rep.FirstDay} – {rep.LastDay}").Set(SetTabularNumerals).Foreground(Theme.SecondaryText))
                 .Background(Theme.SubtleFill)
+                .WithBorder(UsageCharts.CardStroke, 1)
                 .CornerRadius(4)
-                .Padding(8, 3, 8, 3)
+                .Padding(8, 2, 8, 2)
         };
         if (maskPrivacy)
         {
@@ -504,7 +505,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     .Background(Theme.SubtleFill)
                     .WithBorder(UsageCharts.CardStroke, 1)
                     .CornerRadius(4)
-                    .Padding(8, 3, 8, 3));
+                    .Padding(8, 2, 8, 2));
         }
         if (UsageCharts.NeutralDeltaBadge(rep.DeltaText) is { } deltaBadge)
         {
@@ -512,11 +513,11 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         }
 
         var reportHeader = VStack(8,
-            HStack(10,
+            HStack(8,
                 FluentSystemIcons.Glyph(FluentSystemIcons.DataBarVerticalFilled, size: 20, foreground: Theme.AccentText),
-                Subtitle(rep.Title).FontSize(20).SemiBold().Foreground(Theme.PrimaryText)
+                Subtitle(rep.Title).Foreground(Theme.PrimaryText)
             ).VAlign(VerticalAlignment.Center),
-            (FlexRow(headerBadges.ToArray()) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 6 }),
+            (FlexRow(headerBadges.ToArray()) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 8 }),
             !string.IsNullOrWhiteSpace(rep.SummaryLine)
                 ? Body(maskPrivacy ? SanitizeSummaryLine(rep) : rep.SummaryLine)
                     .TextWrapping(TextWrapping.WrapWholeWords)
@@ -626,7 +627,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         {
             highlights.Add(
                 Border(
-                    VStack(6,
+                    VStack(8,
                         HStack(6,
                             FluentSystemIcons.Glyph(FluentSystemIcons.Keyboard, size: 14, foreground: Theme.AccentText),
                             Caption("高频快捷键").Foreground(Theme.SecondaryText)),
@@ -637,8 +638,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     )
                 )
                 .Background(Theme.SubtleFill)
-                .CornerRadius(6)
-                .Padding(14)
+                .WithBorder(UsageCharts.CardStroke, 1)
+                .CornerRadius(4)
+                .Padding(12)
                 .VAlign(VerticalAlignment.Stretch)
                 .WithKey("hl-shortcut"));
         }
@@ -664,7 +666,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             }
             else
             {
-                highlightsBlock = VStack(10, highlights.ToArray());
+                highlightsBlock = VStack(12, highlights.ToArray());
             }
         }
 
@@ -732,16 +734,16 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     .VAlign(VerticalAlignment.Center)
                     .Grid(column: 4)) with
             {
-                ColumnSpacing = 10
+                ColumnSpacing = 12
             });
 
             var capturedId = app.AppId;
             var detailMode = rep.Kind == "month" ? "month" : "week";
             Element rowEl = maskPrivacy
-                ? Border(rowContent).Padding(0, 6, 0, 6)
+                ? Border(rowContent).Padding(0, 8, 0, 8)
                 : Button(rowContent, () => Props.OnOpenAppDetail(capturedId, detailMode, rep.LastDay))
                     .SubtleButton()
-                    .Padding(8, 6, 8, 6)
+                    .Padding(8, 8, 8, 8)
                     .Margin(-8, 0, -8, 0)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
@@ -778,7 +780,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
 
         if (topAppRows.Count > 0)
         {
-            cardItems.Add(VStack(10,
+            cardItems.Add(VStack(12,
                 UsageCharts.SwissSectionHeader(maskPrivacy ? "高频应用构成（已脱敏）" : "高频应用构成"),
                 VStack(2, topAppRows.ToArray())));
         }
@@ -810,8 +812,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             )
         )
         .Background(Theme.SubtleFill)
-        .CornerRadius(6)
-        .Padding(14)
+        .WithBorder(UsageCharts.CardStroke, 1)
+        .CornerRadius(4)
+        .Padding(12)
         .VAlign(VerticalAlignment.Stretch)
         .WithKey(key);
 
@@ -830,6 +833,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         sv.HorizontalScrollMode = ScrollMode.Disabled;
         sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
     }
 
     private static void SetTabularNumerals(TextBlock tb) =>
