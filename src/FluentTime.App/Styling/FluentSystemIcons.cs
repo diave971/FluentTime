@@ -10,12 +10,9 @@ using static Microsoft.UI.Reactor.Factories;
 namespace FluentTime.App.Styling;
 
 /// <summary>
-/// Microsoft Fluent System Icons（MIT 许可）统一字形与字体封装。
-/// 字体文件来自 microsoft/fluentui-system-icons 官方 TTF：
-///   Assets/Fonts/FluentSystemIcons-Regular.ttf (Family: FluentSystemIcons-Regular)
-///   Assets/Fonts/FluentSystemIcons-Filled.ttf  (Family: FluentSystemIcons-Filled)
-/// 所有码位均对照官方 FluentSystemIcons-*.json 与 TTF cmap 逐一核验，全部位于 BMP 平面（≤ U+FFFF）。
-/// 若运行目录缺少字体文件，自动降级至系统 Segoe Fluent Icons 并映射等价码位，杜绝乱码方块。
+/// Microsoft Fluent System Icons（MIT 许可）统一字形与光学字号封装。
+/// 所有 12px / 16px / 20px 码位均从打包 TTF 的 cmap/post 表实测核验且全部位于 BMP 平面。
+/// 小尺寸图标（≤13px 使用 12px 字形，≤17px 使用 16px 字形）自动匹配对应光学尺寸字形，不缩放 20px 版本。
 /// </summary>
 internal static class FluentSystemIcons
 {
@@ -47,7 +44,7 @@ internal static class FluentSystemIcons
         ? (_filledFont ??= new FontFamily(FilledFontUri))
         : (_fallbackFont ??= new FontFamily(FallbackFontName));
 
-    // ── 锁定核心图标常量（20px 光学字号，Regular & Filled 均经 TTF cmap 实测核验） ──
+    // ── 核心图标常量（20px 基准码位，全部经 TTF cmap 实测核验） ──
 
     public const string Home = "\uF480";
     public const string HomeFilled = "\uF487";
@@ -124,11 +121,9 @@ internal static class FluentSystemIcons
     public const string Globe = "\uF45A";
     public const string GlobeFilled = "\uF45E";
 
-    // ic_fluent_calendar_ltr_20_regular / filled（BMP 平面，无代理对风险）
     public const string Calendar = "\uE24E";
     public const string CalendarFilled = "\uE262";
 
-    // ic_fluent_arrow_export_ltr_20_regular / filled（BMP 平面，无代理对风险）
     public const string ArrowExport = "\uE0C7";
     public const string ArrowExportFilled = "\uE0C7";
 
@@ -150,8 +145,6 @@ internal static class FluentSystemIcons
     public const string DataUsage = "\uE45F";
     public const string DataUsageFilled = "\uE46B";
 
-    // ── 常用扩展图标 ──
-
     public const string Cursor = "\uE443";
     public const string CursorFilled = "\uE44F";
 
@@ -163,8 +156,6 @@ internal static class FluentSystemIcons
 
     public const string ArrowDownload = "\uF150";
     public const string ArrowDownloadFilled = "\uF150";
-
-    // ── 通知分类、周期报告与微动效扩展图标（全部经 TTF cmap 实测验证位于 BMP 平面） ──
 
     public const string Eye = "\uE5F2";
     public const string EyeFilled = "\uE5FF";
@@ -213,6 +204,136 @@ internal static class FluentSystemIcons
 
     public const string ChevronDown = "\uF2A3";
     public const string ChevronUp = "\uF2B6";
+
+    public const string History = "\uF47E";
+    public const string HistoryFilled = "\uF485";
+
+    public const string Prohibited = "\uF62D";
+    public const string ProhibitedFilled = "\uF637";
+
+    public const string Tag = "\uF77C";
+    public const string TagFilled = "\uF794";
+
+    public const string Database = "\uE466";
+    public const string DatabaseFilled = "\uE472";
+
+    public const string FullScreenMaximize = "\uE684";
+    public const string FullScreenMaximizeFilled = "\uE691";
+
+    // 官方 12px / 16px 光学字形映射（全部经打包 TTF 实测核验）
+    private readonly record struct OpticalPair(string? Size12, string? Size16);
+
+    private static readonly Dictionary<string, OpticalPair> RegularOptical = new(StringComparer.Ordinal)
+    {
+        [Home] = new("\uE70E", "\uE70F"),
+        [Desktop] = new(null, "\uF358"),
+        [Keyboard] = new(null, "\uE74A"),
+        [Alert] = new("\uE013", "\uE014"),
+        [Settings] = new(null, "\uF6A8"),
+        [Search] = new("\uEA7B", "\uEA7C"),
+        [ArrowSync] = new("\uF18F", "\uE110"),
+        [ChevronLeft] = new("\uF2A8", "\uF2A9"),
+        [ChevronRight] = new("\uF2AE", "\uF2AF"),
+        [ChevronDown] = new("\uF2A1", "\uF2A2"),
+        [ChevronUp] = new("\uF2B4", "\uF2B5"),
+        [ArrowLeft] = new("\uE0D7", "\uF184"),
+        [Pause] = new("\uE8CC", "\uF5A0"),
+        [Play] = new("\uE98F", "\uE990"),
+        [Folder] = new(null, "\uE643"),
+        [Save] = new(null, "\uEA43"),
+        [Delete] = new("\uEEA5", "\uE47B"),
+        [Add] = new("\uF107", "\uF108"),
+        [Dismiss] = new("\uF367", "\uF368"),
+        [Shield] = new("\uF21F", "\uEAC3"),
+        [Clock] = new("\uF2DB", "\uF2DC"),
+        [Apps] = new(null, "\uF132"),
+        [Info] = new("\uE736", "\uF4A2"),
+        [Filter] = new("\uE609", "\uE60A"),
+        [Timer] = new("\uED85", "\uED86"),
+        [Globe] = new(null, "\uE6B1"),
+        [Calendar] = new("\uE24C", "\uE24D"),
+        [ArrowExport] = new(null, "\uE0C6"),
+        [CheckmarkCircle] = new("\uE307", "\uF297"),
+        [Warning] = new("\uEE3B", "\uF868"),
+        [Sparkle] = new(null, "\uEB32"),
+        [Open] = new(null, "\uF581"),
+        [Navigation] = new(null, "\uE85F"),
+        [ArrowDownload] = new(null, "\uF14F"),
+        [Eye] = new("\uE5F0", "\uE5F1"),
+        [EyeOff] = new(null, "\uE5F4"),
+        [WeatherMoon] = new(null, "\uEE44"),
+        [WeatherSunny] = new(null, "\uEE4C"),
+        [DrinkCoffee] = new(null, "\uE585"),
+        [DataBarVertical] = new(null, "\uEEA4"),
+        [DataTrending] = new(null, "\uE45C"),
+        [Trophy] = new(null, "\uF835"),
+        [AlertOff] = new(null, "\uF117"),
+        [AlertSnooze] = new("\uE01B", "\uE01C"),
+        [Share] = new(null, "\uEAA6"),
+        [DocumentData] = new(null, "\uF0DD"),
+        [LockClosed] = new("\uE78D", "\uE78E"),
+        [History] = new(null, "\uE705"),
+        [Prohibited] = new("\uE9CF", "\uF705"),
+        [Tag] = new(null, "\uEC70"),
+        [Database] = new(null, "\uF0D7"),
+        [FullScreenMaximize] = new(null, "\uE683"),
+    };
+
+    private static readonly Dictionary<string, OpticalPair> FilledOptical = new(StringComparer.Ordinal)
+    {
+        [HomeFilled] = new("\uE71B", "\uE71C"),
+        [DesktopFilled] = new(null, "\uF358"),
+        [KeyboardFilled] = new(null, "\uE758"),
+        [AlertFilled] = new("\uE013", "\uE014"),
+        [SettingsFilled] = new(null, "\uF6B1"),
+        [SearchFilled] = new("\uEA83", "\uEA84"),
+        [ArrowSyncFilled] = new("\uF18F", "\uE110"),
+        [ChevronLeftFilled] = new("\uF2A8", "\uF2A9"),
+        [ChevronRightFilled] = new("\uF2AE", "\uF2AF"),
+        [ChevronDown] = new("\uF2A1", "\uF2A2"),
+        [ChevronUp] = new("\uF2B4", "\uF2B5"),
+        [ArrowLeftFilled] = new("\uE0D7", "\uF184"),
+        [PauseFilled] = new("\uE8DE", "\uF5AA"),
+        [PlayFilled] = new("\uE9A1", "\uE9A2"),
+        [FolderFilled] = new(null, "\uE650"),
+        [SaveFilled] = new(null, "\uEA4B"),
+        [DeleteFilled] = new("\uEEA5", "\uE487"),
+        [AddFilled] = new("\uF107", "\uF108"),
+        [DismissFilled] = new("\uF367", "\uF368"),
+        [ShieldFilled] = new("\uF21F", "\uEACC"),
+        [ClockFilled] = new("\uF2DB", "\uF2DC"),
+        [AppsFilled] = new(null, "\uF132"),
+        [InfoFilled] = new("\uE743", "\uF4A9"),
+        [FilterFilled] = new("\uE616", "\uE617"),
+        [TimerFilled] = new("\uED85", "\uED86"),
+        [GlobeFilled] = new(null, "\uE6BE"),
+        [CalendarFilled] = new("\uE260", "\uE261"),
+        [ArrowExportFilled] = new(null, "\uE0C6"),
+        [CheckmarkCircleFilled] = new("\uE31B", "\uF297"),
+        [WarningFilled] = new("\uEE3B", "\uF880"),
+        [SparkleFilled] = new(null, "\uEB3B"),
+        [OpenFilled] = new(null, "\uF58B"),
+        [NavigationFilled] = new(null, "\uE86D"),
+        [ArrowDownloadFilled] = new(null, "\uF14F"),
+        [EyeFilled] = new("\uE5FD", "\uE5FE"),
+        [EyeOffFilled] = new(null, "\uE601"),
+        [WeatherMoonFilled] = new(null, "\uEE44"),
+        [WeatherSunnyFilled] = new(null, "\uEE4C"),
+        [DrinkCoffeeFilled] = new(null, "\uE591"),
+        [DataBarVerticalFilled] = new(null, "\uEEA4"),
+        [DataTrendingFilled] = new(null, "\uE468"),
+        [TrophyFilled] = new(null, "\uF84D"),
+        [AlertOffFilled] = new(null, "\uF117"),
+        [AlertSnoozeFilled] = new("\uE01B", "\uE01C"),
+        [ShareFilled] = new(null, "\uEAAF"),
+        [DocumentDataFilled] = new(null, "\uF0DD"),
+        [LockClosedFilled] = new("\uE79B", "\uE79C"),
+        [HistoryFilled] = new(null, "\uE712"),
+        [ProhibitedFilled] = new("\uE9D7", "\uF70E"),
+        [TagFilled] = new(null, "\uEC6A"),
+        [DatabaseFilled] = new(null, "\uF0D7"),
+        [FullScreenMaximizeFilled] = new(null, "\uE690"),
+    };
 
     // 当字体文件意外缺失时的 Segoe Fluent Icons 安全降级映射
     private static readonly Dictionary<string, string> SegoeFallbacks = new(StringComparer.Ordinal)
@@ -308,40 +429,62 @@ internal static class FluentSystemIcons
         [SleepFilled] = "\uE708",
         [ChevronDown] = "\uE70D",
         [ChevronUp] = "\uE70E",
+        [History] = "\uE81C",
+        [HistoryFilled] = "\uE81C",
+        [Prohibited] = "\uF140",
+        [ProhibitedFilled] = "\uF140",
+        [Tag] = "\uE8EC",
+        [TagFilled] = "\uE8EC",
+        [Database] = "\uE968",
+        [DatabaseFilled] = "\uE968",
+        [FullScreenMaximize] = "\uE740",
+        [FullScreenMaximizeFilled] = "\uE740",
     };
 
-    private static string ResolveGlyph(string glyph)
+    private static string ResolveGlyph(string glyph, bool filled = false, double size = 20)
     {
-        if (HasBundledFonts) return glyph;
-        return SegoeFallbacks.TryGetValue(glyph, out var fallback) ? fallback : glyph;
+        if (!HasBundledFonts)
+        {
+            return SegoeFallbacks.TryGetValue(glyph, out var fallback) ? fallback : glyph;
+        }
+
+        if (size < 18)
+        {
+            var map = filled ? FilledOptical : RegularOptical;
+            if (map.TryGetValue(glyph, out var opt))
+            {
+                if (size <= 13 && opt.Size12 is not null) return opt.Size12;
+                if (opt.Size16 is not null) return opt.Size16;
+            }
+        }
+
+        return glyph;
     }
 
-    /// <summary>
-    /// 解析官方 Fluent System Icons 字形（缺少打包 TTF 时自动映射至 Segoe Fluent Icons 等价码位）。
-    /// </summary>
-    public static string Resolve(string glyph) => ResolveGlyph(glyph);
+    public static string Resolve(string glyph, bool filled = false, double size = 20) =>
+        ResolveGlyph(glyph, filled, size);
 
     /// <summary>
-    /// 解析侧边栏一级菜单项对应的 (Regular, Filled) 20px 官方矢量字形对。
+    /// 解析侧边栏一级菜单项对应的 (Regular, Filled) 16px 单色官方矢量字形对。
     /// </summary>
     public static (string Regular, string Filled) ResolveNavPair(string tag) => tag switch
     {
-        "home" => (ResolveGlyph(Home), ResolveGlyph(HomeFilled)),
-        "screen" => (ResolveGlyph(Desktop), ResolveGlyph(DesktopFilled)),
-        "keyboard" => (ResolveGlyph(Keyboard), ResolveGlyph(KeyboardFilled)),
-        "reports" => (ResolveGlyph(DataBarVertical), ResolveGlyph(DataBarVerticalFilled)),
-        "achievements" => (ResolveGlyph(Sparkle), ResolveGlyph(SparkleFilled)),
-        "notifications" => (ResolveGlyph(Alert), ResolveGlyph(AlertFilled)),
-        _ => (ResolveGlyph(Home), ResolveGlyph(HomeFilled))
+        "home" => (ResolveGlyph(Home, false, 16), ResolveGlyph(HomeFilled, true, 16)),
+        "screen" => (ResolveGlyph(Desktop, false, 16), ResolveGlyph(DesktopFilled, true, 16)),
+        "keyboard" => (ResolveGlyph(Keyboard, false, 16), ResolveGlyph(KeyboardFilled, true, 16)),
+        "reports" => (ResolveGlyph(DataBarVertical, false, 16), ResolveGlyph(DataBarVerticalFilled, true, 16)),
+        "achievements" => (ResolveGlyph(Trophy, false, 16), ResolveGlyph(TrophyFilled, true, 16)),
+        "notifications" => (ResolveGlyph(Alert, false, 16), ResolveGlyph(AlertFilled, true, 16)),
+        _ => (ResolveGlyph(Home, false, 16), ResolveGlyph(HomeFilled, true, 16))
     };
 
     /// <summary>
-    /// 渲染 Fluent System Icon 矢量字形（支持 ThemeRef / Brush / hex string 前景色）。
+    /// 渲染 Fluent System Icon 矢量字形（按尺寸自动选择 12px/16px/20px 官方光学字形）。
     /// </summary>
     public static Element Glyph(string glyph, bool filled = false, double size = 16, object? foreground = null)
     {
         var font = filled ? FilledFont : RegularFont;
-        var tb = TextBlock(ResolveGlyph(glyph))
+        var tb = TextBlock(ResolveGlyph(glyph, filled, size))
             .FontFamily(font)
             .FontSize(size)
             .HAlign(HorizontalAlignment.Center)
@@ -362,6 +505,6 @@ internal static class FluentSystemIcons
     public static IconData IconData(string glyph, bool filled = false, double? size = 16)
     {
         var source = filled ? FilledFontSource : RegularFontSource;
-        return FontIcon(ResolveGlyph(glyph), fontFamily: source, fontSize: size);
+        return FontIcon(ResolveGlyph(glyph, filled, size ?? 16), fontFamily: source, fontSize: size);
     }
 }

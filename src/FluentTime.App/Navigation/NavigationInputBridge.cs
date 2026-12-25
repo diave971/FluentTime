@@ -19,17 +19,19 @@ internal static class NavigationInputBridge
     private static readonly Lock Gate = new();
     private static Func<bool>? _goBack;
     private static Func<bool>? _goForward;
+    private static Action? _focusSearch;
     private static uint _lastPointerFrameId;
 
-    internal static IDisposable Register(Func<bool> goBack, Func<bool> goForward)
+    internal static IDisposable Register(Func<bool> goBack, Func<bool> goForward, Action? focusSearch = null)
     {
         lock (Gate)
         {
             _goBack = goBack;
             _goForward = goForward;
+            _focusSearch = focusSearch;
         }
 
-        return new Registration(goBack, goForward);
+        return new Registration(goBack, goForward, focusSearch);
     }
 
     internal static bool TryGoBack(XamlRoot? xamlRoot = null)
@@ -147,6 +149,24 @@ internal static class NavigationInputBridge
                 return;
             }
 
+            if (key == VirtualKey.F)
+            {
+                var ctrlDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0;
+                var altDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) & CoreVirtualKeyStates.Down) != 0;
+                var shiftDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0;
+                if (ctrlDown && !altDown && !shiftDown && !IsBlockedByModalPopup(root.XamlRoot))
+                {
+                    Action? focus;
+                    lock (Gate) { focus = _focusSearch; }
+                    if (focus is not null)
+                    {
+                        focus();
+                        e.Handled = true;
+                    }
+                }
+                return;
+            }
+
             if (key is VirtualKey.Left or VirtualKey.Right)
             {
                 var altDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) & CoreVirtualKeyStates.Down) != 0;
@@ -183,7 +203,7 @@ internal static class NavigationInputBridge
         return false;
     }
 
-    private sealed class Registration(Func<bool> goBack, Func<bool> goForward) : IDisposable
+    private sealed class Registration(Func<bool> goBack, Func<bool> goForward, Action? focusSearch) : IDisposable
     {
         public void Dispose()
         {
@@ -191,6 +211,7 @@ internal static class NavigationInputBridge
             {
                 if (ReferenceEquals(_goBack, goBack)) _goBack = null;
                 if (ReferenceEquals(_goForward, goForward)) _goForward = null;
+                if (ReferenceEquals(_focusSearch, focusSearch)) _focusSearch = null;
             }
         }
     }

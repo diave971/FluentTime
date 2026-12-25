@@ -3,7 +3,7 @@ using System;
 namespace FluentTime.App.Navigation;
 
 /// <summary>
-/// 应用统一强类型路由（支持真后退/前进历史栈、鼠标侧键与面包屑回溯）。
+/// 应用统一强类型路由（支持真后退/前进历史栈、鼠标侧键、面包屑回溯与搜索锚点定位）。
 /// </summary>
 internal abstract record AppRoute
 {
@@ -30,9 +30,13 @@ internal abstract record AppRoute
 
     public sealed record Achievements : AppRoute;
 
-    public sealed record Notifications : AppRoute;
+    public sealed record Notifications(
+        string? TargetSection = null,
+        int HighlightNonce = 0) : AppRoute;
 
-    public sealed record Settings : AppRoute;
+    public sealed record Settings(
+        string? TargetSection = null,
+        int HighlightNonce = 0) : AppRoute;
 
     public string ResolveNavTag() => this switch
     {

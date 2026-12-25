@@ -19,7 +19,11 @@ using static Microsoft.UI.Reactor.Factories;
 
 namespace FluentTime.App.Components.Settings;
 
-internal sealed record SettingsPageProps(int DataVersion, Action OnDataMutated);
+internal sealed record SettingsPageProps(
+    int DataVersion,
+    Action OnDataMutated,
+    string? TargetSection = null,
+    int HighlightNonce = 0);
 
 internal sealed class SettingsPage : Component<SettingsPageProps>
 {
@@ -73,10 +77,52 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var (manualExe, setManualExe) = UseState(string.Empty);
         var (notice, setNotice) = UseState<NoticeBanner?>(null, threadSafe: true);
         var (aboutExpanded, setAboutExpanded) = UseState(true);
+        var (showDaemonDetails, setShowDaemonDetails) = UseState(false);
+        var (highlightedSection, setHighlightedSection) = UseState<string?>(null);
+        var sectionRefs = UseRef(new Dictionary<string, FrameworkElement>(StringComparer.Ordinal));
         var mountedRef = UseRef(true);
 
         var isWide = UseBreakpoint(880);
         var isMedium = UseBreakpoint(640);
+        var reducedMotion = UseReducedMotion();
+
+        UseEffect(() =>
+        {
+            var target = Props.TargetSection;
+            if (string.IsNullOrWhiteSpace(target) || settings is null) return null;
+            if (string.Equals(target, "about", StringComparison.Ordinal))
+            {
+                setAboutExpanded(true);
+            }
+            setHighlightedSection(target);
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            var dq = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+            dq?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (ct.IsCancellationRequested) return;
+                if (sectionRefs.Current.TryGetValue(target, out var el))
+                {
+                    try
+                    {
+                        el.StartBringIntoView(new BringIntoViewOptions
+                        {
+                            VerticalAlignmentRatio = 0.35,
+                            AnimationDesired = !reducedMotion
+                        });
+                    }
+                    catch { }
+                }
+            });
+            _ = Task.Delay(1600, ct).ContinueWith(_ =>
+            {
+                if (!ct.IsCancellationRequested && mountedRef.Current)
+                {
+                    dq?.TryEnqueue(() => setHighlightedSection(null));
+                }
+            }, TaskScheduler.Default);
+            return () => { cts.Cancel(); cts.Dispose(); };
+        }, Props.TargetSection ?? string.Empty, Props.HighlightNonce, settings is not null);
 
         UseEffect(() =>
         {
@@ -629,7 +675,17 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 v => v.Equals(current.Theme, StringComparison.OrdinalIgnoreCase));
             if (themeIndex < 0) themeIndex = 0;
 
-            var themeCard = SettingsRowCard(
+            Element WrapAnchor(string id, Element card)
+            {
+                var isHi = string.Equals(highlightedSection, id, StringComparison.Ordinal);
+                return Border(card)
+                    .CornerRadius(9)
+                    .WithBorder(isHi ? Theme.Accent : FluentThemeResources.SubtleTransparent, isHi ? 2 : 0)
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .Set(b => sectionRefs.Current[id] = b);
+            }
+
+            var themeCard = WrapAnchor("theme", SettingsRowCard(
                 FluentSystemIcons.DarkTheme,
                 "应用主题",
                 "选择应用显示的外观模式，始终跟随 Windows 11 系统强调色",
@@ -651,13 +707,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("应用主题"));
+                    .AutomationName("应用主题")));
 
             var autostartDesc = current.AutostartAvailable
-                ? "登录 Windows 后自动在后台启动记录服务"
+                ? "登录 Windows 后自动在后台启动记录"
                 : "未在程序同目录找到 FluentTimeDaemon.exe，当前不可配置开机自启";
 
-            var autostartCard = SettingsRowCard(
+            var autostartCard = WrapAnchor("autostart", SettingsRowCard(
                 FluentSystemIcons.Power,
                 "开机自动启动",
                 autostartDesc,
@@ -668,16 +724,18 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     offContent: "关")
                     .MinWidth(0)
                     .IsEnabled(current.AutostartAvailable && !isBusy)
-                    .AutomationName("开机自动启动"));
+                    .AutomationName("开机自动启动")));
 
-            var daemonCard = BuildDaemonCard(
+            var daemonCard = WrapAnchor("daemon", BuildDaemonCard(
                 current,
                 isBusy,
+                showDaemonDetails,
+                setShowDaemonDetails,
                 onLaunch: () => _ = RunDaemonActionAsync(
                     current,
                     () => CoreBridge.LaunchDaemonAsync(),
-                    "后台记录服务已启动",
-                    "启动后台记录服务失败"),
+                    "后台记录已启动",
+                    "启动后台记录失败"),
                 onResume: () => _ = RunDaemonActionAsync(
                     current,
                     () => CoreBridge.ResumeDaemonAsync(),
@@ -688,7 +746,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     () => CoreBridge.PauseDaemonAsync(mins, untilTomorrow),
                     $"已暂停记录（{label}）",
                     "暂停后台记录失败"),
-                onRefresh: () => _ = RefreshDaemonStatusAsync(current));
+                onRefresh: () => _ = RefreshDaemonStatusAsync(current)));
 
             pageItems.Add(VStack(6, themeCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
 
@@ -701,7 +759,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             var tzIndex = tzOptions.FindIndex(o => o.OffsetMinutes == current.UtcOffsetMinutes);
             if (tzIndex < 0) tzIndex = 0;
 
-            var tzCard = SettingsRowCard(
+            var tzCard = WrapAnchor("tz", SettingsRowCard(
                 FluentSystemIcons.Globe,
                 "统计与提醒时区",
                 "控制逻辑日切分、24 小时时间轴与统计汇总使用的时区",
@@ -721,14 +779,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("统计与提醒时区"));
+                    .AutomationName("统计与提醒时区")));
 
             var dayStartOptions = BuildDayStartOptions(current.DayStartHour, current.DayStartMinute);
             var dayStartIndex = dayStartOptions.FindIndex(o =>
                 o.Hour == current.DayStartHour && o.Minute == current.DayStartMinute);
             if (dayStartIndex < 0) dayStartIndex = 8;
 
-            var dayStartCard = SettingsRowCard(
+            var dayStartCard = WrapAnchor("daystart", SettingsRowCard(
                 FluentSystemIcons.Calendar,
                 "逻辑日切换起点",
                 "设定每天统计归属的分界时刻，凌晨使用可计入前一天（默认 04:00）",
@@ -750,13 +808,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("逻辑日切换起点"));
+                    .AutomationName("逻辑日切换起点")));
 
             var idleOptions = BuildIdleOptions(current.IdleMinutes);
             var idleIndex = idleOptions.FindIndex(o => o.Minutes == current.IdleMinutes);
             if (idleIndex < 0) idleIndex = 1;
 
-            var idleCard = SettingsRowCard(
+            var idleCard = WrapAnchor("idle", SettingsRowCard(
                 FluentSystemIcons.Timer,
                 "离开空闲判定",
                 "连续无键盘和鼠标操作达到设定时长后自动暂停计时（默认 5 分钟）",
@@ -777,13 +835,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("离开空闲判定"));
+                    .AutomationName("离开空闲判定")));
 
             var filterModeDesc = current.AllowlistEnabled
                 ? "白名单模式：仅记录下方名单内的应用，其余应用均不参与统计"
                 : "排除名单（默认）：不记录下方名单内的应用，其余应用正常统计";
 
-            var filterModeCard = SettingsRowCard(
+            var filterModeCard = WrapAnchor("filter", SettingsRowCard(
                 FluentSystemIcons.Filter,
                 "应用统计过滤模式",
                 filterModeDesc,
@@ -805,7 +863,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     offContent: "排除名单")
                     .MinWidth(0)
                     .IsEnabled(!isBusy)
-                    .AutomationName("应用统计过滤模式"));
+                    .AutomationName("应用统计过滤模式")));
 
             var filterManagerCard = BuildFilterManagerCard(
                 current,
@@ -827,7 +885,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 $"{current.DataDir}\n" +
                 $"数据库体积 {FormatBytes(current.DbSizeBytes)} · 结构版本 v{current.SchemaVersion} · 仅存本机，不记录按键内容与窗口标题";
 
-            var storageCard = SettingsRowCard(
+            var storageCard = WrapAnchor("storage", SettingsRowCard(
                 FluentSystemIcons.Folder,
                 "本地存储",
                 storageDesc,
@@ -840,9 +898,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         .Width(92)
                         .IsEnabled(!isBusy)
                         .AutomationName("打开本地日志目录")
-                ).VAlign(VerticalAlignment.Center));
+                ).VAlign(VerticalAlignment.Center)));
 
-            var exportCard = SettingsRowCard(
+            var exportCard = WrapAnchor("export", SettingsRowCard(
                 FluentSystemIcons.ArrowExport,
                 "导出全部数据",
                 "基于 SQLite 只读一致性快照导出本地记录，用于个人备份或外部分析",
@@ -855,9 +913,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         .Width(104)
                         .IsEnabled(!isBusy)
                         .AutomationName("导出全部数据为 JSON")
-                ).VAlign(VerticalAlignment.Center));
+                ).VAlign(VerticalAlignment.Center)));
 
-            var clearCard = SettingsRowCard(
+            var clearCard = WrapAnchor("clear", SettingsRowCard(
                 FluentSystemIcons.Delete,
                 "清除全部记录",
                 "永久清空数据库中的所有应用使用记录与键鼠汇总，保留配置文件与过滤名单",
@@ -881,7 +939,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                             .Set("ButtonForeground", UsageCharts.SystemCritical)
                             .Set("ButtonForegroundPointerOver", UsageCharts.SystemCritical)
                             .Set("ButtonForegroundPressed", UsageCharts.SystemCritical))
-                        .WithKey("settings-clear-trigger"));
+                        .WithKey("settings-clear-trigger")));
 
             var privacyCards = new List<Element> { storageCard, exportCard, clearCard };
             if (confirmClear)
@@ -899,7 +957,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             // 分组 4：关于
             // ════════════════════════════════════════════════════════════════
             pageItems.Add(GroupTitle("关于"));
-            pageItems.Add(BuildAboutCard(current.Version, aboutExpanded, () => setAboutExpanded(!aboutExpanded))
+            pageItems.Add(WrapAnchor("about", BuildAboutCard(current.Version, aboutExpanded, () => setAboutExpanded(!aboutExpanded)))
                 .WithKey("settings-about"));
         }
 
@@ -981,6 +1039,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     private static Element BuildDaemonCard(
         SettingsDto current,
         bool isBusy,
+        bool showDetails,
+        Action<bool> setShowDetails,
         Action onLaunch,
         Action onResume,
         Action<uint?, bool, string> onPause,
@@ -988,27 +1048,27 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     {
         var daemon = current.Daemon;
         string statusDesc;
+        string? techDetail = null;
         Element primaryControls;
 
         var refreshBtn = Button(
-            FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 15, foreground: Theme.PrimaryText),
+            FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 16, foreground: Theme.PrimaryText),
             onRefresh)
             .SubtleButton()
             .Size(32, 32)
             .Padding(0)
             .IsEnabled(!isBusy)
-            .ToolTip("刷新后台服务状态")
-            .AutomationName("刷新后台服务状态");
+            .ToolTip("刷新后台记录状态")
+            .AutomationName("刷新后台记录状态");
 
         if (!daemon.Running)
         {
             statusDesc = "未运行 · 启动后在后台低占用记录应用使用时长与键鼠统计";
             primaryControls = HStack(8,
-                Button("启动后台", onLaunch)
+                Button("启动后台记录", onLaunch)
                     .AccentButton()
-                    .Width(104)
                     .IsEnabled(!isBusy)
-                    .AutomationName("启动后台记录服务"),
+                    .AutomationName("启动后台记录"),
                 refreshBtn
             ).VAlign(VerticalAlignment.Center);
         }
@@ -1017,7 +1077,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             var pauseText = string.IsNullOrWhiteSpace(daemon.PauseStatusText)
                 ? "已暂停记录"
                 : daemon.PauseStatusText;
-            statusDesc = $"{pauseText} · PID {daemon.Pid}";
+            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? "刚刚" : daemon.LastFlushLabel;
+            statusDesc = pauseText;
+            techDetail = $"PID {daemon.Pid} · 上次落盘：{flushSuffix}";
             primaryControls = HStack(8,
                 Button("继续记录", onResume)
                     .AccentButton()
@@ -1030,8 +1092,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         else
         {
             var verSuffix = string.IsNullOrWhiteSpace(daemon.Version) ? string.Empty : $" · v{daemon.Version}";
-            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? string.Empty : $" · 上次落盘：{daemon.LastFlushLabel}";
-            statusDesc = $"正在记录 · PID {daemon.Pid}{verSuffix}{flushSuffix}";
+            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? "刚刚" : daemon.LastFlushLabel;
+            statusDesc = "正在后台低占用记录本机活跃时长与键鼠次数";
+            techDetail = $"PID {daemon.Pid}{verSuffix} · 上次落盘：{flushSuffix}";
             primaryControls = HStack(6,
                 Button("暂停 30 分钟", () => onPause(30, false, "30 分钟"))
                     .IsEnabled(!isBusy)
@@ -1046,11 +1109,66 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             ).VAlign(VerticalAlignment.Center);
         }
 
-        return SettingsRowCard(
-            FluentSystemIcons.DataUsage,
-            "后台记录服务",
-            statusDesc,
-            trailing: primaryControls);
+        var iconTile = Border(
+            FluentSystemIcons.Glyph(FluentSystemIcons.DataUsage, size: 16, foreground: Theme.PrimaryText)
+        )
+        .Size(32, 32)
+        .CornerRadius(6)
+        .Background(Theme.SubtleFill)
+        .HAlign(HorizontalAlignment.Center)
+        .VAlign(VerticalAlignment.Center)
+        .Grid(column: 0);
+
+        var descElements = new List<Element>
+        {
+            BodyStrong("后台记录")
+                .TextWrapping(TextWrapping.WrapWholeWords)
+                .Foreground(Theme.PrimaryText),
+            Caption(statusDesc)
+                .TextWrapping(TextWrapping.WrapWholeWords)
+                .Foreground(Theme.SecondaryText)
+        };
+
+        if (techDetail is not null)
+        {
+            descElements.Add(
+                HStack(8,
+                    Button(showDetails ? "收起详情" : "详情", () => setShowDetails(!showDetails))
+                        .SubtleButton()
+                        .Padding(6, 1, 6, 1)
+                        .MinHeight(22)
+                        .AutomationName(showDetails ? "收起后台记录详情" : "查看后台记录详情"),
+                    showDetails
+                        ? Caption(techDetail).Foreground(Theme.TertiaryText).VAlign(VerticalAlignment.Center)
+                        : Empty()
+                ).VAlign(VerticalAlignment.Center));
+        }
+
+        var rowGrid = (Grid(
+            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            rows: [GridSize.Auto],
+            iconTile,
+            VStack(2, descElements.ToArray())
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 1),
+            primaryControls
+                .HAlign(HorizontalAlignment.Right)
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 2)
+        ) with
+        {
+            ColumnSpacing = 14
+        })
+        .HAlign(HorizontalAlignment.Stretch);
+
+        return Border(rowGrid)
+            .MinHeight(68)
+            .Padding(20, 14, 20, 14)
+            .CornerRadius(8)
+            .Background(UsageCharts.CardBackground)
+            .WithBorder(UsageCharts.CardStroke, 1)
+            .HAlign(HorizontalAlignment.Stretch)
+            .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
     }
 
     private static Element BuildFilterManagerCard(

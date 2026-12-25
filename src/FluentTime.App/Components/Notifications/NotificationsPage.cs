@@ -24,7 +24,9 @@ internal sealed record NotificationsPageProps(
     bool IsDark,
     Action OnDataMutated,
     Action OnOpenSettings,
-    Action<long> OnOpenAppDetail);
+    Action<long> OnOpenAppDetail,
+    string? TargetSection = null,
+    int HighlightNonce = 0);
 
 internal sealed class NotificationsPage : Component<NotificationsPageProps>
 {
@@ -85,11 +87,48 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var (historyFilter, setHistoryFilter) = UseState("all");
         var (visibleHistoryCount, setVisibleHistoryCount) = UseState(HistoryPageSize);
         var (confirmClearHistory, setConfirmClearHistory) = UseState(false, threadSafe: true);
+        var (highlightedSection, setHighlightedSection) = UseState<string?>(null);
+        var sectionRefs = UseRef(new Dictionary<string, FrameworkElement>(StringComparer.Ordinal));
         var mountedRef = UseRef(true);
 
         var isTwoCol = UseBreakpoint(980);
         var isWide = UseBreakpoint(880);
         var isMedium = UseBreakpoint(640);
+        var reducedMotion = UseReducedMotion();
+
+        UseEffect(() =>
+        {
+            var target = Props.TargetSection;
+            if (string.IsNullOrWhiteSpace(target) || overview is null) return null;
+            setHighlightedSection(target);
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            var dq = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+            dq?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (ct.IsCancellationRequested) return;
+                if (sectionRefs.Current.TryGetValue(target, out var el))
+                {
+                    try
+                    {
+                        el.StartBringIntoView(new BringIntoViewOptions
+                        {
+                            VerticalAlignmentRatio = 0.35,
+                            AnimationDesired = !reducedMotion
+                        });
+                    }
+                    catch { }
+                }
+            });
+            _ = Task.Delay(1600, ct).ContinueWith(_ =>
+            {
+                if (!ct.IsCancellationRequested && mountedRef.Current)
+                {
+                    dq?.TryEnqueue(() => setHighlightedSection(null));
+                }
+            }, TaskScheduler.Default);
+            return () => { cts.Cancel(); cts.Dispose(); };
+        }, Props.TargetSection ?? string.Empty, Props.HighlightNonce, overview is not null);
 
         UseEffect(() =>
         {
@@ -422,12 +461,22 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         {
             var current = overview;
 
+            Element WrapAnchor(string id, Element card)
+            {
+                var isHi = string.Equals(highlightedSection, id, StringComparison.Ordinal);
+                return Border(card)
+                    .CornerRadius(9)
+                    .WithBorder(isHi ? Theme.Accent : FluentThemeResources.SubtleTransparent, isHi ? 2 : 0)
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .Set(b => sectionRefs.Current[id] = b);
+            }
+
             if (!current.Daemon.Running)
             {
                 pageItems.Add(
                     (InfoBar(
-                        "后台记录服务未运行",
-                        "桌面通知依赖后台服务触发；你仍可先编辑并保存规则，启动服务后立即生效。") with
+                        "后台记录未运行",
+                        "桌面通知依赖后台记录触发；你仍可先编辑并保存规则，启动后立即生效。") with
                     {
                         IsOpen = true,
                         Severity = InfoBarSeverity.Informational,
@@ -460,6 +509,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 BuildLeftRulesColumn(
                     current,
                     isBusy,
+                    WrapAnchor,
                     onSave: (prev, next, title, detail) =>
                         _ = SaveWithRollbackAsync(prev, next, title, detail)),
                 BuildTroubleshootingFooter(
@@ -474,7 +524,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             var rightColumn = VStack(0,
                 GroupTitle("限额与近期动态", firstGroup: true),
                 VStack(16,
-                    BuildAppLimitsCard(
+                    WrapAnchor("limits", BuildAppLimitsCard(
                         current,
                         newLimitExe,
                         setNewLimitExe,
@@ -486,7 +536,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                         onAdd: () => _ = AddAppLimitAsync(current),
                         onSave: (prev, next, title, detail, reload) =>
                             _ = SaveWithRollbackAsync(prev, next, title, detail, reloadAfter: reload),
-                        onOpenAppDetail: Props.OnOpenAppDetail),
+                        onOpenAppDetail: Props.OnOpenAppDetail)),
                     BuildRecentHistoryCard(
                         current,
                         historyFilter,
@@ -582,6 +632,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
     private static Element BuildLeftRulesColumn(
         NotificationsOverviewDto current,
         bool isBusy,
+        Func<string, Element, Element> wrapAnchor,
         Action<NotificationsOverviewDto, NotificationsOverviewDto, string, string?> onSave)
     {
         // 1. 久坐提醒
@@ -927,11 +978,11 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
         return VStack(0,
             GroupTitle("健康提醒", firstGroup: true),
-            VStack(6, sedentaryCard, eyeCard, lateNightCard),
+            VStack(6, wrapAnchor("sedentary", sedentaryCard), wrapAnchor("eye", eyeCard), wrapAnchor("late", lateNightCard)),
             GroupTitle("每日汇总与里程碑"),
-            VStack(6, morningCard, wrapUpCard, milestonesCard),
+            VStack(6, wrapAnchor("morning", morningCard), wrapAnchor("wrap", wrapUpCard), wrapAnchor("milestone", milestonesCard)),
             GroupTitle("免打扰策略"),
-            VStack(6, fullscreenDndCard, focusAssistCard, quietHoursCard, maxDeferCard)
+            VStack(6, fullscreenDndCard, focusAssistCard, wrapAnchor("quiet", quietHoursCard), maxDeferCard)
         ).HAlign(HorizontalAlignment.Stretch);
     }
 
