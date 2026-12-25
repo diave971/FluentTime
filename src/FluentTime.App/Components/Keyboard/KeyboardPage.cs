@@ -419,7 +419,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         }
         else if (period is not null)
         {
-            // 1. 首屏视觉主角：全尺寸 ANSI 104 键立体热力图（SegmentedSwitch 切换 87 键 TKL）
+            // 1. 首屏视觉主角：全尺寸 ANSI 104 键立体热力图（原生 SelectorBar 切换 87 键 TKL）
             var showNumpad = full104Mode && isUltraWide;
             var showNavCluster = isWide;
 
@@ -455,7 +455,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
     }
 
     /// <summary>
-    /// 紧凑瑞士页头：左 28px Bold 标题 + 日期步进，右 SegmentedSwitch + 36px 等宽按键大数字，基线整齐。
+    /// 紧凑页头：左 28px SemiBold 标题 + 日期步进，右原生 SelectorBar + 36px 等宽按键大数字，基线整齐。
     /// </summary>
     private static Element RenderCompactHeroHeader(
         KeyboardPeriodDto? period,
@@ -469,8 +469,8 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         Action onRefresh)
     {
         var dateStepper = HStack(4,
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronLeft, size: 13), () => onStep(-1))
-                .SubtleButton().Size(28, 28).Padding(0).ToolTip("上一周期").AutomationName("上一周期"),
+            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronLeft, size: 14), () => onStep(-1))
+                .SubtleButton().Size(32, 32).Padding(0).ToolTip("上一周期").AutomationName("上一周期"),
             Border(
                 Caption(rangeLabel)
                     .SemiBold()
@@ -479,28 +479,27 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     .HAlign(HorizontalAlignment.Center)
                     .VAlign(VerticalAlignment.Center)
             )
-            .MinWidth(108)
-            .Height(28)
-            .Padding(10, 0, 10, 0)
+            .MinWidth(112)
+            .MinHeight(32)
+            .Padding(12, 4, 12, 4)
             .CornerRadius(4)
             .Background(Theme.SubtleFill)
+            .WithBorder(UsageCharts.CardStroke, 1)
             .VAlign(VerticalAlignment.Center),
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 13), () => onStep(1))
-                .SubtleButton().Size(28, 28).Padding(0).IsEnabled(canGoNext).ToolTip("下一周期").AutomationName("下一周期"),
+            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 14), () => onStep(1))
+                .SubtleButton().Size(32, 32).Padding(0).IsEnabled(canGoNext).ToolTip("下一周期").AutomationName("下一周期"),
             Button("今天", onToday)
-                .SubtleButton()
-                .Height(28)
-                .Padding(10, 0, 10, 0)
+                .MinHeight(32)
+                .Padding(12, 4, 12, 4)
                 .IsEnabled(canGoNext)
+                .Margin(4, 0, 0, 0)
                 .AutomationName("回到今天"),
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 13), onRefresh)
-                .SubtleButton().Size(28, 28).Padding(0).ToolTip("刷新键鼠统计").AutomationName("刷新键鼠统计")
+            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 14), onRefresh)
+                .SubtleButton().Size(32, 32).Padding(0).ToolTip("刷新键鼠统计").AutomationName("刷新键鼠统计")
         ).VAlign(VerticalAlignment.Center);
 
         var leftSide = VStack(8,
             Title("键盘与鼠标")
-                .FontSize(28)
-                .Bold()
                 .HeadingLevel(AutomationHeadingLevel.Level1),
             dateStepper);
 
@@ -526,7 +525,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     .VAlign(VerticalAlignment.Bottom),
                 Body("次按键")
                     .Foreground(Theme.SecondaryText)
-                    .Margin(0, 0, 0, 5)
+                    .Margin(0, 0, 0, 4)
                     .VAlign(VerticalAlignment.Bottom)
             ).HAlign(HorizontalAlignment.Right),
             Caption(keysHint)
@@ -536,7 +535,13 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 .MaxWidth(260)
         ).VAlign(VerticalAlignment.Center);
 
-        var rightSide = HStack(20, modeSwitch, heroReadout).VAlign(VerticalAlignment.Center);
+        var rightSide = (FlexRow(modeSwitch, heroReadout) with
+        {
+            Wrap = FlexWrap.Wrap,
+            ColumnGap = 16,
+            RowGap = 8,
+            AlignItems = FlexAlign.Center
+        });
 
         if (isWide)
         {
@@ -847,7 +852,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         ).VAlign(VerticalAlignment.Center);
 
         return UsageCharts.SwissCard(
-            VStack(14,
+            VStack(16,
                 header,
                 keyboardBoard,
                 footerStrip,
@@ -911,9 +916,10 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 ).HAlign(HorizontalAlignment.Right).VAlign(VerticalAlignment.Center).Grid(column: 2)
             ) with
             {
-                ColumnSpacing = 10
+                ColumnSpacing = 12
             })
-            .Padding(0, 6, 0, 6)
+            .MinHeight(36)
+            .Padding(0, 4, 0, 4)
             .ToolTip($"{item.Combo}：{item.CountText} 次（占全部白名单快捷键 {pctText}）")
             .WithKey($"sc-{item.Combo}");
 
@@ -924,7 +930,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             Grid(
                 columns: [GridSize.Star()],
                 rows: [GridSize.Auto, GridSize.Star()],
-                header.Margin(0, 0, 0, 14).Grid(row: 0),
+                header.Margin(0, 0, 0, 16).Grid(row: 0),
                 VStack(2, rows.ToArray()).VAlign(VerticalAlignment.Top).Grid(row: 1)))
             .VAlign(VerticalAlignment.Stretch);
     }
@@ -961,7 +967,8 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             })
         )
         .Background(Theme.SubtleFill)
-        .CornerRadius(6)
+        .WithBorder(UsageCharts.CardStroke, 1)
+        .CornerRadius(4)
         .Padding(12);
 
         return UsageCharts.SwissCard(
@@ -1071,8 +1078,9 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 )
             )
             .Background(Theme.SubtleFill)
-            .CornerRadius(6)
-            .Padding(14)
+            .WithBorder(UsageCharts.CardStroke, 1)
+            .CornerRadius(4)
+            .Padding(12)
             .VAlign(VerticalAlignment.Stretch)
             .Grid(column: 0),
             Border(
@@ -1085,8 +1093,9 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 )
             )
             .Background(Theme.SubtleFill)
-            .CornerRadius(6)
-            .Padding(14)
+            .WithBorder(UsageCharts.CardStroke, 1)
+            .CornerRadius(4)
+            .Padding(12)
             .VAlign(VerticalAlignment.Stretch)
             .Grid(column: 1)
         ) with
@@ -1116,7 +1125,8 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             })
         )
         .Background(Theme.SubtleFill)
-        .CornerRadius(6)
+        .WithBorder(UsageCharts.CardStroke, 1)
+        .CornerRadius(4)
         .Padding(12);
 
         return UsageCharts.SwissCard(
@@ -1226,7 +1236,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     .SubtleButton()
                     .Padding(8, 8, 8, 8)
                     .Margin(-8, 0, -8, 0)
-                    .MinHeight(54)
+                    .MinHeight(52)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .PositionInSet(i + 1, topApps.Count)
@@ -1287,6 +1297,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         sv.HorizontalScrollMode = ScrollMode.Disabled;
         sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
     }
 
     private static void SetTabularNumerals(TextBlock tb) =>
