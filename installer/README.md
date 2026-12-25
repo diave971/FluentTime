@@ -1,81 +1,57 @@
 # 安装包
 
-Echo 用 [Inno Setup](https://jrsoftware.org/isinfo.php) 6 打包成单个安装程序，按用户安装，不需要管理员权限。
+FluentTime 使用 [Inno Setup](https://jrsoftware.org/isinfo.php) 6 打包为单用户安装程序，安装到当前用户目录，不需要管理员权限。
 
 | 文件 | 说明 |
-|---|---|
-| `echo.iss` | 安装脚本（UTF-8 带 BOM，CRLF；改动时保持编码） |
-| `THIRD-PARTY-NOTICES.txt` | 第三方声明，随程序安装到 `{app}`；**发布前补齐其中的待办** |
-| `wizard-image.bmp` / `@2x` | 向导大图 164×314 / 328×628（欢迎页、完成页） |
-| `wizard-small.bmp` / `@2x` | 向导小图 55×55 / 110×110（其余页面右上角） |
-| `preview/` | 向导图的 PNG 预览（已 gitignore） |
-
-向导图由波波插画生成，纸白底 `#FAF6EF`：
-
-```bash
-cargo run --release --manifest-path tools/icon-gen/Cargo.toml -- wizard [大图源] [小图源]
-# 默认：design/illustrations-src/bobo-wave.png、design/illustrations-src/bobo-idle.png
-```
+| --- | --- |
+| `fluenttime.iss` | 安装脚本（UTF-8 带 BOM，CRLF；改动时请保持编码） |
+| `THIRD-PARTY-NOTICES.txt` | 第三方组件与开源许可声明，随 `LICENSE` 一并安装到 `{app}` |
 
 ## 打包
 
 前置条件：
 
-- Rust 工具链（见根目录 CLAUDE.md）。
-- **Inno Setup 6.3 或更高**（脚本用了 `x64compatible`）：`winget install JRSoftware.InnoSetup`。
-  `package.ps1` 会在 `%ProgramFiles(x86)%\Inno Setup 6`、`%ProgramFiles%\Inno Setup 6`、`%LOCALAPPDATA%\Programs\Inno Setup 6` 和 PATH 里找 `ISCC.exe`。
+- Rust 工具链（`x86_64-pc-windows-msvc`）与 `.NET 10 SDK`（WinUI 3 / Native AOT）。
+- **Inno Setup 6.3 或更高**（脚本使用了 `x64compatible`）：`winget install JRSoftware.InnoSetup`。
+  `package.ps1` 会依次在 `%ProgramFiles(x86)%\Inno Setup 6`、`%ProgramFiles%\Inno Setup 6`、`%LOCALAPPDATA%\Programs\Inno Setup 6` 和 `PATH` 中查找 `ISCC.exe`。
 
 ```powershell
-powershell -NoProfile -File scripts/package.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-流程：读根 `Cargo.toml` 的 `[workspace.package].version` → `cargo build --release -p echo-daemon -p echo-ui` →
-`ISCC.exe /DAppVersion=<版本> installer\echo.iss` → 输出 `dist/Echo-Setup-<版本>.exe`，最后打印两个 exe 和安装包的体积（填进 `docs/perf.md`）。
+流程：读取根目录 `Cargo.toml` 的 `[workspace.package].version` → 执行 `dotnet publish`（win-x64 Release Native AOT，联动编译并带上 Rust 产物）→ 调用 `ISCC.exe /DAppVersion=<版本> /DPublishDir=<发布目录> installer\fluenttime.iss` → 输出 `dist\FluentTime-Setup-<版本>.exe`。
 
 ### 简体中文向导
 
-不是每个 Inno Setup 6 版本都自带 `Languages\ChineseSimplified.isl`。脚本按顺序查找：
+并非每个 Inno Setup 6 安装包都内置 `Languages\ChineseSimplified.isl`。脚本按以下顺序查找：
 
 1. 编译器目录的 `Languages\ChineseSimplified.isl`；
-2. 本目录的 `ChineseSimplified.isl`（可从 Inno Setup 官网「Translations」页面的非官方翻译取得，手动放进来）；
-3. 都没有时回退到英文向导，编译时会输出一条提示。Echo 自己的文案（任务、卸载询问等）写在 `[CustomMessages]` 里，不受影响。
+2. 本目录的 `ChineseSimplified.isl`（可从 Inno Setup 官方 Translations 页面获取后放入）；
+3. 均不存在时回退至默认英文向导，但 `[CustomMessages]` 中的中文任务与卸载提示仍会生效。
 
-## 安装程序做了什么
+## 安装程序行为
 
-- 装到 `%LOCALAPPDATA%\Programs\Echo`：`EchoDaemon.exe`、`Echo.exe`、`THIRD-PARTY-NOTICES.txt`（图片和字体都编译在 exe 里）。
-- 开始菜单快捷方式 `Echo` → `Echo.exe`，AUMID `Echo.App`（Toast 依赖它）。
-- 任务：创建桌面快捷方式（默认不勾）；开机自动启动（默认勾）→ `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下值 `Echo` = `"<安装目录>\EchoDaemon.exe"`。
-- 覆盖安装：复制文件前运行旧版 `EchoDaemon.exe --quit`；`Echo.exe` 若开着由 Restart Manager（`CloseApplications`）关闭。数据目录不动。
-- 安装完成后启动 daemon；完成页可勾选「立即打开 Echo」。
-- 卸载：先运行 `EchoDaemon.exe --quit` → 删除程序文件、快捷方式、`Run\Echo`、`HKCU\Software\Classes\AppUserModelId\Echo.App` → 询问「是否同时删除 Echo 的记录数据？」（默认「否」；静默卸载不询问、保留数据），选「是」则删除 `%LOCALAPPDATA%\Echo`。
+- 安装目录：`%LOCALAPPDATA%\Programs\FluentTime`。递归复制整个 WinAppSDK 自包含 publish 目录（排除 `*.pdb`），并附带 `LICENSE` 与 `THIRD-PARTY-NOTICES.txt`。
+- 开始菜单快捷方式：`FluentTime` → `FluentTime.exe`，绑定 AUMID `FluentTime.App`（系统 Toast 通知依赖）。
+- 可选任务：创建桌面快捷方式（默认不勾选）；开机自动启动（默认勾选）→ `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入 `FluentTime` = `"<安装目录>\FluentTimeDaemon.exe"`。
+- 协议注册：`HKCU\Software\Classes\fluenttime`（含 `URL Protocol` 与 `shell\open\command` = `"<安装目录>\FluentTime.exe" "%1"`），卸载时整个键清除。
+- 覆盖安装：复制文件前执行旧版 `FluentTimeDaemon.exe --quit`；运行中的 `FluentTime.exe` 由 Restart Manager（`CloseApplications`）关闭。保留 `%LOCALAPPDATA%\FluentTime` 数据目录。
+- 安装完成：自动启动 `FluentTimeDaemon.exe`；向导完成页可勾选「立即打开 FluentTime」。
+- 卸载：先执行 `FluentTimeDaemon.exe --quit` → 删除程序文件、快捷方式、`Run\FluentTime`、`fluenttime` URL 协议键、`AppUserModelId\FluentTime.App` → 询问「是否同时删除 FluentTime 的记录数据？」（默认「否」；静默卸载不询问并保留数据）。
 
-## 手动验证清单
-
-在一台干净的 Windows 10 1903+ / 11（最好是虚拟机快照）上逐项检查：
+## 手动验证清单（虚拟机或 Windows Sandbox）
 
 **安装**
-- [ ] 双击安装包，不弹 UAC；向导为简体中文，欢迎页 / 完成页显示波波插画，高 DPI（150% / 200%）下不模糊。
-- [ ] 默认安装目录是 `%LOCALAPPDATA%\Programs\Echo`；任务页「创建桌面快捷方式」不勾、「开机时自动启动 Echo」已勾。
-- [ ] 安装完成后托盘出现 Echo 图标（daemon 已启动）；勾选「立即打开 Echo」时界面打开。
-- [ ] 开始菜单有 `Echo`；PowerShell 里 `Get-StartApps | ? Name -eq Echo` 的 AppID 为 `Echo.App`。
-- [ ] `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Echo` 的值带引号、指向安装目录下的 `EchoDaemon.exe`。
-- [ ] 「设置 → 应用 → 已安装的应用」里有 Echo，图标和版本号正确。
+- [ ] 双击 `FluentTime-Setup-<版本>.exe`，不弹 UAC，默认安装到 `%LOCALAPPDATA%\Programs\FluentTime`。
+- [ ] 安装完成后托盘出现图标，`FluentTimeDaemon.exe` 已在后台运行；勾选「立即打开 FluentTime」时主窗口正常启动。
+- [ ] PowerShell 中 `Get-StartApps | Where-Object Name -eq 'FluentTime'` 的 AppID 为 `FluentTime.App`。
+- [ ] `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v FluentTime` 值为带引号的 `FluentTimeDaemon.exe` 路径。
+- [ ] 运行 `start fluenttime://open/reports` 能正常唤起主程序并直达周期报告页。
 
-**重启与记录**
-- [ ] 重启电脑并登录后，daemon 自动运行（托盘图标在、任务管理器有 `EchoDaemon.exe`）。
-- [ ] 正常使用几分钟后打开 Echo，主页数据在增长；`%LOCALAPPDATA%\Echo` 下有数据库。
-
-**升级覆盖安装**
-- [ ] 保持 daemon 和界面都在运行，再次运行同版本或新版本安装包：不提示文件占用错误（界面被自动关闭），装完 daemon 重新运行，原有数据仍在。
-- [ ] 上次取消了「开机自动启动」时，升级向导记住这个选择，且 `Run\Echo` 不存在。
+**重启与覆盖升级**
+- [ ] 注销并重新登录后，`FluentTimeDaemon.exe` 自动在后台启动。
+- [ ] 保持后台与主窗口运行时再次覆盖安装：无文件占用错误，装完后台恢复运行，原有 `%LOCALAPPDATA%\FluentTime` 数据不丢失。
 
 **卸载**
-- [ ] 卸载时 daemon 退出、托盘图标消失，没有「文件被占用」提示。
-- [ ] 询问是否删除记录数据，默认按钮是「否」。选「否」：`%LOCALAPPDATA%\Echo` 保留。
-- [ ] 重新安装再卸载并选「是」：以下全部不存在——
-  - `%LOCALAPPDATA%\Programs\Echo`
-  - `%LOCALAPPDATA%\Echo`
-  - 开始菜单 / 桌面的 `Echo` 快捷方式
-  - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `Echo`
-  - `HKCU\Software\Classes\AppUserModelId\Echo.App`
-- [ ] 静默卸载（`unins000.exe /VERYSILENT`）不弹询问，数据保留。
+- [ ] 卸载时后台退出、无文件占用提示；默认保留数据，选「是」后 `%LOCALAPPDATA%\FluentTime` 被清除。
+- [ ] 卸载后确认注册表项 `Run\FluentTime`、`HKCU\Software\Classes\fluenttime`、`HKCU\Software\Classes\AppUserModelId\FluentTime.App` 均已清除。
