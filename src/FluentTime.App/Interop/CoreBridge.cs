@@ -1,0 +1,377 @@
+using System;
+using System.Buffers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using System.Threading;
+using System.Threading.Tasks;
+using FluentTime.App.Platform;
+
+namespace FluentTime.App.Interop;
+
+public sealed record CoreResult<T>(
+    bool IsOk,
+    T? Data = default,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    bool Retryable = false,
+    string? Source = null)
+{
+    public static CoreResult<T> Success(T data, string? source = null) =>
+        new(true, Data: data, Source: source);
+
+    public static CoreResult<T> Failure(string code, string message, bool retryable = false) =>
+        new(false, ErrorCode: code, ErrorMessage: message, Retryable: retryable);
+}
+
+public static class CoreBridge
+{
+    private static readonly Lock InitLock = new();
+    private static Task<CoreResult<InitCoreResultDto>>? _initTask;
+
+    public static Task<CoreResult<InitCoreResultDto>> EnsureInitializedAsync()
+    {
+        var task = Volatile.Read(ref _initTask);
+        if (task is not null && !task.IsFaulted && !task.IsCanceled)
+        {
+            return task;
+        }
+
+        lock (InitLock)
+        {
+            if (_initTask is null || _initTask.IsFaulted || _initTask.IsCanceled)
+            {
+                var dataDir = AppDataPaths.DataDir;
+                Volatile.Write(ref _initTask, InitCoreAsync(dataDir));
+            }
+
+            return _initTask!;
+        }
+    }
+
+    private static Task<CoreResult<InitCoreResultDto>> InitCoreAsync(string dataDir) =>
+        Task.Run(() =>
+        {
+            var dirBytes = Encoding.UTF8.GetBytes(dataDir + "\0");
+            FfiBuffer outBuf = default;
+            int code;
+
+            unsafe
+            {
+                fixed (byte* pDir = dirBytes)
+                {
+                    code = NativeMethods.fluenttime_init_core(pDir, &outBuf);
+                }
+            }
+
+            return ParseEnvelope(code, outBuf, AppJsonContext.Default.FfiEnvelopeInitCoreResultDto);
+        });
+
+    private static CoreResult<TResp> InvokeSync<TReq, TResp>(
+        string cmd,
+        TReq request,
+        JsonTypeInfo<TReq> reqTypeInfo,
+        JsonTypeInfo<FfiEnvelope<TResp>> respTypeInfo)
+    {
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            JsonSerializer.Serialize(writer, request, reqTypeInfo);
+            writer.Flush();
+        }
+
+        var cmdBytes = Encoding.UTF8.GetBytes(cmd + "\0");
+        var payloadSpan = buffer.WrittenSpan;
+        FfiBuffer outBuf = default;
+        int code;
+
+        unsafe
+        {
+            fixed (byte* pCmd = cmdBytes)
+            fixed (byte* pPayload = payloadSpan)
+            {
+                code = NativeMethods.fluenttime_invoke(pCmd, pPayload, (nuint)payloadSpan.Length, &outBuf);
+            }
+        }
+
+        return ParseEnvelope(code, outBuf, respTypeInfo);
+    }
+
+    private static CoreResult<TResp> InvokeSync<TResp>(
+        string cmd,
+        JsonTypeInfo<FfiEnvelope<TResp>> respTypeInfo)
+    {
+        var cmdBytes = Encoding.UTF8.GetBytes(cmd + "\0");
+        FfiBuffer outBuf = default;
+        int code;
+
+        unsafe
+        {
+            fixed (byte* pCmd = cmdBytes)
+            {
+                code = NativeMethods.fluenttime_invoke(pCmd, null, 0, &outBuf);
+            }
+        }
+
+        return ParseEnvelope(code, outBuf, respTypeInfo);
+    }
+
+    private static unsafe CoreResult<TResp> ParseEnvelope<TResp>(
+        int code,
+        FfiBuffer outBuf,
+        JsonTypeInfo<FfiEnvelope<TResp>> respTypeInfo)
+    {
+        try
+        {
+            if (code != 0 && (outBuf.ptr == null || outBuf.len == 0))
+            {
+                return CoreResult<TResp>.Failure("FFI_ERROR", $"Rust FFI 返回错误码 {code}");
+            }
+
+            if (outBuf.ptr == null || outBuf.len == 0)
+            {
+                return CoreResult<TResp>.Failure("EMPTY_BUFFER", "Rust FFI 返回空缓冲区");
+            }
+
+            var span = new ReadOnlySpan<byte>(outBuf.ptr, checked((int)outBuf.len));
+            var env = JsonSerializer.Deserialize(span, respTypeInfo);
+            if (env is null)
+            {
+                return CoreResult<TResp>.Failure("DESERIALIZE_ERROR", "无法解析 FFI 响应");
+            }
+
+            if (env.Ok)
+            {
+                return CoreResult<TResp>.Success(env.Data!, env.Source);
+            }
+
+            return CoreResult<TResp>.Failure(
+                env.Error?.Code ?? "UNKNOWN_ERROR",
+                env.Error?.Message ?? "Rust 核心执行失败",
+                env.Error?.Retryable ?? false);
+        }
+        catch (Exception ex)
+        {
+            return CoreResult<TResp>.Failure("BRIDGE_EXCEPTION", ex.Message);
+        }
+        finally
+        {
+            if (outBuf.ptr != null)
+            {
+                NativeMethods.fluenttime_free_buffer(outBuf);
+            }
+        }
+    }
+
+    private static async Task<CoreResult<TResp>> InvokeAsync<TReq, TResp>(
+        string cmd,
+        TReq request,
+        Func<AppJsonContext, JsonTypeInfo<TReq>> reqSelector,
+        Func<AppJsonContext, JsonTypeInfo<FfiEnvelope<TResp>>> respSelector,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var init = await EnsureInitializedAsync().ConfigureAwait(false);
+        if (!init.IsOk)
+        {
+            return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? "核心初始化失败");
+        }
+
+        return await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var ctx = AppJsonContext.Default;
+            return InvokeSync(cmd, request, reqSelector(ctx), respSelector(ctx));
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<CoreResult<TResp>> InvokeAsync<TResp>(
+        string cmd,
+        Func<AppJsonContext, JsonTypeInfo<FfiEnvelope<TResp>>> respSelector,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var init = await EnsureInitializedAsync().ConfigureAwait(false);
+        if (!init.IsOk)
+        {
+            return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? "核心初始化失败");
+        }
+
+        return await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return InvokeSync(cmd, respSelector(AppJsonContext.Default));
+        }, ct).ConfigureAwait(false);
+    }
+
+    // ── Domain APIs ──
+
+    public static Task<CoreResult<HomeSummaryDto>> GetHomeSummaryAsync(string? day = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "home.summary.get",
+            new HomeRequestDto { Day = day },
+            static c => c.HomeRequestDto,
+            static c => c.FfiEnvelopeHomeSummaryDto,
+            ct);
+
+    public static Task<CoreResult<ScreenPeriodDto>> GetScreenPeriodAsync(string mode, string? anchor = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "screen.period.get",
+            new ScreenPeriodRequestDto { Mode = mode, Anchor = anchor },
+            static c => c.ScreenPeriodRequestDto,
+            static c => c.FfiEnvelopeScreenPeriodDto,
+            ct);
+
+    public static Task<CoreResult<AppDetailDto>> GetAppDetailAsync(long appId, string mode, string? anchor = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "screen.app_detail.get",
+            new AppDetailRequestDto { AppId = appId, Mode = mode, Anchor = anchor },
+            static c => c.AppDetailRequestDto,
+            static c => c.FfiEnvelopeAppDetailDto,
+            ct);
+
+    public static Task<CoreResult<KeyboardPeriodDto>> GetKeyboardPeriodAsync(string mode, string? anchor = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "keyboard.period.get",
+            new KeyboardPeriodRequestDto { Mode = mode, Anchor = anchor },
+            static c => c.KeyboardPeriodRequestDto,
+            static c => c.FfiEnvelopeKeyboardPeriodDto,
+            ct);
+
+    public static Task<CoreResult<SettingsDto>> GetSettingsAsync(CancellationToken ct = default) =>
+        InvokeAsync("settings.get", static c => c.FfiEnvelopeSettingsDto, ct);
+
+    public static Task<CoreResult<SettingsSaveResultDto>> SaveSettingsAsync(SettingsSaveRequestDto req, CancellationToken ct = default) =>
+        InvokeAsync(
+            "settings.save",
+            req,
+            static c => c.SettingsSaveRequestDto,
+            static c => c.FfiEnvelopeSettingsSaveResultDto,
+            ct);
+
+    public static Task<CoreResult<NotificationsOverviewDto>> GetNotificationsAsync(CancellationToken ct = default) =>
+        InvokeAsync("notifications.get", static c => c.FfiEnvelopeNotificationsOverviewDto, ct);
+
+    public static Task<CoreResult<SettingsSaveResultDto>> SaveNotificationsAsync(NotificationsSaveRequestDto req, CancellationToken ct = default) =>
+        InvokeAsync(
+            "notifications.save",
+            req,
+            static c => c.NotificationsSaveRequestDto,
+            static c => c.FfiEnvelopeSettingsSaveResultDto,
+            ct);
+
+    public static Task<CoreResult<NotificationTestResultDto>> SendTestNotificationAsync(CancellationToken ct = default) =>
+        InvokeAsync("notifications.test", static c => c.FfiEnvelopeNotificationTestResultDto, ct);
+
+    public static Task<CoreResult<ClearHistoryResultDto>> ClearNotificationHistoryAsync(CancellationToken ct = default) =>
+        InvokeAsync("notifications.history.clear", static c => c.FfiEnvelopeClearHistoryResultDto, ct);
+
+    public static Task<CoreResult<AchievementsOverviewDto>> GetAchievementsAsync(CancellationToken ct = default) =>
+        InvokeAsync("achievements.list", static c => c.FfiEnvelopeAchievementsOverviewDto, ct);
+
+    public static Task<CoreResult<bool>> ClearAchievementCelebrationsAsync(CancellationToken ct = default) =>
+        InvokeAsync("achievements.celebrate.clear", static c => c.FfiEnvelopeBoolean, ct);
+
+    public static Task<CoreResult<SettingsSaveResultDto>> ToggleAppRuleAsync(string exeName, bool excluded, CancellationToken ct = default) =>
+        InvokeAsync(
+            "settings.toggle_app_rule",
+            new ToggleAppRuleRequestDto { ExeName = exeName, Excluded = excluded },
+            static c => c.ToggleAppRuleRequestDto,
+            static c => c.FfiEnvelopeSettingsSaveResultDto,
+            ct);
+
+    public static Task<CoreResult<SettingsSaveResultDto>> SetAppCategoryAsync(string exeName, string category, CancellationToken ct = default) =>
+        InvokeAsync(
+            "settings.set_app_category",
+            new SetAppCategoryRequestDto { ExeName = exeName, Category = category },
+            static c => c.SetAppCategoryRequestDto,
+            static c => c.FfiEnvelopeSettingsSaveResultDto,
+            ct);
+
+    public static Task<CoreResult<SettingsSaveResultDto>> SetAppLimitAsync(string exeName, bool enabled, uint minutesPerDay, CancellationToken ct = default) =>
+        InvokeAsync(
+            "notifications.set_app_limit",
+            new SetAppLimitRequestDto { ExeName = exeName, Enabled = enabled, MinutesPerDay = minutesPerDay },
+            static c => c.SetAppLimitRequestDto,
+            static c => c.FfiEnvelopeSettingsSaveResultDto,
+            ct);
+
+    public static Task<CoreResult<SettingsSaveResultDto>> QuickToggleReminderAsync(string kind, bool enabled, CancellationToken ct = default) =>
+        InvokeAsync(
+            "notifications.toggle_quick",
+            new QuickToggleReminderRequestDto { Kind = kind, Enabled = enabled },
+            static c => c.QuickToggleReminderRequestDto,
+            static c => c.FfiEnvelopeSettingsSaveResultDto,
+            ct);
+
+    public static Task<CoreResult<ReportOverviewDto>> GetReportAsync(string kind, string? anchor = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "report.get",
+            new ReportRequestDto { Kind = kind, Anchor = anchor },
+            static c => c.ReportRequestDto,
+            static c => c.FfiEnvelopeReportOverviewDto,
+            ct);
+
+    public static Task<CoreResult<AutostartResultDto>> SetAutostartAsync(bool enabled, CancellationToken ct = default) =>
+        InvokeAsync(
+            "settings.autostart.set",
+            new AutostartSetRequestDto { Enabled = enabled },
+            static c => c.AutostartSetRequestDto,
+            static c => c.FfiEnvelopeAutostartResultDto,
+            ct);
+
+    public static Task<CoreResult<DaemonStatusDto>> GetDaemonStatusAsync(CancellationToken ct = default) =>
+        InvokeAsync("daemon.status", static c => c.FfiEnvelopeDaemonStatusDto, ct);
+
+    public static Task<CoreResult<DaemonStatusDto>> PauseDaemonAsync(uint? minutes, bool untilTomorrow = false, CancellationToken ct = default) =>
+        InvokeAsync(
+            "daemon.pause",
+            new PauseRequestDto { Minutes = minutes, UntilTomorrow = untilTomorrow },
+            static c => c.PauseRequestDto,
+            static c => c.FfiEnvelopeDaemonStatusDto,
+            ct);
+
+    public static Task<CoreResult<DaemonStatusDto>> ResumeDaemonAsync(CancellationToken ct = default) =>
+        InvokeAsync("daemon.resume", static c => c.FfiEnvelopeDaemonStatusDto, ct);
+
+    public static Task<CoreResult<DaemonStatusDto>> LaunchDaemonAsync(CancellationToken ct = default) =>
+        InvokeAsync("daemon.launch", static c => c.FfiEnvelopeDaemonStatusDto, ct);
+
+    public static Task<CoreResult<ExportResultDto>> ExportDataAsync(string format, string targetDir, CancellationToken ct = default) =>
+        InvokeAsync(
+            "data.export",
+            new ExportRequestDto { Format = format, TargetDir = targetDir },
+            static c => c.ExportRequestDto,
+            static c => c.FfiEnvelopeExportResultDto,
+            ct);
+
+    public static Task<CoreResult<ClearAllResultDto>> ClearAllDataAsync(CancellationToken ct = default) =>
+        InvokeAsync("data.clear_all", static c => c.FfiEnvelopeClearAllResultDto, ct);
+
+    public static Task<CoreResult<bool>> OpenFolderAsync(string kind, string? path = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "system.open_folder",
+            new OpenFolderRequestDto { Kind = kind, Path = path },
+            static c => c.OpenFolderRequestDto,
+            static c => c.FfiEnvelopeBoolean,
+            ct);
+
+    public static bool ForwardSnoozeUriSync(string uri)
+    {
+        try
+        {
+            var init = EnsureInitializedAsync().GetAwaiter().GetResult();
+            if (!init.IsOk) return false;
+            var res = InvokeSync(
+                "protocol.forward_snooze",
+                new SnoozeUriRequestDto { Uri = uri },
+                AppJsonContext.Default.SnoozeUriRequestDto,
+                AppJsonContext.Default.FfiEnvelopeBoolean);
+            return res.IsOk && res.Data;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

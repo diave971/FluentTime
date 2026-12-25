@@ -1,0 +1,197 @@
+using System;
+using System.IO;
+using Microsoft.UI.Reactor;
+using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Xaml;
+using FluentTime.App.Components;
+using FluentTime.App.Interop;
+using FluentTime.App.Navigation;
+using FluentTime.App.Platform;
+using FluentTime.App.State;
+using FluentTime.App.Styling;
+
+namespace FluentTime.App;
+
+internal static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        // 1. Toast 按钮「稍后提醒」协议快速转发：无需打开主窗口，也不占单实例锁
+        foreach (var arg in args)
+        {
+            var trimmed = arg.Trim().Trim('"');
+            if (trimmed.StartsWith("fluenttime://snooze/", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = CoreBridge.ForwardSnoozeUriSync(trimmed);
+                return 0;
+            }
+        }
+
+        // 2. 单实例检测：已有同数据目录实例在运行时激活旧窗并重定向协议参数
+        if (!SingleInstanceGuard.TryAcquirePrimaryOrRedirect(args))
+        {
+            return 0;
+        }
+
+        // 3. 后台预热 Rust 核心
+        _ = CoreBridge.EnsureInitializedAsync();
+
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "appicon.ico");
+        var windowSpec = new WindowSpec
+        {
+            Title = "FluentTime",
+            Width = 1120,
+            Height = 740,
+            MinWidth = 760,
+            MinHeight = 560,
+            ExtendsContentIntoTitleBar = true,
+            TitleBarHeight = WindowTitleBarHeight.Tall,
+            Icon = File.Exists(iconPath) ? WindowIcon.FromPath(iconPath) : null,
+            Backdrop = BackdropPolicy.GetBackdropChoice(BackdropKind.Mica)
+        }.WithPersistence("main", fallback: WindowStartPosition.CenterOnPrimary);
+
+        ReactorApp.Run(_ =>
+        {
+            FluentThemeResources.Register();
+
+            Directory.CreateDirectory(AppDataPaths.DataDir);
+            ReactorApp.WindowPersistenceStore = new Microsoft.UI.Reactor.Hosting.Persistence.JsonFileStore(
+                Path.Combine(AppDataPaths.DataDir, "reactor-windows.json"));
+
+            ReactorApp.OpenWindow(
+                windowSpec,
+                () => new MainShell(),
+                configure: host =>
+                {
+                    var window = host.Window;
+                    SingleInstanceGuard.BindPrimaryWindow(window, window.DispatcherQueue);
+                    var navInputBinding = NavigationInputBridge.AttachWindow(window);
+
+                    void ApplyRootTheme()
+                    {
+                        try
+                        {
+                            FluentThemeResources.Register();
+                            var target = AppThemeStore.RequestedTheme;
+                            if (window.Content is FrameworkElement fe && fe.RequestedTheme != target)
+                            {
+                                fe.RequestedTheme = target;
+                                try
+                                {
+                                    Theme.NotifyResourcesChanged();
+                                }
+                                catch (Exception notifyEx)
+                                {
+                                    Console.Error.WriteLine($"[Theme] NotifyResourcesChanged failed: {notifyEx}");
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine($"[Theme] ApplyRootTheme failed: {ex}");
+                        }
+                    }
+
+                    void OnThemeModeChanged(string mode)
+                    {
+                        try { window.DispatcherQueue.TryEnqueue(ApplyRootTheme); } catch { }
+                    }
+
+                    ApplyRootTheme();
+                    AppThemeStore.ThemeModeChanged += OnThemeModeChanged;
+
+                    void OnActivated(object sender, WindowActivatedEventArgs e)
+                    {
+                        SingleInstanceGuard.MarkPrimaryWindowActivated();
+                    }
+
+#if DEBUG
+                    Microsoft.UI.Dispatching.DispatcherQueueTimer? snapshotTimer = null;
+                    var snapshotDir = Environment.GetEnvironmentVariable("FLUENTTIME_SNAPSHOT_DIR");
+                    if (!string.IsNullOrWhiteSpace(snapshotDir))
+                    {
+                        var dir = snapshotDir.Trim();
+                        var reqPath = Path.Combine(dir, "capture.req");
+                        var donePath = Path.Combine(dir, "capture.done");
+                        var busy = false;
+
+                        snapshotTimer = window.DispatcherQueue.CreateTimer();
+                        snapshotTimer.Interval = TimeSpan.FromMilliseconds(200);
+                        snapshotTimer.IsRepeating = true;
+                        snapshotTimer.Tick += async (_, _) =>
+                        {
+                            if (busy || !File.Exists(reqPath)) return;
+                            busy = true;
+                            try
+                            {
+                                var targetPath = File.ReadAllText(reqPath).Trim().Trim('\uFEFF');
+                                try { File.Delete(reqPath); } catch { }
+
+                                if (string.IsNullOrWhiteSpace(targetPath))
+                                {
+                                    File.WriteAllText(donePath, "ERR:Empty target path");
+                                    return;
+                                }
+
+                                if (window.Content is not UIElement root)
+                                {
+                                    File.WriteAllText(donePath, "ERR:Window.Content is not UIElement");
+                                    return;
+                                }
+
+                                var rtb = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+                                await rtb.RenderAsync(root);
+                                var buf = await rtb.GetPixelsAsync();
+                                var bytes = new byte[checked((int)buf.Length)];
+                                using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(buf))
+                                {
+                                    reader.ReadBytes(bytes);
+                                }
+
+                                var parentDir = Path.GetDirectoryName(targetPath);
+                                if (!string.IsNullOrEmpty(parentDir))
+                                {
+                                    Directory.CreateDirectory(parentDir);
+                                }
+
+                                using (var fs = File.Create(targetPath))
+                                using (var bw = new BinaryWriter(fs))
+                                {
+                                    bw.Write(rtb.PixelWidth);
+                                    bw.Write(rtb.PixelHeight);
+                                    bw.Write(bytes);
+                                }
+
+                                File.WriteAllText(donePath, "OK");
+                            }
+                            catch (Exception ex)
+                            {
+                                try { File.WriteAllText(donePath, $"ERR:{ex.GetType().Name}:{ex.Message}"); } catch { }
+                            }
+                            finally
+                            {
+                                busy = false;
+                            }
+                        };
+                        snapshotTimer.Start();
+                    }
+#endif
+
+                    window.Activated += OnActivated;
+                    window.Closed += (_, _) =>
+                    {
+#if DEBUG
+                        snapshotTimer?.Stop();
+#endif
+                        navInputBinding.Dispose();
+                        AppThemeStore.ThemeModeChanged -= OnThemeModeChanged;
+                        window.Activated -= OnActivated;
+                        SingleInstanceGuard.ReleasePrimaryOnClosing();
+                    };
+                });
+        });
+
+        return 0;
+    }
+}

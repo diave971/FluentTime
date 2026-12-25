@@ -1,20 +1,120 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <!-- 侧边栏 Logo（32px）：奶油色圆角方块里露出波波的脸 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <clipPath id="tile"><rect x="0" y="0" width="32" height="32" rx="8"/></clipPath>
+    <!-- 底层蓝色窗口渐变 -->
+    <linearGradient id="backWinGrad" x1="62" y1="148" x2="682" y2="672" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A8AF0"/>
+      <stop offset="48%" stop-color="#0069C7"/>
+      <stop offset="100%" stop-color="#004B96"/>
+    </linearGradient>
+    <linearGradient id="backHdrGrad" x1="62" y1="148" x2="682" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3BA3FA"/>
+      <stop offset="65%" stop-color="#238BE8"/>
+      <stop offset="100%" stop-color="#1B7CD8"/>
+    </linearGradient>
+
+    <!-- 前景 Acrylic 磨砂玻璃渐变 -->
+    <linearGradient id="glassBodyGrad" x1="198" y1="326" x2="830" y2="852" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5FAFF" stop-opacity="0.72"/>
+      <stop offset="45%" stop-color="#F8FBFF" stop-opacity="0.80"/>
+      <stop offset="78%" stop-color="#FCFDFF" stop-opacity="0.93"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="glassHdrGrad" x1="198" y1="326" x2="830" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EEF5FC" stop-opacity="0.74"/>
+      <stop offset="100%" stop-color="#E8F1FA" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="glassRimGrad" x1="198" y1="326" x2="830" y2="852" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#B6CAE0" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- 4 根阶梯柱状图渐变 -->
+    <linearGradient id="bar1" x1="0" y1="662" x2="0" y2="778" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5CEBFF"/>
+      <stop offset="100%" stop-color="#25C9FA"/>
+    </linearGradient>
+    <linearGradient id="bar2" x1="0" y1="600" x2="0" y2="778" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34B5FF"/>
+      <stop offset="100%" stop-color="#158AF0"/>
+    </linearGradient>
+    <linearGradient id="bar3" x1="0" y1="536" x2="0" y2="778" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D84E8"/>
+      <stop offset="100%" stop-color="#005DB8"/>
+    </linearGradient>
+    <linearGradient id="bar4" x1="0" y1="474" x2="0" y2="778" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7B6EC6"/>
+      <stop offset="100%" stop-color="#5B4FA4"/>
+    </linearGradient>
+
+    <!-- 右上悬浮时钟徽章渐变 -->
+    <linearGradient id="clockGrad" x1="726" y1="238" x2="928" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#70ECFF"/>
+      <stop offset="46%" stop-color="#27B2FA"/>
+      <stop offset="100%" stop-color="#0A6FD8"/>
+    </linearGradient>
+    <linearGradient id="clockRimGrad" x1="700" y1="210" x2="948" y2="462" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+    </linearGradient>
+
+    <!-- 裁切与柔和阴影 / 磨砂模糊滤镜 -->
+    <clipPath id="backWinClip">
+      <rect x="62" y="148" width="620" height="524" rx="46"/>
+    </clipPath>
+    <clipPath id="frontWinClip">
+      <rect x="198" y="326" width="632" height="526" rx="46"/>
+    </clipPath>
+    <filter id="backShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#002B5C" flood-opacity="0.22"/>
+    </filter>
+    <filter id="frontShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="22" stdDeviation="28" flood-color="#00224A" flood-opacity="0.18"/>
+    </filter>
+    <filter id="acrylicBlur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="52"/>
+    </filter>
+    <filter id="clockShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="-2" dy="14" stdDeviation="20" flood-color="#004A9E" flood-opacity="0.30"/>
+    </filter>
   </defs>
-  <rect x="0" y="0" width="32" height="32" rx="8" fill="#FFF1E4"/>
-  <g clip-path="url(#tile)">
-    <path d="M16 11 C15 9.4 15.8 8.2 17 7.2 C18.2 6.2 17.8 4.6 16.2 4.4" fill="none" stroke="#3A2A28" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M16 11 C15 9.4 15.8 8.2 17 7.2 C18.2 6.2 17.8 4.6 16.2 4.4" fill="none" stroke="#FF8A4C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M2.5 36 C2.5 20 8.5 10.2 16 10.2 C23.5 10.2 29.5 20 29.5 36 Z" fill="#FF8A4C" stroke="#3A2A28" stroke-width="1.6" stroke-linejoin="round"/>
-    <ellipse cx="9.4" cy="22.6" rx="2" ry="1.2" fill="#FF9EAA"/>
-    <ellipse cx="22.6" cy="22.6" rx="2" ry="1.2" fill="#FF9EAA"/>
-    <ellipse cx="12.3" cy="19.2" rx="1.5" ry="2" fill="#2D2A32"/>
-    <ellipse cx="19.7" cy="19.2" rx="1.5" ry="2" fill="#2D2A32"/>
-    <circle cx="11.8" cy="18.4" r="0.5" fill="#FFFFFF"/>
-    <circle cx="19.2" cy="18.4" r="0.5" fill="#FFFFFF"/>
-    <path d="M14.6 22.4 Q16 23.8 17.4 22.4" fill="none" stroke="#3A2A28" stroke-width="1" stroke-linecap="round"/>
+
+  <!-- 1. 底层蓝色窗口 -->
+  <g filter="url(#backShadow)">
+    <g clip-path="url(#backWinClip)">
+      <rect x="62" y="148" width="620" height="524" fill="url(#backWinGrad)"/>
+      <rect x="62" y="148" width="620" height="84" fill="url(#backHdrGrad)"/>
+    </g>
+    <rect x="63.5" y="149.5" width="617" height="521" rx="44.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3"/>
   </g>
-  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="none" stroke="#3A2A28" stroke-width="1"/>
+
+  <!-- 2. 中层磨砂玻璃分析窗口（含真实底层蓝光模糊透射） -->
+  <g filter="url(#frontShadow)">
+    <g clip-path="url(#frontWinClip)">
+      <!-- 洁净毛玻璃底板 + 透底模糊蓝色窗口折射（不透未模糊硬边） -->
+      <rect x="198" y="326" width="632" height="526" fill="#FFFFFF"/>
+      <rect x="62" y="148" width="620" height="524" rx="46" fill="url(#backWinGrad)" filter="url(#acrylicBlur)" opacity="0.58"/>
+      <!-- 磨砂白玻璃层 + 顶栏 -->
+      <rect x="198" y="326" width="632" height="526" fill="url(#glassBodyGrad)"/>
+      <rect x="198" y="326" width="632" height="84" fill="url(#glassHdrGrad)"/>
+      <line x1="198" y1="410" x2="830" y2="410" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="2"/>
+      <!-- 4 根阶梯递增圆角柱状图 -->
+      <rect x="273" y="662" width="86" height="116" rx="22" fill="url(#bar1)"/>
+      <rect x="405" y="600" width="86" height="178" rx="22" fill="url(#bar2)"/>
+      <rect x="537" y="536" width="86" height="242" rx="22" fill="url(#bar3)"/>
+      <rect x="669" y="474" width="86" height="304" rx="22" fill="url(#bar4)"/>
+    </g>
+    <rect x="199.5" y="327.5" width="629" height="523" rx="44.5" fill="none" stroke="url(#glassRimGrad)" stroke-width="3"/>
+  </g>
+
+  <!-- 3. 顶层悬浮渐变圆形时钟徽章 -->
+  <g filter="url(#clockShadow)">
+    <circle cx="824" cy="336" r="134" fill="url(#clockGrad)"/>
+    <circle cx="824" cy="336" r="132" fill="none" stroke="url(#clockRimGrad)" stroke-width="4"/>
+    <!-- 10:10 圆角白色指针 -->
+    <g stroke="#FFFFFF" stroke-width="21" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <line x1="824" y1="344" x2="776" y2="314"/>
+      <line x1="824" y1="344" x2="884" y2="288"/>
+    </g>
+    <circle cx="824" cy="344" r="15" fill="#FFFFFF"/>
+  </g>
 </svg>

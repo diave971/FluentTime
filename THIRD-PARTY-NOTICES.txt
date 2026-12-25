@@ -1,0 +1,109 @@
+FluentTime 第三方组件与许可声明 / Third-Party Notices
+======================================================
+
+FluentTime 以 GNU General Public License v3.0 only（GPL-3.0-only）开源发布，
+完整协议文本见仓库根目录 LICENSE 文件。
+FluentTime 包含或基于下列开源项目、框架、图标库与依赖组件构建，谨向各位作者致谢。
+
+
+------------------------------------------------------------------------
+1. Mystic-Stars/echo（上游项目，核心采集与统计逻辑承继）
+------------------------------------------------------------------------
+https://github.com/Mystic-Stars/echo
+License: GNU General Public License v3.0 only (GPL-3.0-only)
+
+FluentTime 承继自 Mystic-Stars/echo 的 Rust 后台窗口/键鼠采集守护进程、
+SQLite 数据库结构与离线统计核心逻辑，并严格遵循 GPL-3.0-only 开源条款对外发布。
+完整 GPL-3.0 协议文本请参见仓库根目录 LICENSE 文件。
+
+
+------------------------------------------------------------------------
+2. Microsoft.UI.Reactor（WinUI 3 声明式界面框架）
+------------------------------------------------------------------------
+https://github.com/microsoft/microsoft-ui-reactor
+Packages: Microsoft.UI.Reactor, Microsoft.UI.Reactor.Advanced
+Copyright (c) Microsoft Corporation.
+License: MIT License
+
+用于构建 FluentTime 纯 C#、零 XAML、Native AOT 兼容的原生 Windows 11 界面。
+MIT 许可全文见本文末尾。
+
+
+------------------------------------------------------------------------
+3. Microsoft Fluent System Icons（界面图标库）
+------------------------------------------------------------------------
+https://github.com/microsoft/fluentui-system-icons
+Copyright (c) Microsoft Corporation.
+License: MIT License
+
+FluentTime 界面使用 Microsoft Fluent System Icons 字体资产
+（FluentSystemIcons-Regular.ttf / FluentSystemIcons-Filled.ttf）呈现原生 Fluent 2 图标。
+MIT 许可全文见本文末尾。
+
+
+------------------------------------------------------------------------
+4. SQLite（本地嵌入式数据库，经 rusqlite bundled 静态链接）
+------------------------------------------------------------------------
+https://sqlite.org
+License: Public Domain
+
+SQLite 源码已由作者捐献至公有领域（Public Domain），无需额外许可即可使用与静态链接。
+The SQLite source code is in the public domain.
+See https://sqlite.org/copyright.html
+
+
+------------------------------------------------------------------------
+5. Windows App SDK 与 Win2D（Windows 11 原生平台与 2D 绘图）
+------------------------------------------------------------------------
+- Microsoft.WindowsAppSDK (https://github.com/microsoft/windowsappsdk)
+  Copyright (c) Microsoft Corporation.
+  License: MIT License / Microsoft Software License Terms (see NuGet package license.txt)
+- Microsoft.Graphics.Win2D (https://github.com/microsoft/Win2D)
+  Copyright (c) Microsoft Corporation.
+  License: MIT License / Microsoft Software License Terms for Win2D
+- Microsoft.Windows.SDK.BuildTools
+  Copyright (c) Microsoft Corporation.
+
+
+------------------------------------------------------------------------
+6. Rust Crate 依赖（核心、守护进程与 FFI 桥接层）
+------------------------------------------------------------------------
+FluentTime 的 Rust 工作区直接依赖下列开源 crate（除另有注明外，采用 MIT 或
+MIT / Apache-2.0 双许可，FluentTime 在双许可中选用 MIT 条款；Apache-2.0 全文见
+https://www.apache.org/licenses/LICENSE-2.0）：
+
+  rusqlite 0.44           MIT                  https://github.com/rusqlite/rusqlite
+  serde 1.0               MIT OR Apache-2.0    https://github.com/serde-rs/serde
+  serde_json 1.0          MIT OR Apache-2.0    https://github.com/serde-rs/json
+  toml 1.2                MIT OR Apache-2.0    https://github.com/toml-rs/toml
+  time 0.3                MIT OR Apache-2.0    https://github.com/time-rs/time
+  windows 0.101           MIT OR Apache-2.0    https://github.com/microsoft/windows-rs
+  windows-sys 0.101       MIT OR Apache-2.0    https://github.com/microsoft/windows-rs
+  csbindgen 1.9 (build)   MIT                  https://github.com/Cysharp/csbindgen
+  embed-resource 3 (build) MIT                 https://github.com/nabijaczleweli/rust-embed-resource
+  Rust Standard Library   MIT OR Apache-2.0    https://www.rust-lang.org
+
+间接依赖的许可信息可通过 `cargo metadata` 或 `cargo tree` 查询，均兼容 GPL-3.0-only。
+
+
+------------------------------------------------------------------------
+Appendix: MIT License
+------------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

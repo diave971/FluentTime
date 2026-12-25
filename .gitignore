@@ -3,6 +3,11 @@
 **/target/
 **/*.rs.bk
 
+# .NET / WinUI
+src/*/bin/
+src/*/obj/
+*.user
+
 # 打包输出
 /dist/
 installer/*.isl

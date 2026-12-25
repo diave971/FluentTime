@@ -1,0 +1,26 @@
+[package]
+name = "fluenttime-daemon"
+description = "FluentTime 后台采集、托盘与提醒守护进程（FluentTimeDaemon.exe）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "FluentTimeDaemon"
+path = "src/main.rs"
+
+[dependencies]
+fluenttime-core.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Storage_Packaging_Appx"] }
+# WinRT 通知和媒体播放状态
+windows = { workspace = true, features = ["Win32_System_WinRT", "Media_Control"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[lints]
+workspace = true

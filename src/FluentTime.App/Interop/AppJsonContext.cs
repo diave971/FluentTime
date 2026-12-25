@@ -1,0 +1,41 @@
+using System.Text.Json.Serialization;
+
+namespace FluentTime.App.Interop;
+
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(FfiEnvelope<InitCoreResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<DaemonStatusDto>))]
+[JsonSerializable(typeof(FfiEnvelope<HomeSummaryDto>))]
+[JsonSerializable(typeof(FfiEnvelope<ScreenPeriodDto>))]
+[JsonSerializable(typeof(FfiEnvelope<AppDetailDto>))]
+[JsonSerializable(typeof(FfiEnvelope<KeyboardPeriodDto>))]
+[JsonSerializable(typeof(FfiEnvelope<SettingsDto>))]
+[JsonSerializable(typeof(FfiEnvelope<SettingsSaveResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<AutostartResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<ExportResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<ClearAllResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<NotificationsOverviewDto>))]
+[JsonSerializable(typeof(FfiEnvelope<NotificationTestResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<ClearHistoryResultDto>))]
+[JsonSerializable(typeof(FfiEnvelope<AchievementsOverviewDto>))]
+[JsonSerializable(typeof(FfiEnvelope<ReportOverviewDto>))]
+[JsonSerializable(typeof(FfiEnvelope<bool>))]
+[JsonSerializable(typeof(HomeRequestDto))]
+[JsonSerializable(typeof(ScreenPeriodRequestDto))]
+[JsonSerializable(typeof(AppDetailRequestDto))]
+[JsonSerializable(typeof(KeyboardPeriodRequestDto))]
+[JsonSerializable(typeof(PauseRequestDto))]
+[JsonSerializable(typeof(SettingsSaveRequestDto))]
+[JsonSerializable(typeof(NotificationsSaveRequestDto))]
+[JsonSerializable(typeof(AutostartSetRequestDto))]
+[JsonSerializable(typeof(ExportRequestDto))]
+[JsonSerializable(typeof(OpenFolderRequestDto))]
+[JsonSerializable(typeof(SnoozeUriRequestDto))]
+[JsonSerializable(typeof(ToggleAppRuleRequestDto))]
+[JsonSerializable(typeof(SetAppCategoryRequestDto))]
+[JsonSerializable(typeof(SetAppLimitRequestDto))]
+[JsonSerializable(typeof(QuickToggleReminderRequestDto))]
+[JsonSerializable(typeof(ReportRequestDto))]
+public sealed partial class AppJsonContext : JsonSerializerContext
+{
+}

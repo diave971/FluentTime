@@ -1,0 +1,26 @@
+[package]
+name = "fluenttime-ffi"
+description = "FluentTime C# Native AOT <-> Rust Core FFI 桥接层（fluenttime_core.dll）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "fluenttime_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fluenttime-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+csbindgen.workspace = true
+
+[lints]
+workspace = true

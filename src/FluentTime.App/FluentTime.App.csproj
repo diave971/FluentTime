@@ -1,0 +1,132 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <ApplicationTitle>FluentTime</ApplicationTitle>
+    <DefaultLanguage>zh-CN</DefaultLanguage>
+    <RootNamespace>FluentTime.App</RootNamespace>
+    <AssemblyName>FluentTime</AssemblyName>
+    <Platforms>x64;ARM64</Platforms>
+    <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
+    <PlatformTarget Condition="'$(PlatformTarget)' == '' and '$(Platform)' == 'x64'">x64</PlatformTarget>
+    <PlatformTarget Condition="'$(PlatformTarget)' == '' and '$(Platform)' == 'ARM64'">arm64</PlatformTarget>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <CetCompat>false</CetCompat>
+    <ApplicationIcon>Assets\appicon.ico</ApplicationIcon>
+    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">0.1.0.0</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">0.1.0.0</FileVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.UI.Reactor" Version="0.1.0-preview.18" />
+    <PackageReference Include="Microsoft.UI.Reactor.Advanced" Version="0.1.0-preview.18" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <TrimmerRootDescriptor Include="ILLink.Descriptors.xml" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <RustTarget Condition="'$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU'">x86_64-pc-windows-msvc</RustTarget>
+    <RustTarget Condition="'$(Platform)' == 'ARM64'">aarch64-pc-windows-msvc</RustTarget>
+    <RustTargetArgs Condition="'$(RustTarget)' != ''">--target $(RustTarget)</RustTargetArgs>
+    <CargoBuildArgs Condition="'$(Configuration)' == 'Release'">--release</CargoBuildArgs>
+    <RustConfig Condition="'$(Configuration)' == 'Release'">release</RustConfig>
+    <RustConfig Condition="'$(Configuration)' != 'Release'">debug</RustConfig>
+  </PropertyGroup>
+
+  <Target Name="BuildRustWorkspace" BeforeTargets="BeforeBuild;AssignTargetPaths" Condition="'$(SkipRustBuild)' != 'true'">
+    <Exec Command="cargo build -p fluenttime-ffi -p fluenttime-daemon $(RustTargetArgs) $(CargoBuildArgs) --manifest-path &quot;$(MSBuildProjectDirectory)\..\..\Cargo.toml&quot;" ConsoleToMSBuild="true" />
+  </Target>
+
+  <Target Name="IncludeRustArtifacts" BeforeTargets="AssignTargetPaths" DependsOnTargets="BuildRustWorkspace">
+    <PropertyGroup>
+      <_RustOutDir Condition="Exists('$(MSBuildProjectDirectory)\..\..\target\$(RustTarget)\$(RustConfig)\fluenttime_ffi.dll')">$(MSBuildProjectDirectory)\..\..\target\$(RustTarget)\$(RustConfig)</_RustOutDir>
+      <_RustOutDir Condition="'$(_RustOutDir)' == '' and Exists('$(MSBuildProjectDirectory)\..\..\target\$(RustConfig)\fluenttime_ffi.dll')">$(MSBuildProjectDirectory)\..\..\target\$(RustConfig)</_RustOutDir>
+      <_RustFfiDll>$(_RustOutDir)\fluenttime_ffi.dll</_RustFfiDll>
+      <_RustFfiPdb>$(_RustOutDir)\fluenttime_ffi.pdb</_RustFfiPdb>
+      <_RustDaemonExe>$(_RustOutDir)\FluentTimeDaemon.exe</_RustDaemonExe>
+    </PropertyGroup>
+    <Error Condition="'$(_RustOutDir)' == '' or !Exists('$(_RustFfiDll)')" Text="找不到 Rust FFI 动态库 fluenttime_ffi.dll（Configuration=$(Configuration), RustTarget=$(RustTarget), RustConfig=$(RustConfig)）。Release 严禁回退至 debug 产物。" />
+    <ItemGroup>
+      <Content Include="$(_RustFfiDll)" Link="fluenttime_ffi.dll">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <Visible>false</Visible>
+      </Content>
+      <Content Include="$(_RustDaemonExe)" Link="FluentTimeDaemon.exe" Condition="Exists('$(_RustDaemonExe)')">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <Visible>false</Visible>
+      </Content>
+      <None Include="$(_RustFfiPdb)" Link="fluenttime_ffi.pdb" Condition="'$(Configuration)' != 'Release' and '$(DebugSymbols)' != 'false' and '$(DebugType)' != 'none' and Exists('$(_RustFfiPdb)')">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+        <Visible>false</Visible>
+      </None>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CopyGeneratedWinRTManifestToOutput" AfterTargets="Build" Condition="'$(WindowsPackageType)' == 'None'">
+    <PropertyGroup>
+      <GeneratedWinRTManifest>$(IntermediateOutputPath)Manifests\app.manifest</GeneratedWinRTManifest>
+    </PropertyGroup>
+    <Copy SourceFiles="$(GeneratedWinRTManifest)" DestinationFiles="$(OutDir)$(AssemblyName).exe.manifest" SkipUnchangedFiles="true" Condition="Exists('$(GeneratedWinRTManifest)')" />
+  </Target>
+
+  <Target Name="CopyGeneratedWinRTManifestToPublish" AfterTargets="Publish" Condition="'$(WindowsPackageType)' == 'None'">
+    <PropertyGroup>
+      <GeneratedWinRTManifest>$(IntermediateOutputPath)Manifests\app.manifest</GeneratedWinRTManifest>
+    </PropertyGroup>
+    <Copy SourceFiles="$(GeneratedWinRTManifest)" DestinationFiles="$(PublishDir)$(AssemblyName).exe.manifest" SkipUnchangedFiles="true" Condition="Exists('$(GeneratedWinRTManifest)')" />
+  </Target>
+
+  <Target Name="CopyWin2DNativeDllForUnpackaged" AfterTargets="Build" Condition="'$(WindowsPackageType)' == 'None'">
+    <PropertyGroup>
+      <Win2dNativeArch Condition="'$(Platform)' == 'ARM64'">win-arm64</Win2dNativeArch>
+      <Win2dNativeArch Condition="'$(Platform)' != 'ARM64'">win-x64</Win2dNativeArch>
+      <Win2dNativeDll>$(OutDir)runtimes\$(Win2dNativeArch)\native\Microsoft.Graphics.Canvas.dll</Win2dNativeDll>
+    </PropertyGroup>
+    <Copy SourceFiles="$(Win2dNativeDll)" DestinationFiles="$(OutDir)Microsoft.Graphics.Canvas.dll" SkipUnchangedFiles="true" Condition="!Exists('$(OutDir)Microsoft.Graphics.Canvas.dll') and Exists('$(Win2dNativeDll)')" />
+  </Target>
+
+  <Target Name="CopyWin2DNativeDllToPublish" AfterTargets="Publish" Condition="'$(WindowsPackageType)' == 'None'">
+    <PropertyGroup>
+      <Win2dNativeArch Condition="'$(Platform)' == 'ARM64'">win-arm64</Win2dNativeArch>
+      <Win2dNativeArch Condition="'$(Platform)' != 'ARM64'">win-x64</Win2dNativeArch>
+      <Win2dPublishNativeDll>$(PublishDir)runtimes\$(Win2dNativeArch)\native\Microsoft.Graphics.Canvas.dll</Win2dPublishNativeDll>
+      <Win2dOutNativeDll>$(OutDir)runtimes\$(Win2dNativeArch)\native\Microsoft.Graphics.Canvas.dll</Win2dOutNativeDll>
+    </PropertyGroup>
+    <Copy SourceFiles="$(Win2dPublishNativeDll)" DestinationFiles="$(PublishDir)Microsoft.Graphics.Canvas.dll" SkipUnchangedFiles="true" Condition="!Exists('$(PublishDir)Microsoft.Graphics.Canvas.dll') and Exists('$(Win2dPublishNativeDll)')" />
+    <Copy SourceFiles="$(Win2dOutNativeDll)" DestinationFiles="$(PublishDir)Microsoft.Graphics.Canvas.dll" SkipUnchangedFiles="true" Condition="!Exists('$(PublishDir)Microsoft.Graphics.Canvas.dll') and !Exists('$(Win2dPublishNativeDll)') and Exists('$(Win2dOutNativeDll)')" />
+  </Target>
+
+  <ItemGroup>
+    <Content Include="Assets\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+</Project>
