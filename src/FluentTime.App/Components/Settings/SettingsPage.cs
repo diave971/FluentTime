@@ -76,7 +76,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var (manualExe, setManualExe) = UseState(string.Empty);
         var (manualExeError, setManualExeError) = UseState<string?>(null);
         var (notice, setNotice) = UseState<NoticeBanner?>(null, threadSafe: true);
-        var (aboutExpanded, setAboutExpanded) = UseState(true);
+        var (aboutExpanded, setAboutExpanded) = UseState(false);
         var (showDaemonDetails, setShowDaemonDetails) = UseState(false);
         var (highlightedSection, setHighlightedSection) = UseState<string?>(null);
         var sectionRefs = UseRef(new Dictionary<string, FrameworkElement>(StringComparer.Ordinal));
@@ -618,14 +618,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
         var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
 
-        // ── 页面主体构建（全站一致 32px/24px/16px 页边距 + 28px Bold 页头） ──
+        // ── 页面主体构建（全站一致 32px/24px/16px 页边距 + Fluent 2 28px SemiBold 页头） ──
 
         var pageItems = new List<Element>
         {
             VStack(4,
                 Title("设置")
                     .FontSize(28)
-                    .Bold()
+                    .SemiBold()
                     .HeadingLevel(AutomationHeadingLevel.Level1),
                 Caption("配置应用外观、采集规则、过滤名单与本机隐私数据")
                     .Foreground(Theme.SecondaryText)
@@ -768,7 +768,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     "暂停后台记录失败"),
                 onRefresh: () => _ = RefreshDaemonStatusAsync(current)));
 
-            pageItems.Add(VStack(6, themeCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
+            pageItems.Add(VStack(4, themeCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 2：记录与统计
@@ -807,7 +807,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             if (dayStartIndex < 0) dayStartIndex = 8;
 
             var dayStartCard = WrapAnchor("daystart", SettingsRowCard(
-                FluentSystemIcons.Calendar,
+                FluentSystemIcons.Clock,
                 "逻辑日切换起点",
                 "设定每天统计归属的分界时刻，凌晨使用可计入前一天（默认 04:00）",
                 trailing: ComboBox(
@@ -909,6 +909,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     if (manualExeError is not null) setManualExeError(null);
                 },
                 isBusy,
+                isMedium,
                 onAddKnown: exe => _ = AddAppToActiveFilterAsync(current, exe, clearInput: false),
                 onAddManual: () => _ = AddAppToActiveFilterAsync(current, manualExe, clearInput: true),
                 onRemove: exe => _ = RemoveAppFromActiveFilterAsync(current, exe));
@@ -932,9 +933,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                             "已切换为白名单模式");
                     }));
             }
-            recordCards.Add(filterManagerCard);
 
-            pageItems.Add(VStack(6, recordCards.ToArray()).WithKey("settings-grp-record"));
+            pageItems.Add(VStack(4, recordCards.ToArray()).WithKey("settings-grp-record"));
+            pageItems.Add(filterManagerCard.Margin(0, 12, 0, 0).WithKey("settings-filter-manager"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 3：隐私与数据（右侧按钮总宽严格对齐 216px 列轴；危险按钮独立 Key 防资源串色）
@@ -946,7 +947,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 $"数据库体积 {FormatBytes(current.DbSizeBytes)} · 结构版本 v{current.SchemaVersion} · 仅存本机，不记录按键内容与窗口标题";
 
             var storageCard = WrapAnchor("storage", SettingsRowCard(
-                FluentSystemIcons.Folder,
+                FluentSystemIcons.Database,
                 "本地存储",
                 storageDesc,
                 trailing: HStack(8,
@@ -1011,13 +1012,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     onConfirm: () => _ = ExecuteClearAllAsync()));
             }
 
-            pageItems.Add(VStack(6, privacyCards.ToArray()).WithKey("settings-grp-privacy"));
+            pageItems.Add(VStack(4, privacyCards.ToArray()).WithKey("settings-grp-privacy"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 4：关于
             // ════════════════════════════════════════════════════════════════
             pageItems.Add(GroupTitle("关于"));
-            pageItems.Add(WrapAnchor("about", BuildAboutCard(current.Version, aboutExpanded, () => setAboutExpanded(!aboutExpanded)))
+            pageItems.Add(WrapAnchor("about", BuildAboutCard(current.Version, aboutExpanded, setAboutExpanded))
                 .WithKey("settings-about"));
         }
 
@@ -1036,11 +1037,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             });
     }
 
-    // ── 分组标题与瑞士对齐 SettingsCard 行 ──
+    // ── 分组标题与 Fluent 2 SettingsCard 行 ──
 
     private static Element GroupTitle(string title, bool firstGroup = false) =>
         BodyStrong(title)
-            .FontSize(16)
             .SemiBold()
             .Foreground(Theme.PrimaryText)
             .HeadingLevel(AutomationHeadingLevel.Level2)
@@ -1052,20 +1052,15 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         string description,
         Element trailing)
     {
-        var iconTile = Border(
-            FluentSystemIcons.Glyph(iconGlyph, size: 16, foreground: Theme.PrimaryText)
-        )
-        .Size(32, 32)
-        .CornerRadius(6)
-        .Background(Theme.SubtleFill)
-        .HAlign(HorizontalAlignment.Center)
-        .VAlign(VerticalAlignment.Center)
-        .Grid(column: 0);
+        var iconView = FluentSystemIcons.Glyph(iconGlyph, size: 20, foreground: Theme.PrimaryText)
+            .HAlign(HorizontalAlignment.Center)
+            .VAlign(VerticalAlignment.Center)
+            .Grid(column: 0);
 
         var rowGrid = (Grid(
-            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            columns: [GridSize.Px(24), GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
-            iconTile,
+            iconView,
             VStack(2,
                 BodyStrong(title)
                     .TextWrapping(TextWrapping.WrapWholeWords)
@@ -1082,13 +1077,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .Grid(column: 2)
         ) with
         {
-            ColumnSpacing = 14
+            ColumnSpacing = 16
         })
         .HAlign(HorizontalAlignment.Stretch);
 
         return Border(rowGrid)
             .MinHeight(68)
-            .Padding(20, 14, 20, 14)
+            .Padding(16, 14, 16, 14)
             .CornerRadius(8)
             .Background(UsageCharts.CardBackground)
             .WithBorder(UsageCharts.CardStroke, 1)
@@ -1155,7 +1150,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? "刚刚" : daemon.LastFlushLabel;
             statusDesc = "正在后台低占用记录本机活跃时长与键鼠次数";
             techDetail = $"PID {daemon.Pid}{verSuffix} · 上次落盘：{flushSuffix}";
-            primaryControls = HStack(6,
+            primaryControls = (FlexRow(
                 Button("暂停 30 分钟", () => onPause(30, false, "30 分钟"))
                     .IsEnabled(!isBusy)
                     .AutomationName("暂停记录 30 分钟"),
@@ -1166,18 +1161,20 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     .IsEnabled(!isBusy)
                     .AutomationName("暂停记录直到明天"),
                 refreshBtn
-            ).VAlign(VerticalAlignment.Center);
+            ) with
+            {
+                Wrap = FlexWrap.Wrap,
+                ColumnGap = 8,
+                RowGap = 6,
+                AlignItems = FlexAlign.Center,
+                JustifyContent = FlexJustify.End
+            });
         }
 
-        var iconTile = Border(
-            FluentSystemIcons.Glyph(FluentSystemIcons.DataUsage, size: 16, foreground: Theme.PrimaryText)
-        )
-        .Size(32, 32)
-        .CornerRadius(6)
-        .Background(Theme.SubtleFill)
-        .HAlign(HorizontalAlignment.Center)
-        .VAlign(VerticalAlignment.Center)
-        .Grid(column: 0);
+        var iconView = FluentSystemIcons.Glyph(FluentSystemIcons.Shield, size: 20, foreground: Theme.PrimaryText)
+            .HAlign(HorizontalAlignment.Center)
+            .VAlign(VerticalAlignment.Center)
+            .Grid(column: 0);
 
         var descElements = new List<Element>
         {
@@ -1196,7 +1193,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     Button(showDetails ? "收起详情" : "详情", () => setShowDetails(!showDetails))
                         .SubtleButton()
                         .Padding(6, 1, 6, 1)
-                        .MinHeight(22)
+                        .MinHeight(24)
                         .AutomationName(showDetails ? "收起后台记录详情" : "查看后台记录详情"),
                     showDetails
                         ? Caption(techDetail).Foreground(Theme.TertiaryText).VAlign(VerticalAlignment.Center)
@@ -1205,9 +1202,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         }
 
         var rowGrid = (Grid(
-            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            columns: [GridSize.Px(24), GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
-            iconTile,
+            iconView,
             VStack(2, descElements.ToArray())
                 .VAlign(VerticalAlignment.Center)
                 .Grid(column: 1),
@@ -1217,13 +1214,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .Grid(column: 2)
         ) with
         {
-            ColumnSpacing = 14
+            ColumnSpacing = 16
         })
         .HAlign(HorizontalAlignment.Stretch);
 
         return Border(rowGrid)
             .MinHeight(68)
-            .Padding(20, 14, 20, 14)
+            .Padding(16, 14, 16, 14)
             .CornerRadius(8)
             .Background(UsageCharts.CardBackground)
             .WithBorder(UsageCharts.CardStroke, 1)
@@ -1237,6 +1234,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         string? manualExeError,
         Action<string> setManualExe,
         bool isBusy,
+        bool isMedium,
         Action<string> onAddKnown,
         Action onAddManual,
         Action<string> onRemove)
@@ -1272,32 +1270,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             knownLabels.Add(label);
         }
 
-        var headerRow = (Grid(
-            columns: [GridSize.Px(32), GridSize.Star()],
-            rows: [GridSize.Auto],
-            Border(
-                FluentSystemIcons.Glyph(FluentSystemIcons.Apps, size: 16, foreground: Theme.PrimaryText)
-            )
-            .Size(32, 32)
-            .CornerRadius(6)
-            .Background(Theme.SubtleFill)
-            .HAlign(HorizontalAlignment.Center)
-            .VAlign(VerticalAlignment.Center)
-            .Grid(column: 0),
-            VStack(2,
-                BodyStrong($"{modeName}管理（共 {activeList.Count} 项）")
-                    .Foreground(Theme.PrimaryText),
-                Caption("按进程可执行文件名大小写不敏感匹配；排除名单与白名单独立保存，互不覆盖。")
-                    .TextWrapping(TextWrapping.WrapWholeWords)
-                    .Foreground(Theme.SecondaryText)
-            )
-            .VAlign(VerticalAlignment.Center)
-            .Grid(column: 1)
-        ) with
-        {
-            ColumnSpacing = 14
-        })
-        .HAlign(HorizontalAlignment.Stretch);
+        var headerSection = VStack(2,
+            BodyStrong($"{modeName}管理（共 {activeList.Count} 项）")
+                .Foreground(Theme.PrimaryText),
+            Caption("按进程可执行文件名大小写不敏感匹配；排除名单与白名单独立保存，互不覆盖。")
+                .TextWrapping(TextWrapping.WrapWholeWords)
+                .Foreground(Theme.SecondaryText)
+        );
 
         var knownCombo = ComboBox(
             knownLabels.ToArray(),
@@ -1309,8 +1288,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             })
             .HAlign(HorizontalAlignment.Stretch)
             .IsEnabled(!isBusy && availableKnown.Count > 0)
-            .AutomationName($"从已知应用添加到{modeName}")
-            .Grid(column: 0);
+            .AutomationName($"从已知应用添加到{modeName}");
 
         var manualTextBox = TextBox(
             manualExe,
@@ -1326,49 +1304,68 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     e.Handled = true;
                     onAddManual();
                 }
-            })
-            .Grid(column: 1);
+            });
 
         var addButton = Button(
-            HStack(6,
-                FluentSystemIcons.Glyph(FluentSystemIcons.Add, size: 14),
+            HStack(8,
+                FluentSystemIcons.Glyph(FluentSystemIcons.Add, size: 16),
                 Body("添加")
             ).VAlign(VerticalAlignment.Center),
             onAddManual)
-            .Width(84)
+            .MinWidth(84)
             .IsEnabled(!isBusy)
-            .AutomationName($"添加到{modeName}")
-            .Grid(column: 2);
+            .AutomationName($"添加到{modeName}");
 
-        var addControlsChildren = new List<Element>
-        {
-            knownCombo,
-            manualTextBox,
-            addButton
-        };
+        Element errorHint = !string.IsNullOrEmpty(manualExeError)
+            ? Caption(manualExeError)
+                .Foreground(UsageCharts.SystemCritical)
+                .TextWrapping(TextWrapping.WrapWholeWords)
+                .LiveRegion()
+                .Margin(0, 4, 0, 0)
+            : Empty();
 
-        if (!string.IsNullOrEmpty(manualExeError))
+        Element addControls;
+        if (isMedium)
         {
-            addControlsChildren.Add(
-                Caption(manualExeError)
-                    .Foreground(UsageCharts.SystemCritical)
-                    .TextWrapping(TextWrapping.WrapWholeWords)
-                    .LiveRegion()
-                    .Margin(0, 4, 0, 0)
-                    .Grid(row: 1, column: 1, columnSpan: 2));
+            var children = new List<Element>
+            {
+                knownCombo.Grid(row: 0, column: 0),
+                manualTextBox.Grid(row: 0, column: 1),
+                addButton.Grid(row: 0, column: 2)
+            };
+            if (!string.IsNullOrEmpty(manualExeError))
+            {
+                children.Add(errorHint.Grid(row: 1, column: 1, columnSpan: 2));
+            }
+
+            addControls = (Grid(
+                columns: [GridSize.Star(1.1), GridSize.Star(1), GridSize.Auto],
+                rows: [GridSize.Auto, GridSize.Auto],
+                children.ToArray()
+            ) with
+            {
+                ColumnSpacing = 8
+            })
+            .Margin(0, 12, 0, 0)
+            .HAlign(HorizontalAlignment.Stretch);
         }
-
-        // 左缩进 46px = 32px 图标 + 14px 列间距，与标题列垂直对齐
-        var addControlsGrid = (Grid(
-            columns: [GridSize.Star(1.1), GridSize.Star(1), GridSize.Auto],
-            rows: [GridSize.Auto, GridSize.Auto],
-            addControlsChildren.ToArray()
-        ) with
+        else
         {
-            ColumnSpacing = 8
-        })
-        .Margin(46, 12, 0, 0)
-        .HAlign(HorizontalAlignment.Stretch);
+            var manualRow = (Grid(
+                columns: [GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto],
+                manualTextBox.Grid(column: 0),
+                addButton.Grid(column: 1)
+            ) with
+            {
+                ColumnSpacing = 8
+            })
+            .HAlign(HorizontalAlignment.Stretch);
+
+            addControls = VStack(8, knownCombo, manualRow, errorHint)
+                .Margin(0, 12, 0, 0)
+                .HAlign(HorizontalAlignment.Stretch);
+        }
 
         Element listContent;
         if (activeList.Count == 0)
@@ -1389,69 +1386,84 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .WithBorder(UsageCharts.CardStroke, 1)
                 .CornerRadius(4)
                 .Padding(12, 8, 12, 8)
-                .Margin(46, 12, 0, 0);
+                .Margin(0, 12, 0, 0);
             }
             else
             {
                 listContent = Caption("当前排除名单为空，所有前台应用都会正常参与屏幕时间统计。")
                     .Foreground(Theme.SecondaryText)
-                    .Margin(46, 12, 0, 0);
+                    .Margin(0, 12, 0, 0);
             }
         }
         else
         {
-            var chips = new Element[activeList.Count];
+            var rows = new List<Element>(activeList.Count * 2);
             for (var i = 0; i < activeList.Count; i++)
             {
+                if (i > 0)
+                {
+                    rows.Add(Border(Empty())
+                        .Height(1)
+                        .Background(Theme.DividerStroke)
+                        .WithKey($"filter-sep-{modeKey}-{i}"));
+                }
+
                 var exe = activeList[i];
                 var hasKnown = knownByExe.TryGetValue(exe, out var known)
                     && !string.Equals(known.Name, exe, StringComparison.OrdinalIgnoreCase);
 
                 Element labelView = hasKnown
-                    ? HStack(6,
-                        Caption(known!.Name)
-                            .SemiBold()
-                            .Foreground(Theme.PrimaryText)
-                            .VAlign(VerticalAlignment.Center),
+                    ? VStack(2,
+                        Body(known!.Name)
+                            .TextTrimming(TextTrimming.CharacterEllipsis)
+                            .Foreground(Theme.PrimaryText),
                         Caption(exe)
-                            .Foreground(Theme.SecondaryText)
-                            .VAlign(VerticalAlignment.Center)
-                    )
-                    : Caption(exe)
-                        .Foreground(Theme.PrimaryText)
-                        .VAlign(VerticalAlignment.Center);
+                            .Foreground(Theme.SecondaryText))
+                    : Body(exe)
+                        .TextTrimming(TextTrimming.CharacterEllipsis)
+                        .Foreground(Theme.PrimaryText);
 
                 var removeBtn = Button(
-                    FluentSystemIcons.Glyph(FluentSystemIcons.Dismiss, size: 11, foreground: Theme.SecondaryText),
+                    FluentSystemIcons.Glyph(FluentSystemIcons.Dismiss, size: 12, foreground: Theme.SecondaryText),
                     () => onRemove(exe))
                     .SubtleButton()
                     .Padding(0)
-                    .Size(22, 22)
+                    .Size(32, 32)
                     .IsEnabled(!isBusy)
                     .ToolTip($"从{modeName}移除 {exe}")
                     .AutomationName($"从{modeName}移除 {exe}");
 
-                chips[i] = Border(
-                    HStack(6, labelView, removeBtn).VAlign(VerticalAlignment.Center)
-                )
-                .Background(Theme.SubtleFill)
-                .WithBorder(UsageCharts.CardStroke, 1)
-                .CornerRadius(4)
-                .Padding(10, 4, 4, 4)
-                .WithKey($"filter-{modeKey}-{exe.ToLowerInvariant()}");
+                rows.Add(
+                    (Grid(
+                        columns: [GridSize.Px(20), GridSize.Star(), GridSize.Auto],
+                        rows: [GridSize.Auto],
+                        FluentSystemIcons.Glyph(FluentSystemIcons.Apps, size: 16, foreground: Theme.SecondaryText)
+                            .HAlign(HorizontalAlignment.Center)
+                            .VAlign(VerticalAlignment.Center)
+                            .Grid(column: 0),
+                        labelView
+                            .VAlign(VerticalAlignment.Center)
+                            .Grid(column: 1),
+                        removeBtn
+                            .VAlign(VerticalAlignment.Center)
+                            .Grid(column: 2)
+                    ) with
+                    {
+                        ColumnSpacing = 12
+                    })
+                    .MinHeight(44)
+                    .Padding(4, 6, 0, 6)
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .WithKey($"filter-{modeKey}-{exe.ToLowerInvariant()}"));
             }
 
-            listContent = (FlexRow(chips) with
-            {
-                Wrap = FlexWrap.Wrap,
-                ColumnGap = 8,
-                RowGap = 8
-            })
-            .Margin(46, 12, 0, 0);
+            listContent = VStack(0, rows.ToArray())
+                .Margin(0, 12, 0, 0)
+                .HAlign(HorizontalAlignment.Stretch);
         }
 
-        return Border(VStack(0, headerRow, addControlsGrid, listContent))
-            .Padding(20, 14, 20, 16)
+        return Border(VStack(0, headerSection, addControls, listContent))
+            .Padding(16, 16, 16, 16)
             .CornerRadius(8)
             .Background(UsageCharts.CardBackground)
             .WithBorder(UsageCharts.CardStroke, 1)
@@ -1465,16 +1477,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         Action onConfirm)
     {
         var body = (Grid(
-            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            columns: [GridSize.Px(24), GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
-            Border(
-                FluentSystemIcons.Glyph(FluentSystemIcons.Warning, filled: true, size: 18, foreground: Theme.SystemCaution)
-            )
-            .Size(32, 32)
-            .HAlign(HorizontalAlignment.Center)
-            .VAlign(VerticalAlignment.Top)
-            .Margin(0, 2, 0, 0)
-            .Grid(column: 0),
+            FluentSystemIcons.Glyph(FluentSystemIcons.Warning, filled: true, size: 20, foreground: Theme.SystemCaution)
+                .HAlign(HorizontalAlignment.Center)
+                .VAlign(VerticalAlignment.Top)
+                .Margin(0, 2, 0, 0)
+                .Grid(column: 0),
             VStack(4,
                 BodyStrong("确认切换为白名单模式？")
                     .Foreground(Theme.PrimaryText),
@@ -1501,12 +1510,12 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .Grid(column: 2)
         ) with
         {
-            ColumnSpacing = 14
+            ColumnSpacing = 16
         })
         .HAlign(HorizontalAlignment.Stretch);
 
         return Border(body)
-            .Padding(20, 14, 20, 14)
+            .Padding(16, 14, 16, 14)
             .CornerRadius(8)
             .Background(Theme.SystemCautionBackground)
             .WithBorder(UsageCharts.CardStroke, 1)
@@ -1522,16 +1531,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         Action onConfirm)
     {
         var body = (Grid(
-            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            columns: [GridSize.Px(24), GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
-            Border(
-                FluentSystemIcons.Glyph(FluentSystemIcons.Warning, filled: true, size: 18, foreground: UsageCharts.SystemCritical)
-            )
-            .Size(32, 32)
-            .HAlign(HorizontalAlignment.Center)
-            .VAlign(VerticalAlignment.Top)
-            .Margin(0, 2, 0, 0)
-            .Grid(column: 0),
+            FluentSystemIcons.Glyph(FluentSystemIcons.Warning, filled: true, size: 20, foreground: UsageCharts.SystemCritical)
+                .HAlign(HorizontalAlignment.Center)
+                .VAlign(VerticalAlignment.Top)
+                .Margin(0, 2, 0, 0)
+                .Grid(column: 0),
             VStack(4,
                 BodyStrong("确认永久删除全部本地记录？")
                     .Foreground(Theme.PrimaryText),
@@ -1567,12 +1573,12 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .Grid(column: 2)
         ) with
         {
-            ColumnSpacing = 14
+            ColumnSpacing = 16
         })
         .HAlign(HorizontalAlignment.Stretch);
 
         return Border(body)
-            .Padding(20, 14, 20, 14)
+            .Padding(16, 14, 16, 14)
             .CornerRadius(8)
             .Background(Theme.SystemCriticalBackground)
             .WithBorder(UsageCharts.SystemCritical, 1)
@@ -1580,20 +1586,20 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
     }
 
-    private static Element BuildAboutCard(string version, bool expanded, Action onToggleExpand)
+    private static Element BuildAboutCard(string version, bool expanded, Action<bool> setExpanded)
     {
-        var logoElement = BuildAppLogo(32);
+        var logoElement = BuildAppLogo(28);
         var versionText = string.IsNullOrWhiteSpace(version) ? "0.1.0" : version;
 
         var headerRow = (Grid(
-            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            columns: [GridSize.Px(28), GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
             logoElement
                 .HAlign(HorizontalAlignment.Center)
                 .VAlign(VerticalAlignment.Center)
                 .Grid(column: 0),
             VStack(2,
-                BodyStrong("FluentTime")
+                BodyStrong("关于 FluentTime")
                     .Foreground(Theme.PrimaryText),
                 Caption("Windows 11 原生屏幕使用时间工具 · 完全离线 · GPL-3.0 开源许可")
                     .TextWrapping(TextWrapping.WrapWholeWords)
@@ -1601,95 +1607,81 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             )
             .VAlign(VerticalAlignment.Center)
             .Grid(column: 1),
-            HStack(10,
-                Caption($"v{versionText}")
-                    .Foreground(Theme.SecondaryText)
-                    .VAlign(VerticalAlignment.Center),
-                Button(expanded ? "收起" : "详情", onToggleExpand)
-                    .SubtleButton()
-                    .Padding(10, 4, 10, 4)
-                    .AutomationName(expanded ? "收起关于详情" : "展开关于详情")
-            )
-            .VAlign(VerticalAlignment.Center)
-            .Grid(column: 2)
+            Caption($"v{versionText}")
+                .Foreground(Theme.SecondaryText)
+                .VAlign(VerticalAlignment.Center)
+                .Margin(0, 0, 4, 0)
+                .Grid(column: 2)
         ) with
         {
-            ColumnSpacing = 14
+            ColumnSpacing = 16
         })
-        .MinHeight(68)
-        .Padding(20, 14, 20, 14)
+        .Padding(0, 12, 0, 12)
         .HAlign(HorizontalAlignment.Stretch);
 
-        if (!expanded)
-        {
-            return Border(headerRow)
-                .CornerRadius(8)
-                .Background(UsageCharts.CardBackground)
-                .WithBorder(UsageCharts.CardStroke, 1)
-                .HAlign(HorizontalAlignment.Stretch)
-                .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
-        }
-
-        var creditRows = new Element[Credits.Length];
+        var creditRows = new List<Element>(Credits.Length * 2);
         for (var i = 0; i < Credits.Length; i++)
         {
+            if (i > 0)
+            {
+                creditRows.Add(Border(Empty())
+                    .Height(1)
+                    .Background(Theme.DividerStroke)
+                    .WithKey($"credit-sep-{i}"));
+            }
+
             var c = Credits[i];
-            creditRows[i] = (Grid(
-                columns: [GridSize.Px(196), GridSize.Px(96), GridSize.Star()],
-                rows: [GridSize.Auto],
-                Caption(c.Name)
-                    .SemiBold()
-                    .Foreground(Theme.PrimaryText)
+            creditRows.Add(
+                (Grid(
+                    columns: [GridSize.Star(), GridSize.Auto],
+                    rows: [GridSize.Auto],
+                    VStack(2,
+                        Body(c.Name)
+                            .Foreground(Theme.PrimaryText),
+                        Caption(c.Role)
+                            .TextWrapping(TextWrapping.WrapWholeWords)
+                            .Foreground(Theme.SecondaryText)
+                    )
                     .VAlign(VerticalAlignment.Center)
                     .Grid(column: 0),
-                Border(
-                    Caption(c.License).Foreground(Theme.SecondaryText)
-                )
-                .Background(Theme.SubtleFill)
-                .CornerRadius(4)
-                .Padding(6, 2, 6, 2)
-                .HAlign(HorizontalAlignment.Left)
-                .VAlign(VerticalAlignment.Center)
-                .Grid(column: 1),
-                Caption(c.Role)
-                    .TextWrapping(TextWrapping.WrapWholeWords)
-                    .Foreground(Theme.SecondaryText)
+                    Border(
+                        Caption(c.License).Foreground(Theme.SecondaryText)
+                    )
+                    .Background(Theme.SubtleFill)
+                    .CornerRadius(4)
+                    .Padding(8, 2, 8, 2)
                     .VAlign(VerticalAlignment.Center)
-                    .Grid(column: 2)
-            ) with
-            {
-                ColumnSpacing = 12
-            })
-            .WithKey($"credit-{c.Name}");
+                    .Grid(column: 1)
+                ) with
+                {
+                    ColumnSpacing = 12
+                })
+                .Padding(16, 10, 16, 10)
+                .HAlign(HorizontalAlignment.Stretch)
+                .WithKey($"credit-{c.Name}"));
         }
 
-        var detailsBody = VStack(14,
+        var detailsBody = VStack(0,
             VStack(4,
                 BodyStrong("隐私与开源说明").Foreground(Theme.PrimaryText),
                 Caption("FluentTime 基于 Rust 双进程内核与 Microsoft.UI.Reactor（.NET 10 Native AOT）构建，遵循 GPL-3.0-only 开源协议。所有统计仅保留在本机 SQLite 数据库中，绝不记录按键内容、按键顺序或窗口标题，无账号且无遥测。")
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.SecondaryText)
-            ),
+            ).Padding(16, 14, 16, 14),
             Border(Empty()).Height(1).Background(Theme.DividerStroke),
-            VStack(8,
-                BodyStrong("第三方开源致谢").Foreground(Theme.PrimaryText),
-                VStack(6, creditRows)
-            )
+            BodyStrong("第三方开源致谢")
+                .Foreground(Theme.PrimaryText)
+                .Padding(16, 12, 16, 4),
+            VStack(0, creditRows.ToArray())
         )
-        .Padding(20, 16, 20, 20);
+        .HAlign(HorizontalAlignment.Stretch);
 
-        return Border(
-            VStack(0,
-                headerRow,
-                Border(Empty()).Height(1).Background(Theme.DividerStroke),
-                detailsBody
-            )
-        )
-        .CornerRadius(8)
-        .Background(UsageCharts.CardBackground)
-        .WithBorder(UsageCharts.CardStroke, 1)
-        .HAlign(HorizontalAlignment.Stretch)
-        .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
+        return Expander(string.Empty, detailsBody, isExpanded: expanded, onIsExpandedChanged: setExpanded)
+            .HeaderContent(headerRow)
+            .HorizontalContentAlignment(HorizontalAlignment.Stretch)
+            .HAlign(HorizontalAlignment.Stretch)
+            .Padding(0)
+            .CornerRadius(8);
     }
 
     private static Element BuildAppLogo(double size)
@@ -1703,14 +1695,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     .AccessibilityHidden()
             )
             .Size(size, size)
-            .CornerRadius(6);
+            .CornerRadius(4);
         }
 
         return Border(
-            FluentSystemIcons.Glyph(FluentSystemIcons.Clock, filled: true, size: size * 0.65, foreground: Theme.AccentText)
+            FluentSystemIcons.Glyph(FluentSystemIcons.Clock, filled: true, size: size * 0.7, foreground: Theme.AccentText)
         )
         .Size(size, size)
-        .CornerRadius(6)
+        .CornerRadius(4)
         .Background(Theme.SubtleFill);
     }
 
