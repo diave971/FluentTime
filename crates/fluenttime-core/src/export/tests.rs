@@ -95,6 +95,7 @@ fn json_export_is_one_object() {
 fn delete_all_keeps_schema_and_install_date() {
     let (mut db, _) = sample();
     let installed = db.installed_at().unwrap();
+    db.meta_set(META_HOME_INTRO_DISMISSED, "1").unwrap();
     delete_all_data(&db).unwrap();
     for t in DATA_TABLES {
         let n: i64 = db
@@ -105,6 +106,10 @@ fn delete_all_keeps_schema_and_install_date() {
     }
     assert_eq!(db.installed_at().unwrap(), installed);
     assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
+    assert_eq!(
+        db.meta_get(META_HOME_INTRO_DISMISSED).unwrap().as_deref(),
+        Some("1")
+    );
     assert_eq!(db.meta_get("achievements.state").unwrap(), None);
     // 清空后可以继续正常写入
     let b = mk_app(&db, "b.exe");

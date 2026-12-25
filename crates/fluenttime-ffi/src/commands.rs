@@ -125,6 +125,7 @@ pub struct HomeSummaryDto {
     pub app_limits: Vec<AppLimitItemDto>,
     pub weekly_report_available: bool,
     pub weekly_report_label: String,
+    pub intro_dismissed: bool,
     pub daemon: DaemonStatusDto,
 }
 
@@ -553,6 +554,16 @@ struct ReportRequest {
 #[serde(default)]
 struct HomeRequest {
     day: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+struct HomeIntroSetRequest {
+    #[serde(default = "default_true")]
+    dismissed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1113,6 +1124,34 @@ fn empty_day_summary(day: Date, start: DayStart, tz: &dyn TimeZone) -> DaySummar
     }
 }
 
+fn is_home_intro_dismissed(db: Option<&Db>) -> bool {
+    db.and_then(|d| {
+        d.meta_get(fluenttime_core::export::META_HOME_INTRO_DISMISSED)
+            .ok()
+            .flatten()
+    })
+    .is_some_and(|v| matches!(v.trim(), "1" | "true"))
+}
+
+fn handle_home_intro_get(data_dir: &Path) -> Result<bool, String> {
+    let db = open_db_readonly(data_dir);
+    Ok(is_home_intro_dismissed(db.as_ref()))
+}
+
+fn handle_home_intro_set(data_dir: &Path, payload: &[u8]) -> Result<bool, String> {
+    let req: HomeIntroSetRequest = if payload.is_empty() {
+        HomeIntroSetRequest { dismissed: true }
+    } else {
+        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?
+    };
+    let db_path = data_dir.join(paths::DB_FILE);
+    let db = Db::open(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+    let val = if req.dismissed { "1" } else { "0" };
+    db.meta_set(fluenttime_core::export::META_HOME_INTRO_DISMISSED, val)
+        .map_err(|e| format!("保存首次说明状态失败：{e}"))?;
+    Ok(req.dismissed)
+}
+
 fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto, String> {
     let req: HomeRequest = if payload.is_empty() {
         HomeRequest::default()
@@ -1324,6 +1363,7 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         lw_end.day()
     );
     let weekly_report_available = days_recorded >= 2;
+    let intro_dismissed = is_home_intro_dismissed(db.as_ref());
 
     let daemon = query_daemon_status(&pipe, &tz);
 
@@ -1353,6 +1393,7 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         app_limits,
         weekly_report_available,
         weekly_report_label,
+        intro_dismissed,
         daemon,
     })
 }
@@ -3355,6 +3396,8 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
         "daemon.resume" => wrap_result(handle_daemon_resume(&data_dir), "daemon:resume"),
         "daemon.launch" => wrap_result(handle_daemon_launch(&data_dir), "daemon:launch"),
         "home.summary.get" => wrap_result(handle_home_summary(&data_dir, payload), "home:summary"),
+        "home.intro.get" => wrap_result(handle_home_intro_get(&data_dir), "home:intro_get"),
+        "home.intro.set" => wrap_result(handle_home_intro_set(&data_dir, payload), "home:intro_set"),
         "screen.period.get" => {
             wrap_result(handle_screen_period(&data_dir, payload), "screen:period")
         }

@@ -121,6 +121,7 @@ public sealed class HomeSummaryDto
     [JsonPropertyName("app_limits")] public List<AppLimitItemDto> AppLimits { get; set; } = [];
     [JsonPropertyName("weekly_report_available")] public bool WeeklyReportAvailable { get; set; }
     [JsonPropertyName("weekly_report_label")] public string WeeklyReportLabel { get; set; } = string.Empty;
+    [JsonPropertyName("intro_dismissed")] public bool IntroDismissed { get; set; }
     [JsonPropertyName("daemon")] public DaemonStatusDto Daemon { get; set; } = new();
 }
 
@@ -334,6 +335,11 @@ public sealed class ClearAllResultDto
 public sealed class HomeRequestDto
 {
     [JsonPropertyName("day")] public string? Day { get; set; }
+}
+
+public sealed class HomeIntroSetRequestDto
+{
+    [JsonPropertyName("dismissed")] public bool Dismissed { get; set; } = true;
 }
 
 public sealed class ScreenPeriodRequestDto

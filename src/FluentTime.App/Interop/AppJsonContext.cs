@@ -21,6 +21,7 @@ namespace FluentTime.App.Interop;
 [JsonSerializable(typeof(FfiEnvelope<ReportOverviewDto>))]
 [JsonSerializable(typeof(FfiEnvelope<bool>))]
 [JsonSerializable(typeof(HomeRequestDto))]
+[JsonSerializable(typeof(HomeIntroSetRequestDto))]
 [JsonSerializable(typeof(ScreenPeriodRequestDto))]
 [JsonSerializable(typeof(AppDetailRequestDto))]
 [JsonSerializable(typeof(KeyboardPeriodRequestDto))]

@@ -214,6 +214,17 @@ public static class CoreBridge
             static c => c.FfiEnvelopeHomeSummaryDto,
             ct);
 
+    public static Task<CoreResult<bool>> GetHomeIntroDismissedAsync(CancellationToken ct = default) =>
+        InvokeAsync("home.intro.get", static c => c.FfiEnvelopeBoolean, ct);
+
+    public static Task<CoreResult<bool>> SetHomeIntroDismissedAsync(bool dismissed = true, CancellationToken ct = default) =>
+        InvokeAsync(
+            "home.intro.set",
+            new HomeIntroSetRequestDto { Dismissed = dismissed },
+            static c => c.HomeIntroSetRequestDto,
+            static c => c.FfiEnvelopeBoolean,
+            ct);
+
     public static Task<CoreResult<ScreenPeriodDto>> GetScreenPeriodAsync(string mode, string? anchor = null, CancellationToken ct = default) =>
         InvokeAsync(
             "screen.period.get",

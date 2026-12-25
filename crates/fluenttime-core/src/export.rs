@@ -27,9 +27,17 @@ pub const DATA_TABLES: &[&str] = &[
     "notification_log",
 ];
 
+/// 主页首次说明卡关闭标记的 meta 键名。
+pub const META_HOME_INTRO_DISMISSED: &str = "home_intro_dismissed";
+
 /// 删除全部数据时保留的 meta 键。
-/// `welcome_at`：欢迎卡片只在安装后第一次运行时出现，删除数据后不再重复。
-pub const KEPT_META_KEYS: &[&str] = &["schema_version", "installed_at", "welcome_at"];
+/// `welcome_at` / `home_intro_dismissed`：首次指引只在安装后初始出现一次，删除数据后不再重复。
+pub const KEPT_META_KEYS: &[&str] = &[
+    "schema_version",
+    "installed_at",
+    "welcome_at",
+    META_HOME_INTRO_DISMISSED,
+];
 
 #[derive(Debug)]
 pub enum ExportError {

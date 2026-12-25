@@ -173,17 +173,29 @@ fn setup_temp_env(tag: &str) -> PathBuf {
 fn ffi_mvp_end_to_end_offline() {
     let dir = setup_temp_env("e2e");
 
-    // 1. home.summary.get
+    // 1. home.summary.get + home.intro.get / home.intro.set
+    let intro_init: FfiEnvelope<bool> = invoke_json("home.intro.get", "{}");
+    assert!(intro_init.ok && intro_init.data == Some(false));
+
     let home: FfiEnvelope<HomeSummaryDto> =
         invoke_json("home.summary.get", r#"{"day":"2026-12-20"}"#);
     assert!(home.ok, "home err: {:?}", home.error);
     let h = home.data.unwrap();
+    assert!(!h.intro_dismissed);
     assert_eq!(h.screen_secs, 170 * 60);
     assert_eq!(h.top_apps.len(), 2);
     assert_eq!(h.top_apps[0].name, "Visual Studio Code");
     assert!(h.top_apps[0].icon_path.is_some());
     assert_eq!(h.input.keys, 1200);
     assert_eq!(h.input.clicks, 205);
+
+    let intro_set: FfiEnvelope<bool> = invoke_json("home.intro.set", r#"{"dismissed":true}"#);
+    assert!(intro_set.ok && intro_set.data == Some(true));
+    let intro_after: FfiEnvelope<bool> = invoke_json("home.intro.get", "{}");
+    assert!(intro_after.ok && intro_after.data == Some(true));
+    let home_after_intro: FfiEnvelope<HomeSummaryDto> =
+        invoke_json("home.summary.get", r#"{"day":"2026-12-20"}"#);
+    assert!(home_after_intro.ok && home_after_intro.data.unwrap().intro_dismissed);
 
     // 2. screen.period.get (day / week / month)
     let day_p: FfiEnvelope<ScreenPeriodDto> =
@@ -454,12 +466,22 @@ fn ffi_mvp_end_to_end_offline() {
     assert!(exp_res.ok, "export err: {:?}", exp_res.error);
     assert!(std::path::Path::new(&exp_res.data.unwrap().output_path).is_file());
 
-    // 6. data.clear_all
+    // 6. data.clear_all（首次说明关闭标记必须跨清库保留）
     let clear_res: FfiEnvelope<ClearAllResultDto> = invoke_json("data.clear_all", "{}");
     assert!(clear_res.ok && clear_res.data.unwrap().cleared);
     let home_empty: FfiEnvelope<HomeSummaryDto> =
         invoke_json("home.summary.get", r#"{"day":"2026-12-20"}"#);
-    assert_eq!(home_empty.data.unwrap().screen_secs, 0);
+    let he = home_empty.data.unwrap();
+    assert_eq!(he.screen_secs, 0);
+    assert!(he.intro_dismissed);
+    let intro_kept: FfiEnvelope<bool> = invoke_json("home.intro.get", "{}");
+    assert!(intro_kept.ok && intro_kept.data == Some(true));
+
+    // 可显式复位为 false
+    let intro_reset: FfiEnvelope<bool> = invoke_json("home.intro.set", r#"{"dismissed":false}"#);
+    assert!(intro_reset.ok && intro_reset.data == Some(false));
+    let intro_after_reset: FfiEnvelope<bool> = invoke_json("home.intro.get", "{}");
+    assert!(intro_after_reset.ok && intro_after_reset.data == Some(false));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
