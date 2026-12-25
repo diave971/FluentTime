@@ -730,7 +730,8 @@ internal static class UsageCharts
             ClearColor = Colors.Transparent,
             UseSharedDevice = true
         })
-        .Size(width, height);
+        .Size(width, height)
+        .AccessibilityHidden();
     }
 
     /// <summary>
@@ -789,12 +790,16 @@ internal static class UsageCharts
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .ToolTip(tip)
                     .AutomationName($"{d.Label} {d.DurationText}")
-                : Border(cellBody).HAlign(HorizontalAlignment.Stretch).ToolTip(tip);
+                : Border(cellBody)
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .ToolTip(tip)
+                    .AutomationName($"{d.Label} {d.DurationText}");
 
             children[i] = cell.Grid(column: i).WithKey(d.Day);
         }
 
-        return Grid(columns: cols, rows: [GridSize.Auto], children);
+        return Grid(columns: cols, rows: [GridSize.Auto], children)
+            .AutomationName($"每日使用时长柱状图，共 {days.Count} 天");
     }
 
     /// <summary>
@@ -888,12 +893,16 @@ internal static class UsageCharts
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .ToolTip(tip)
                     .AutomationName($"{d.Label} {d.DurationText}")
-                : Border(body).HAlign(HorizontalAlignment.Stretch).ToolTip(tip);
+                : Border(body)
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .ToolTip(tip)
+                    .AutomationName($"{d.Label} {d.DurationText}");
 
             children[i] = cell.Grid(column: i).WithKey(d.Day);
         }
 
-        return Grid(columns: cols, rows: [GridSize.Auto], children);
+        return Grid(columns: cols, rows: [GridSize.Auto], children)
+            .AutomationName($"周应用构成堆叠柱状图，共 {days.Count} 天");
     }
 
     /// <summary>
@@ -956,7 +965,6 @@ internal static class UsageCharts
                 {
                     tileLines.Add(Caption(FormatCompactHours(d.Secs))
                         .Foreground(textBrush)
-                        .Opacity(0.85)
                         .HAlign(HorizontalAlignment.Center));
                 }
 
@@ -994,7 +1002,7 @@ internal static class UsageCharts
                         .VerticalContentAlignment(VerticalAlignment.Stretch)
                         .ToolTip(tip)
                         .AutomationName($"{d.Day} {d.DurationText}")
-                    : tile.Margin(3).ToolTip(tip);
+                    : tile.Margin(3).ToolTip(tip).AutomationName($"{d.Day} {d.DurationText}");
 
                 cells[c] = cell.Grid(column: c).WithKey(d.Day);
             }
@@ -1006,7 +1014,8 @@ internal static class UsageCharts
             ).WithKey($"row-{r}"));
         }
 
-        return VStack(2, rows.ToArray());
+        return VStack(2, rows.ToArray())
+            .AutomationName($"月度活跃热力图，共 {days.Count} 天");
     }
 
     /// <summary>
@@ -1420,7 +1429,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         }
 
         var readoutSlot = Border(readoutRow)
-            .Height(22)
+            .MinHeight(22)
             .Margin(0, 6, 0, 0)
             .HAlign(HorizontalAlignment.Stretch);
 

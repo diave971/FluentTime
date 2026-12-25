@@ -717,11 +717,11 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 Caption(text).Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center)
             )
         )
-        .Height(32)
+        .MinHeight(32)
         .Background(UsageCharts.CardBackground)
         .WithBorder(UsageCharts.CardStroke, 1)
         .CornerRadius(16)
-        .Padding(12, 0, 12, 0)
+        .Padding(12, 4, 12, 4)
         .VAlign(VerticalAlignment.Center);
     }
 
@@ -1156,13 +1156,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             title: enabledCount > 0 ? $"应用每日限额（{enabledCount}）" : "应用每日限额",
             subtitle: "达 80% / 100% 时推送带该应用图标的原生系统通知",
             trailing: Button(
-                HStack(5,
+                HStack(4,
                     FluentSystemIcons.Glyph(showAddForm ? FluentSystemIcons.Dismiss : FluentSystemIcons.Add, size: 12),
                     Caption(showAddForm ? "收起" : "添加限额")),
                 () => setShowAddForm(!showAddForm))
                 .SubtleButton()
-                .Height(28)
-                .Padding(10, 0, 10, 0)
+                .MinHeight(28)
+                .Padding(10, 4, 10, 4)
                 .AutomationName(showAddForm ? "收起添加应用限额表单" : "添加应用每日限额"));
 
         var items = new List<Element> { header };
@@ -1387,7 +1387,6 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                     ColumnSpacing = 12
                 })
                 .Padding(0, 10, 0, 10)
-                .Opacity(item.Enabled ? 1.0 : 0.68)
                 .WithKey($"lim-row-{exeName.ToLowerInvariant()}");
 
                 limitRows.Add(rowBody);
@@ -1418,14 +1417,14 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var clearAction = confirmClear
             ? Button("取消", () => setConfirmClear(false))
                 .SubtleButton()
-                .Height(28)
-                .Padding(10, 0, 10, 0)
+                .MinHeight(28)
+                .Padding(10, 4, 10, 4)
                 .AutomationName("取消清空通知历史")
                 .WithKey("hist-clear-cancel")
             : Button("清空", () => setConfirmClear(true))
                 .SubtleButton()
-                .Height(28)
-                .Padding(10, 0, 10, 0)
+                .MinHeight(28)
+                .Padding(10, 4, 10, 4)
                 .IsEnabled(!isBusy && current.TotalNotificationCount > 0)
                 .ToolTip("清空本地通知历史")
                 .AutomationName("清空本地通知历史")

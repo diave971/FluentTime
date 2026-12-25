@@ -220,6 +220,49 @@ internal static class FluentSystemIcons
     public const string FullScreenMaximize = "\uE684";
     public const string FullScreenMaximizeFilled = "\uE691";
 
+    // Regular -> Filled 基准码位映射（用于外部传 Regular 常量 + filled: true 时自动对齐到 Filled.ttf 正确码位）
+    private static readonly Dictionary<string, string> RegularToFilled = new(StringComparer.Ordinal)
+    {
+        [Home] = HomeFilled,
+        [Keyboard] = KeyboardFilled,
+        [Settings] = SettingsFilled,
+        [Search] = SearchFilled,
+        [Pause] = PauseFilled,
+        [Play] = PlayFilled,
+        [Folder] = FolderFilled,
+        [Save] = SaveFilled,
+        [Shield] = ShieldFilled,
+        [Info] = InfoFilled,
+        [Filter] = FilterFilled,
+        [DarkTheme] = DarkThemeFilled,
+        [Globe] = GlobeFilled,
+        [Calendar] = CalendarFilled,
+        [Power] = PowerFilled,
+        [Warning] = WarningFilled,
+        [Sparkle] = SparkleFilled,
+        [Open] = OpenFilled,
+        [DataUsage] = DataUsageFilled,
+        [Cursor] = CursorFilled,
+        [CursorClick] = CursorClickFilled,
+        [Navigation] = NavigationFilled,
+        [Eye] = EyeFilled,
+        [EyeOff] = EyeOffFilled,
+        [WeatherMoon] = WeatherMoonFilled,
+        [WeatherSunny] = WeatherSunnyFilled,
+        [DataTrending] = DataTrendingFilled,
+        [Trophy] = TrophyFilled,
+        [Share] = ShareFilled,
+        [DocumentData] = DocumentDataFilled,
+        [ChartMultiple] = ChartMultipleFilled,
+        [LockClosed] = LockClosedFilled,
+        [Sleep] = SleepFilled,
+        [History] = HistoryFilled,
+        [Prohibited] = ProhibitedFilled,
+        [Tag] = TagFilled,
+        [Database] = DatabaseFilled,
+        [FullScreenMaximize] = FullScreenMaximizeFilled,
+    };
+
     // 官方 12px / 16px 光学字形映射（全部经打包 TTF 实测核验）
     private readonly record struct OpticalPair(string? Size12, string? Size16);
 
@@ -446,6 +489,11 @@ internal static class FluentSystemIcons
         if (!HasBundledFonts)
         {
             return SegoeFallbacks.TryGetValue(glyph, out var fallback) ? fallback : glyph;
+        }
+
+        if (filled && RegularToFilled.TryGetValue(glyph, out var filledGlyph))
+        {
+            glyph = filledGlyph;
         }
 
         if (size < 18)

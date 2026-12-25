@@ -995,13 +995,16 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         var rightColor = DataVizPalette.ColorAt(1);
         var midColor = DataVizPalette.ColorAt(4);
 
+        string Pct(long part) => totalClicks > 0 ? $"{Math.Round((double)part / totalClicks * 100, 1):0.#}%" : "0%";
+
         Element clickBar;
         if (totalClicks <= 0)
         {
             clickBar = Border(Empty())
                 .Height(8)
                 .CornerRadius(4)
-                .Background(Theme.SubtleFill);
+                .Background(Theme.SubtleFill)
+                .AutomationName("鼠标点击比例条，暂无点击记录");
         }
         else
         {
@@ -1012,10 +1015,12 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             {
                 if (count <= 0) return;
                 var idx = segCols.Count;
+                var segText = $"{label}：{count:N0} 次（{Math.Round((double)count / totalClicks * 100, 1):0.#}%）";
                 segCols.Add(GridSize.Star(Math.Max(0.02, (double)count / totalClicks)));
                 segNodes.Add(Border(Empty())
                     .Background(new SolidColorBrush(color))
-                    .ToolTip($"{label}：{count:N0} 次（{Math.Round((double)count / totalClicks * 100, 1):0.#}%）")
+                    .ToolTip(segText)
+                    .AutomationName(segText)
                     .Grid(column: idx)
                     .WithKey(key));
             }
@@ -1032,10 +1037,9 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             )
             .Height(8)
             .CornerRadius(4)
-            .Background(Theme.SubtleFill);
+            .Background(Theme.SubtleFill)
+            .AutomationName($"鼠标点击比例：左键 {inp.Lclick:N0} 次（{Pct(inp.Lclick)}），右键 {inp.Rclick:N0} 次（{Pct(inp.Rclick)}），中键 {inp.Mclick:N0} 次（{Pct(inp.Mclick)}）");
         }
-
-        string Pct(long part) => totalClicks > 0 ? $"{Math.Round((double)part / totalClicks * 100, 1):0.#}%" : "0%";
 
         Element ClickLegendItem(string name, long count, Windows.UI.Color color, string key) =>
             VStack(2,

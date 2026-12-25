@@ -288,8 +288,8 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
                         .VAlign(VerticalAlignment.Center)
                 )
                 .MinWidth(88)
-                .Height(32)
-                .Padding(10, 0, 10, 0)
+                .MinHeight(32)
+                .Padding(10, 4, 10, 4)
                 .CornerRadius(4)
                 .Background(Theme.SubtleFill)
                 .VAlign(VerticalAlignment.Center),
@@ -301,8 +301,8 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
                     .ToolTip("下一周期")
                     .AutomationName("下一周期"),
                 Button("今天", GoToday)
-                    .Height(32)
-                    .Padding(12, 0, 12, 0)
+                    .MinHeight(32)
+                    .Padding(12, 4, 12, 4)
                     .IsEnabled(canGoNext)
                     .AutomationName("回到今天")
             ).VAlign(VerticalAlignment.Center)
@@ -368,12 +368,12 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
         }
         else if (detail is not null)
         {
-            // 1. 应用身份抬头（28px Bold，严格左缘 x=0 对齐）
+            // 1. 应用身份抬头（28px SemiBold，严格左缘 x=0 对齐）
             var titleItems = new List<Element>
             {
                 Title(detail.Name)
                     .FontSize(28)
-                    .Bold()
+                    .SemiBold()
                     .HeadingLevel(AutomationHeadingLevel.Level1),
                 UsageCharts.CategoryPill(detail.Category)
             };

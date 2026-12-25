@@ -16,5 +16,8 @@
     <type fullname="Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs" preserve="all" />
     <type fullname="Windows.ApplicationModel.Activation.IProtocolActivatedEventArgs" preserve="all" />
     <type fullname="ABI.Windows.ApplicationModel.Activation.IProtocolActivatedEventArgs" preserve="all" />
+    <type fullname="Windows.ApplicationModel.Activation.LaunchActivatedEventArgs" preserve="all" />
+    <type fullname="Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs" preserve="all" />
+    <type fullname="ABI.Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs" preserve="all" />
   </assembly>
 </linker>

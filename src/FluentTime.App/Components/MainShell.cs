@@ -800,7 +800,7 @@ internal sealed class MainShell : Component
                 .Set(b =>
                 {
                     b.BackgroundSizing = BackgroundSizing.InnerBorderEdge;
-                    b.Shadow = new Microsoft.UI.Xaml.Media.ThemeShadow();
+                    b.Shadow ??= new Microsoft.UI.Xaml.Media.ThemeShadow();
                     b.Translation = new System.Numerics.Vector3(0, 0, 32);
                     if (reducedMotion)
                     {

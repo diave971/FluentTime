@@ -218,22 +218,81 @@ internal static partial class SingleInstanceGuard
             {
                 return TryParseOpenPage(protocolArgs.Uri?.AbsoluteUri, out page);
             }
+
+            if (args is { Kind: ExtendedActivationKind.Launch, Data: ILaunchActivatedEventArgs launchArgs })
+            {
+                return TryParseOpenPageFromCommandLine(launchArgs.Arguments, out page);
+            }
         }
         catch { }
+        return false;
+    }
+
+    private static bool TryParseOpenPageFromCommandLine(string? commandLine, out string page)
+    {
+        page = string.Empty;
+        if (string.IsNullOrWhiteSpace(commandLine)) return false;
+        if (TryParseOpenPage(commandLine, out page)) return true;
+
+        var span = commandLine.AsSpan();
+        var i = 0;
+        while (i < span.Length)
+        {
+            while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
+            if (i >= span.Length) break;
+
+            int start;
+            int length;
+            if (span[i] == '"')
+            {
+                i++;
+                start = i;
+                while (i < span.Length && span[i] != '"') i++;
+                length = i - start;
+                if (i < span.Length && span[i] == '"') i++;
+            }
+            else
+            {
+                start = i;
+                while (i < span.Length && !char.IsWhiteSpace(span[i])) i++;
+                length = i - start;
+            }
+
+            if (length > 0 && TryParseOpenPage(span.Slice(start, length).ToString(), out page))
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
     private static void DispatchRoute(string page)
     {
         Action<string>? handler;
+        DispatcherQueue? dispatcher;
         lock (Gate)
         {
             handler = _pageRouteHandler;
+            dispatcher = _primaryDispatcher;
             if (handler is null)
             {
                 _pendingPageRoute = page;
                 return;
             }
+        }
+
+        if (dispatcher is not null && !dispatcher.HasThreadAccess)
+        {
+            try
+            {
+                _ = dispatcher.TryEnqueue(() =>
+                {
+                    try { handler(page); } catch { }
+                });
+            }
+            catch { }
+            return;
         }
 
         try { handler(page); } catch { }
