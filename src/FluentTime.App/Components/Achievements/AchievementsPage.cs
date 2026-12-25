@@ -49,6 +49,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         var (statusFilter, setStatusFilter) = UseState("all");
         var mountedRef = UseRef(true);
 
+        var isThreeCol = UseBreakpoint(1100);
         var isWide = UseBreakpoint(880);
         var isTwoCol = UseBreakpoint(720);
         var isMedium = UseBreakpoint(640);
@@ -112,8 +113,6 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             rows: [GridSize.Auto],
             VStack(4,
                 Title("里程碑")
-                    .FontSize(28)
-                    .Bold()
                     .HeadingLevel(AutomationHeadingLevel.Level1),
                 Caption("记录本机屏幕使用、键鼠输入与长期习惯的自然节点")
                     .Foreground(Theme.SecondaryText)
@@ -169,11 +168,11 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         }
         else
         {
-            // 1. 顶部 4 列瑞士总览卡（统一 20px 内边距，与下方双栏里程碑卡左缘对齐）
+            // 1. 顶部 4 列概览卡（与下方 3 列里程碑网格左缘对齐）
             pageItems.Add(BuildSummaryStrip(overview, isWide)
                 .WithKey("ach-kpi"));
 
-            // 2. 双组零闪烁 SegmentedSwitch（分类 + 状态筛选）
+            // 2. 双组原生 SelectorBar（分类 + 状态筛选）
             var catLabels = new string[CategoryKeys.Length];
             for (var i = 0; i < CategoryKeys.Length; i++)
             {
@@ -237,7 +236,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 .HAlign(HorizontalAlignment.Stretch)
                 .WithKey("ach-toolbar"));
 
-            // 3. 过滤与排序（已达成按时间倒序在前，未达成按进度降序在后，隐藏未达成置底）
+            // 3. 过滤与排序（已达成按时间倒序在前，未达成按进度降序在后，隐藏未达成置底且不按隐藏进度排序）
             var activeCatKey = CategoryKeys[Math.Clamp(categoryIndex, 0, CategoryKeys.Length - 1)];
             var filtered = overview.Items
                 .Where(a => activeCatKey == "all" || a.Kind.Equals(activeCatKey, StringComparison.Ordinal))
@@ -249,8 +248,8 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 })
                 .OrderByDescending(a => a.Unlocked)
                 .ThenByDescending(a => a.Unlocked ? (a.UnlockedAt ?? 0L) : 0L)
-                .ThenBy(a => a.Masked)
-                .ThenByDescending(a => a.Fraction)
+                .ThenBy(a => IsLockedHidden(a))
+                .ThenByDescending(a => IsLockedHidden(a) ? 0.0 : a.Fraction)
                 .ToList();
 
             if (filtered.Count == 0)
@@ -258,11 +257,10 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 pageItems.Add(
                     UsageCharts.SwissCard(
                         VStack(8,
-                            FluentSystemIcons.Glyph(FluentSystemIcons.Sparkle, size: 28, foreground: Theme.TertiaryText)
+                            FluentSystemIcons.Glyph(FluentSystemIcons.Trophy, size: 28, foreground: Theme.TertiaryText)
                                 .HAlign(HorizontalAlignment.Center),
                             BodyStrong("当前筛选下暂无里程碑")
                                 .FontSize(16)
-                                .SemiBold()
                                 .Foreground(Theme.PrimaryText)
                                 .HAlign(HorizontalAlignment.Center),
                             Caption("可切换上方分类或状态筛选查看全部记录节点。")
@@ -273,47 +271,10 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                         .Padding(0, 20, 0, 20))
                     .WithKey("ach-empty"));
             }
-            else if (isTwoCol)
-            {
-                var rowCount = (filtered.Count + 1) / 2;
-                var gridRows = new Element[rowCount];
-                for (var r = 0; r < rowCount; r++)
-                {
-                    var left = BuildMilestoneCard(filtered[r * 2])
-                        .VAlign(VerticalAlignment.Stretch)
-                        .Grid(column: 0);
-                    var rightIdx = r * 2 + 1;
-                    var right = rightIdx < filtered.Count
-                        ? BuildMilestoneCard(filtered[rightIdx])
-                            .VAlign(VerticalAlignment.Stretch)
-                            .Grid(column: 1)
-                        : Empty().Grid(column: 1);
-
-                    gridRows[r] = (Grid(
-                        columns: [GridSize.Star(), GridSize.Star()],
-                        rows: [GridSize.Auto],
-                        left,
-                        right
-                    ) with
-                    {
-                        ColumnSpacing = 16
-                    })
-                    .HAlign(HorizontalAlignment.Stretch)
-                    .WithKey($"ach-row-{r}-{filtered[r * 2].Id}");
-                }
-
-                pageItems.Add(VStack(16, gridRows)
-                    .HAlign(HorizontalAlignment.Stretch)
-                    .WithKey("ach-grid-2col"));
-            }
             else
             {
-                var cards = filtered
-                    .Select(a => BuildMilestoneCard(a))
-                    .ToArray();
-                pageItems.Add(VStack(12, cards)
-                    .HAlign(HorizontalAlignment.Stretch)
-                    .WithKey("ach-grid-1col"));
+                var columns = isThreeCol ? 3 : (isTwoCol ? 2 : 1);
+                pageItems.Add(BuildMilestoneGrid(filtered, columns));
             }
         }
 
@@ -332,7 +293,58 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             });
     }
 
-    // ── 4 列瑞士状态总览（20px 内边距，等高对齐，等宽数字） ──
+    private static bool IsLockedHidden(AchievementItemDto item) =>
+        !item.Unlocked && (item.Masked || item.Kind.Equals("hidden", StringComparison.OrdinalIgnoreCase));
+
+    private static Element BuildMilestoneGrid(IReadOnlyList<AchievementItemDto> items, int columns)
+    {
+        if (columns <= 1)
+        {
+            var cards = items
+                .Select(BuildMilestoneCard)
+                .ToArray();
+            return VStack(12, cards)
+                .HAlign(HorizontalAlignment.Stretch)
+                .WithKey("ach-grid-1col");
+        }
+
+        var colDefs = Enumerable.Range(0, columns).Select(_ => GridSize.Star()).ToArray();
+        var rowCount = (items.Count + columns - 1) / columns;
+        var gridRows = new Element[rowCount];
+
+        for (var r = 0; r < rowCount; r++)
+        {
+            var cells = new Element[columns];
+            for (var c = 0; c < columns; c++)
+            {
+                var idx = r * columns + c;
+                cells[c] = idx < items.Count
+                    ? BuildMilestoneCard(items[idx])
+                        .VAlign(VerticalAlignment.Stretch)
+                        .Grid(column: c)
+                    : Empty()
+                        .Grid(column: c)
+                        .WithKey($"ach-pad-{columns}-{r}-{c}");
+            }
+
+            gridRows[r] = (Grid(
+                columns: colDefs,
+                rows: [GridSize.Auto],
+                cells
+            ) with
+            {
+                ColumnSpacing = 16
+            })
+            .HAlign(HorizontalAlignment.Stretch)
+            .WithKey($"ach-row-{columns}-{r}-{items[r * columns].Id}");
+        }
+
+        return VStack(16, gridRows)
+            .HAlign(HorizontalAlignment.Stretch)
+            .WithKey($"ach-grid-{columns}col");
+    }
+
+    // ── 4 列概览卡片（等高对齐，等宽数字） ──
 
     private static Element BuildSummaryStrip(AchievementsOverviewDto overview, bool isWide)
     {
@@ -345,8 +357,9 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             .OrderByDescending(a => a.UnlockedAt ?? 0L)
             .FirstOrDefault();
 
+        // 绝不将未解锁的隐藏里程碑暴露在「即将达成」概览中
         var closest = overview.Items
-            .Where(a => !a.Unlocked && !a.Masked && a.Target > 1)
+            .Where(a => !a.Unlocked && !IsLockedHidden(a) && a.Target > 1)
             .OrderByDescending(a => a.Fraction)
             .FirstOrDefault();
 
@@ -362,9 +375,9 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             return UsageCharts.SwissCard(
                 VStack(8,
                     HStack(8,
-                        Border(FluentSystemIcons.Glyph(iconGlyph, filled: filledIcon, size: 15, foreground: iconColor))
+                        Border(FluentSystemIcons.Glyph(iconGlyph, filled: filledIcon, size: 16, foreground: iconColor))
                             .Size(28, 28)
-                            .CornerRadius(6)
+                            .CornerRadius(4)
                             .Background(Theme.SubtleFill)
                             .HAlign(HorizontalAlignment.Center)
                             .VAlign(VerticalAlignment.Center),
@@ -385,13 +398,14 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                         .Set(SetTabularNumerals)
                         .Foreground(Theme.TertiaryText)
                         .ToolTip(subtext)
-                ))
+                ),
+                padding: 16)
                 .VAlign(VerticalAlignment.Stretch)
                 .WithKey(key);
         }
 
         var c1 = BuildKpiCard(
-            FluentSystemIcons.Sparkle,
+            FluentSystemIcons.TrophyFilled,
             filledIcon: true,
             Theme.AccentText,
             "已达成里程碑",
@@ -459,25 +473,27 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         .HAlign(HorizontalAlignment.Stretch);
     }
 
-    // ── 单个里程碑瑞士卡片（20px 内边距 + 16px SemiBold 标题 + 等宽进度数字） ──
+    // ── 单个里程碑卡片（适配 3 列 / 2 列 / 1 列响应式网格；未解锁隐藏项严格脱敏） ──
 
     private static Element BuildMilestoneCard(AchievementItemDto item)
     {
-        var glyph = IconGlyphFor(item.Id, item.Masked, filled: item.Unlocked);
+        var isSecret = IsLockedHidden(item);
+        var displayName = isSecret ? "隐藏里程碑" : item.Name;
+        var displayDesc = isSecret ? "达成后显示详情" : item.Description;
+        var glyph = IconGlyphFor(item.Id, isSecret, filled: item.Unlocked);
 
         var iconTile = Border(
             FluentSystemIcons.Glyph(
                 glyph,
                 filled: item.Unlocked,
-                size: 18,
+                size: 16,
                 foreground: item.Unlocked ? UsageCharts.TextOnAccent : Theme.TertiaryText)
         )
-        .Size(36, 36)
-        .CornerRadius(6)
+        .Size(32, 32)
+        .CornerRadius(4)
         .Background(item.Unlocked ? Theme.Accent : Theme.SubtleFill)
-        .HAlign(HorizontalAlignment.Center)
-        .VAlign(VerticalAlignment.Top)
-        .Grid(column: 0);
+        .HAlign(HorizontalAlignment.Left)
+        .VAlign(VerticalAlignment.Center);
 
         Element statusBadge = item.Unlocked
             ? Border(
@@ -487,6 +503,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 ).VAlign(VerticalAlignment.Center)
             )
             .Background(Theme.SubtleFill)
+            .WithBorder(UsageCharts.CardStroke, 1)
             .CornerRadius(4)
             .Padding(8, 2, 8, 2)
             .VAlign(VerticalAlignment.Center)
@@ -494,39 +511,43 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 Caption(item.KindLabel).Foreground(Theme.SecondaryText)
             )
             .Background(Theme.SubtleFill)
+            .WithBorder(UsageCharts.CardStroke, 1)
             .CornerRadius(4)
             .Padding(8, 2, 8, 2)
             .VAlign(VerticalAlignment.Center);
 
-        var titleRow = (Grid(
-            columns: [GridSize.Star(), GridSize.Auto],
+        var topRow = (Grid(
+            columns: [GridSize.Auto, GridSize.Star()],
             rows: [GridSize.Auto],
-            BodyStrong(item.Name)
-                .FontSize(16)
-                .SemiBold()
-                .TextTrimming(TextTrimming.CharacterEllipsis)
-                .Foreground(item.Unlocked ? Theme.PrimaryText : Theme.SecondaryText)
-                .VAlign(VerticalAlignment.Center)
-                .Grid(column: 0),
-            statusBadge
-                .HAlign(HorizontalAlignment.Right)
-                .Grid(column: 1)
+            iconTile.Grid(column: 0),
+            statusBadge.HAlign(HorizontalAlignment.Right).Grid(column: 1)
         ) with
         {
             ColumnSpacing = 8
         })
         .HAlign(HorizontalAlignment.Stretch);
 
-        var descText = Caption(item.Description)
-            .TextWrapping(TextWrapping.WrapWholeWords)
-            .Foreground(Theme.SecondaryText);
+        var textBlock = VStack(4,
+            BodyStrong(displayName)
+                .FontSize(15)
+                .TextTrimming(TextTrimming.CharacterEllipsis)
+                .ToolTip(displayName)
+                .Foreground(item.Unlocked ? Theme.PrimaryText : Theme.SecondaryText),
+            Caption(displayDesc)
+                .TextWrapping(TextWrapping.WrapWholeWords)
+                .Foreground(Theme.SecondaryText)
+        )
+        .Margin(0, 12, 0, 0)
+        .VAlign(VerticalAlignment.Top);
 
         Element footerBlock;
+        string stateA11y;
         if (item.Unlocked)
         {
             var dateStr = string.IsNullOrWhiteSpace(item.UnlockedDateLabel)
                 ? "已达成"
                 : $"达成于 {item.UnlockedDateLabel}";
+            stateA11y = dateStr;
             footerBlock = (Grid(
                 columns: [GridSize.Star(), GridSize.Auto],
                 rows: [GridSize.Auto],
@@ -536,17 +557,19 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             {
                 ColumnSpacing = 8
             })
-            .Margin(0, 6, 0, 0)
+            .Margin(0, 12, 0, 0)
             .HAlign(HorizontalAlignment.Stretch);
         }
-        else if (item.Masked)
+        else if (isSecret)
         {
+            stateA11y = "满足特定条件后自动揭晓";
             footerBlock = Caption("满足特定条件后自动揭晓")
                 .Foreground(Theme.TertiaryText)
-                .Margin(0, 6, 0, 0);
+                .Margin(0, 12, 0, 0);
         }
         else if (item.Target > 1)
         {
+            stateA11y = $"进度 {item.ProgressText} / {item.TargetText}，{item.Percent}%";
             footerBlock = VStack(6,
                 BuildProgressBar(item.Fraction),
                 (Grid(
@@ -565,40 +588,29 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                     ColumnSpacing = 8
                 })
             )
-            .Margin(0, 6, 0, 0)
+            .Margin(0, 12, 0, 0)
             .HAlign(HorizontalAlignment.Stretch);
         }
         else
         {
+            stateA11y = "尚未达成";
             footerBlock = Caption("尚未达成")
                 .Foreground(Theme.TertiaryText)
-                .Margin(0, 6, 0, 0);
+                .Margin(0, 12, 0, 0);
         }
 
-        var contentCol = Grid(
+        var cardBody = Grid(
             columns: [GridSize.Star()],
             rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
-            titleRow.Grid(row: 0),
-            descText.Margin(0, 4, 0, 0).VAlign(VerticalAlignment.Top).Grid(row: 1),
+            topRow.Grid(row: 0),
+            textBlock.Grid(row: 1),
             footerBlock.Grid(row: 2))
+            .MinHeight(112)
             .HAlign(HorizontalAlignment.Stretch)
-            .VAlign(VerticalAlignment.Stretch)
-            .Grid(column: 1);
+            .VAlign(VerticalAlignment.Stretch);
 
-        var cardGrid = (Grid(
-            columns: [GridSize.Px(36), GridSize.Star()],
-            rows: [GridSize.Star()],
-            iconTile,
-            contentCol
-        ) with
-        {
-            ColumnSpacing = 14
-        })
-        .MinHeight(84)
-        .HAlign(HorizontalAlignment.Stretch);
-
-        return UsageCharts.SwissCard(cardGrid, padding: 20)
-            .Opacity(item.Unlocked ? 1.0 : 0.88)
+        return UsageCharts.SwissCard(cardBody, padding: 16)
+            .AutomationName($"{displayName}，{displayDesc}，{stateA11y}")
             .WithKey($"ach-card-{item.Id}");
     }
 
@@ -648,13 +660,13 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
 
     /// <summary>
-    /// 按成就 ID 映射语义 Fluent System Icons 字形（同时供全局解锁弹窗复用）。
+    /// 按成就 ID 映射语义 Fluent System Icons 字形（未解锁隐藏项固定展示 LockClosed，绝不泄露类型线索）。
     /// </summary>
     internal static string IconGlyphFor(string achievementId, bool masked = false, bool filled = false)
     {
         if (masked)
         {
-            return FluentSystemIcons.Info;
+            return FluentSystemIcons.LockClosed;
         }
 
         return achievementId switch
@@ -671,126 +683,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 => filled ? FluentSystemIcons.TimerFilled : FluentSystemIcons.Timer,
             "digital_detox" or "week_streak" or "hundred_days" or "old_friend" or "programmer_day" or "new_year"
                 => filled ? FluentSystemIcons.CalendarFilled : FluentSystemIcons.Calendar,
-            _ => filled ? FluentSystemIcons.SparkleFilled : FluentSystemIcons.Sparkle,
+            _ => filled ? FluentSystemIcons.TrophyFilled : FluentSystemIcons.Trophy,
         };
-    }
-
-    /// <summary>
-    /// 渲染主窗口「达成里程碑」原生 Fluent 2 ContentDialog 内容体（单条聚焦展示 / 多条清单展示）。
-    /// </summary>
-    internal static Element BuildCelebrationDialogContent(IReadOnlyList<AchievementItemDto> items)
-    {
-        if (items.Count == 1)
-        {
-            var item = items[0];
-            var badge = Border(
-                FluentSystemIcons.Glyph(
-                    IconGlyphFor(item.Id, masked: false, filled: true),
-                    filled: true,
-                    size: 28,
-                    foreground: UsageCharts.TextOnAccent)
-            )
-            .Size(56, 56)
-            .CornerRadius(12)
-            .Background(Theme.Accent)
-            .HAlign(HorizontalAlignment.Center);
-
-            var metaText = string.IsNullOrWhiteSpace(item.UnlockedDateLabel)
-                ? $"{item.KindLabel}里程碑"
-                : $"{item.KindLabel}里程碑 · {item.UnlockedDateLabel}";
-
-            return VStack(10,
-                badge.Margin(0, 8, 0, 4),
-                Caption("已达成里程碑")
-                    .SemiBold()
-                    .Foreground(Theme.AccentText)
-                    .HAlign(HorizontalAlignment.Center),
-                Subtitle(item.Name)
-                    .Foreground(Theme.PrimaryText)
-                    .HAlign(HorizontalAlignment.Center),
-                Body(item.Description)
-                    .TextWrapping(TextWrapping.WrapWholeWords)
-                    .Foreground(Theme.SecondaryText)
-                    .HAlign(HorizontalAlignment.Center),
-                Border(
-                    Caption(metaText).Set(SetTabularNumerals).Foreground(Theme.SecondaryText)
-                )
-                .Background(Theme.SubtleFill)
-                .CornerRadius(4)
-                .Padding(10, 4, 10, 4)
-                .HAlign(HorizontalAlignment.Center)
-                .Margin(0, 4, 0, 4)
-            )
-            .MinWidth(320)
-            .HAlign(HorizontalAlignment.Stretch);
-        }
-
-        var rows = new Element[items.Count];
-        for (var i = 0; i < items.Count; i++)
-        {
-            var item = items[i];
-            var iconBadge = Border(
-                FluentSystemIcons.Glyph(
-                    IconGlyphFor(item.Id, masked: false, filled: true),
-                    filled: true,
-                    size: 18,
-                    foreground: UsageCharts.TextOnAccent)
-            )
-            .Size(36, 36)
-            .CornerRadius(8)
-            .Background(Theme.Accent)
-            .HAlign(HorizontalAlignment.Center)
-            .VAlign(VerticalAlignment.Center)
-            .Grid(column: 0);
-
-            var textCol = VStack(2,
-                HStack(8,
-                    BodyStrong(item.Name).Foreground(Theme.PrimaryText),
-                    Border(Caption(item.KindLabel).Foreground(Theme.SecondaryText))
-                        .Background(Theme.SubtleFill)
-                        .CornerRadius(4)
-                        .Padding(6, 1, 6, 1)
-                ).VAlign(VerticalAlignment.Center),
-                Caption(item.Description)
-                    .TextWrapping(TextWrapping.WrapWholeWords)
-                    .Foreground(Theme.SecondaryText)
-            )
-            .VAlign(VerticalAlignment.Center)
-            .Grid(column: 1);
-
-            rows[i] = Border(
-                (Grid(
-                    columns: [GridSize.Px(36), GridSize.Star()],
-                    rows: [GridSize.Auto],
-                    iconBadge,
-                    textCol
-                ) with
-                {
-                    ColumnSpacing = 12
-                })
-            )
-            .Padding(12, 10, 12, 10)
-            .CornerRadius(8)
-            .Background(UsageCharts.CardBackground)
-            .WithBorder(UsageCharts.CardStroke, 1)
-            .HAlign(HorizontalAlignment.Stretch)
-            .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge)
-            .WithKey($"cel-{item.Id}");
-        }
-
-        return VStack(12,
-            Caption($"近期共新达成 {items.Count} 项里程碑，均已记录在本机。")
-                .Foreground(Theme.SecondaryText),
-            ScrollViewer(VStack(8, rows))
-                .MaxHeight(300)
-                .HorizontalScrollMode(ScrollMode.Disabled)
-                .Set(sv =>
-                {
-                    sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                    sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-                })
-        )
-        .MinWidth(360)
-        .HAlign(HorizontalAlignment.Stretch);
     }
 }
