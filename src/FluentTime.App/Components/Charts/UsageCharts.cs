@@ -19,7 +19,6 @@ using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
-using Windows.System;
 using Windows.UI;
 using FluentTime.App.Interop;
 using FluentTime.App.Styling;
@@ -55,7 +54,7 @@ internal static class UsageCharts
     // ── 瑞士网格（Swiss Grid）全站共享核心控件库 ──
 
     /// <summary>
-    /// 零闪烁、零颜色残留的瑞士分段切换器（独立隔离 Component，彻底消除 WinUI Button 动态切换 Style/Resources 造成的残色与抖动）。
+    /// 原生 WinUI 3 SelectorBar 分段切换器（T3 验证通过：快速切换、路由 Replace 及深浅色下零闪烁、零残色）。
     /// </summary>
     public static Element SegmentedSwitch(
         string[] labels,
@@ -68,8 +67,20 @@ internal static class UsageCharts
             return Empty();
         }
 
-        return Component<SegmentedSwitchControl, SegmentedSwitchProps>(
-            new SegmentedSwitchProps(labels, selectedIndex, onChanged, keyPrefix))
+        var safeIndex = Math.Clamp(selectedIndex, 0, labels.Length - 1);
+        var items = labels.Select(l => SelectorBarItem(l)).ToArray();
+
+        return SelectorBar(
+                items,
+                safeIndex,
+                idx =>
+                {
+                    if (idx >= 0 && idx < labels.Length && idx != safeIndex)
+                    {
+                        onChanged?.Invoke(idx);
+                    }
+                })
+            .VAlign(VerticalAlignment.Center)
             .WithKey(keyPrefix);
     }
 
@@ -575,11 +586,10 @@ internal static class UsageCharts
         return Border(
             Caption(text)
                 .Foreground(Theme.SecondaryText)
-                .FontSize(11)
         )
         .Background(Theme.SubtleFill)
         .CornerRadius(4)
-        .Padding(6, 1, 6, 1)
+        .Padding(8, 2, 8, 2)
         .VAlign(VerticalAlignment.Center);
     }
 
@@ -1053,7 +1063,9 @@ internal static class UsageCharts
             Caption(l4).Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 4)
         ).Margin(0, 6, 0, 0);
 
-        return VStack(0, Grid(columns: cols, rows: [GridSize.Auto], bars), labels);
+        var totalMins = Math.Max(0, hourlySecs.Sum() / 60);
+        return VStack(0, Grid(columns: cols, rows: [GridSize.Auto], bars), labels)
+            .AutomationName($"24 小时分布图，合计 {FormatMinsShort(totalMins)}");
     }
 
     /// <summary>
@@ -1108,7 +1120,9 @@ internal static class UsageCharts
             Caption("23:00").Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 4)
         ).Margin(0, 6, 0, 0);
 
-        return VStack(0, Grid(columns: cols, rows: [GridSize.Auto], bars), labels);
+        var totalCnt = hourlyCounts.Sum();
+        return VStack(0, Grid(columns: cols, rows: [GridSize.Auto], bars), labels)
+            .AutomationName($"24 小时敲击分布图，合计 {totalCnt:N0} {unitLabel}");
     }
 
     private static string FormatCompactHours(long secs)
@@ -1126,156 +1140,6 @@ internal static class UsageCharts
         var h = mins / 60;
         var m = mins % 60;
         return m == 0 ? $"{h} 小时" : $"{h} 小时 {m} 分";
-    }
-}
-
-internal sealed record SegmentedSwitchProps(
-    string[] Labels,
-    int SelectedIndex,
-    Action<int> OnChanged,
-    string KeyPrefix);
-
-/// <summary>
-/// 独立隔离的瑞士分段切换器组件：
-/// 外框为 Border（Theme.SubtleFill + 1px CardStroke + CornerRadius 6 + Padding 2），
-/// 每个选项由独立 Border + 本地 UseState hoveredIndex / pressedIndex 驱动，
-/// 彻底杜绝 WinUI Button VisualStateManager 缓存造成的残色、文字发虚与悬浮态闪烁，深浅色及高对比度全适配。
-/// </summary>
-internal sealed class SegmentedSwitchControl : Component<SegmentedSwitchProps>
-{
-    private static readonly ThemeRef TransparentFill = Theme.Ref("SubtleFillColorTransparentBrush");
-
-    public override Element Render()
-    {
-        var (hoveredIndex, setHoveredIndex) = UseState(-1);
-        var (pressedIndex, setPressedIndex) = UseState(-1);
-
-        var labels = Props.Labels;
-        var safeSelected = labels.Length == 0 ? -1 : Math.Clamp(Props.SelectedIndex, 0, labels.Length - 1);
-
-        // 选中项切换后立即清空局部悬停/按压态，确保旧选项零残色
-        UseEffect(() =>
-        {
-            setHoveredIndex(-1);
-            setPressedIndex(-1);
-        }, safeSelected);
-
-        if (labels.Length == 0)
-        {
-            return Empty();
-        }
-
-        var items = new Element[labels.Length];
-
-        for (var i = 0; i < labels.Length; i++)
-        {
-            var idx = i;
-            var label = labels[i];
-            var isSelected = idx == safeSelected;
-            var isHovered = !isSelected && hoveredIndex == idx;
-            var isPressed = !isSelected && pressedIndex == idx;
-
-            var bgBrush = isSelected
-                ? UsageCharts.CardBackground
-                : isPressed
-                    ? UsageCharts.CardPressed
-                    : isHovered
-                        ? UsageCharts.CardHover
-                        : TransparentFill;
-
-            var borderBrush = isSelected
-                ? UsageCharts.CardStroke
-                : TransparentFill;
-
-            var textForeground = isSelected || isHovered
-                ? Theme.PrimaryText
-                : Theme.SecondaryText;
-
-            var labelNode = Caption(label)
-                .FontSize(12)
-                .FontWeight(isSelected ? FontWeights.SemiBold : FontWeights.Normal)
-                .Foreground(textForeground)
-                .HAlign(HorizontalAlignment.Center)
-                .VAlign(VerticalAlignment.Center)
-                .IsHitTestVisible(false);
-
-            items[i] = Border(labelNode)
-                .Height(28)
-                .Padding(12, 0, 12, 0)
-                .CornerRadius(4)
-                .Background(bgBrush)
-                .BorderBrush(borderBrush)
-                .BorderThickness(1)
-                .VAlign(VerticalAlignment.Center)
-                .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge)
-                .IsTabStop(true)
-                .AutomationName(isSelected ? $"{label}，已选中" : label)
-                .PositionInSet(idx + 1, labels.Length)
-                .OnPointerEntered((_, _) =>
-                {
-                    if (hoveredIndex != idx) setHoveredIndex(idx);
-                })
-                .OnPointerExited((_, _) =>
-                {
-                    if (hoveredIndex == idx) setHoveredIndex(-1);
-                    if (pressedIndex == idx) setPressedIndex(-1);
-                })
-                .OnPointerPressed((sender, e) =>
-                {
-                    if (e.GetCurrentPoint(sender as UIElement).Properties.IsLeftButtonPressed)
-                    {
-                        setPressedIndex(idx);
-                    }
-                })
-                .OnPointerReleased((_, _) =>
-                {
-                    if (pressedIndex == idx) setPressedIndex(-1);
-                })
-                .OnPointerCanceled((_, _) =>
-                {
-                    if (hoveredIndex == idx) setHoveredIndex(-1);
-                    if (pressedIndex == idx) setPressedIndex(-1);
-                })
-                .OnTapped((_, e) =>
-                {
-                    e.Handled = true;
-                    if (pressedIndex != -1) setPressedIndex(-1);
-                    if (idx != safeSelected)
-                    {
-                        Props.OnChanged?.Invoke(idx);
-                    }
-                })
-                .OnKeyDown((_, e) =>
-                {
-                    if (e.Key is VirtualKey.Enter or VirtualKey.Space)
-                    {
-                        e.Handled = true;
-                        if (idx != safeSelected)
-                        {
-                            Props.OnChanged?.Invoke(idx);
-                        }
-                    }
-                    else if (e.Key == VirtualKey.Left && safeSelected > 0)
-                    {
-                        e.Handled = true;
-                        Props.OnChanged?.Invoke(safeSelected - 1);
-                    }
-                    else if (e.Key == VirtualKey.Right && safeSelected < labels.Length - 1)
-                    {
-                        e.Handled = true;
-                        Props.OnChanged?.Invoke(safeSelected + 1);
-                    }
-                })
-                .WithKey($"{Props.KeyPrefix}-opt-{idx}");
-        }
-
-        return Border(HStack(2, items).VAlign(VerticalAlignment.Center))
-            .Background(Theme.SubtleFill)
-            .WithBorder(UsageCharts.CardStroke, 1)
-            .CornerRadius(6)
-            .Padding(2)
-            .VAlign(VerticalAlignment.Center)
-            .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
     }
 }
 
@@ -1560,7 +1424,12 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             .Margin(0, 6, 0, 0)
             .HAlign(HorizontalAlignment.Stretch);
 
-        return VStack(0, ribbon, axisGrid, readoutSlot);
+        var timelineA11y = segments.Count > 0
+            ? $"24 小时活跃时间轴，共 {segments.Count} 段活跃记录"
+            : "24 小时活跃时间轴，当日暂无记录";
+
+        return VStack(0, ribbon, axisGrid, readoutSlot)
+            .AutomationName(timelineA11y);
     }
 
     private static int HitTestSegment(IReadOnlyList<TimelineSegmentDto> segments, double ratio, double width)
