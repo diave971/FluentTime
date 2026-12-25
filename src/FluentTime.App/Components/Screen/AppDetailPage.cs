@@ -13,6 +13,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using FluentTime.App.Components.Charts;
 using FluentTime.App.Interop;
+using FluentTime.App.State;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
 
@@ -54,7 +55,7 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
         var (loading, setLoading) = UseState(true, threadSafe: true);
         var (errorText, setErrorText) = UseState<string?>(null, threadSafe: true);
         var (actionBusy, setActionBusy) = UseState(false, threadSafe: true);
-        var (noticeText, setNoticeText) = UseState<string?>(null, threadSafe: true);
+        var (actionError, setActionError) = UseState<string?>(null, threadSafe: true);
         var (refreshTick, setRefreshTick) = UseState(0);
 
         var lastPropModeRef = UseRef(Props.Mode);
@@ -214,12 +215,17 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
         var canGoNext = !string.IsNullOrWhiteSpace(anchor);
         var rangeLabel = FormatAnchorLabel(mode, anchor);
 
-        void RunManageAction(Func<Task<CoreResult<SettingsSaveResultDto>>> action, string successMsg)
+        void RunManageAction(
+            Func<Task<CoreResult<SettingsSaveResultDto>>> action,
+            string successMsg,
+            string? undoLabel = null,
+            Func<Task>? onUndo = null)
         {
             if (actionBusy) return;
             var dispatcher = DispatcherQueue.GetForCurrentThread();
+            var nextTick = refreshTick + 1;
             setActionBusy(true);
-            setNoticeText(null);
+            setActionError(null);
             _ = Task.Run(async () =>
             {
                 var res = await action().ConfigureAwait(false);
@@ -230,13 +236,17 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
                     setActionBusy(false);
                     if (res.IsOk && res.Data?.Saved == true)
                     {
-                        setNoticeText(successMsg);
-                        setRefreshTick(refreshTick + 1);
+                        if (!string.IsNullOrWhiteSpace(res.Data.Warning))
+                        {
+                            setActionError(res.Data.Warning);
+                        }
+                        ToastStore.Show(successMsg, undoLabel, onUndo);
+                        setRefreshTick(nextTick);
                         Props.OnDataMutated();
                     }
                     else
                     {
-                        setNoticeText(res.ErrorMessage ?? "保存应用规则失败");
+                        setActionError(res.ErrorMessage ?? "保存应用规则失败");
                     }
                 }
                 if (dispatcher is not null && !dispatcher.HasThreadAccess) dispatcher.TryEnqueue(Apply);
@@ -332,15 +342,15 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
                 .WithKey("detail-err"));
         }
 
-        if (!string.IsNullOrWhiteSpace(noticeText))
+        if (!string.IsNullOrWhiteSpace(actionError))
         {
             children.Add(
-                (InfoBar("已更新应用配置", noticeText) with
+                (InfoBar("应用配置提示", actionError) with
                 {
                     IsOpen = true,
                     IsClosable = true,
-                    Severity = InfoBarSeverity.Informational,
-                    OnClosed = () => setNoticeText(null)
+                    Severity = InfoBarSeverity.Warning,
+                    OnClosed = () => setActionError(null)
                 })
                 .WithKey("detail-notice"));
         }
@@ -544,7 +554,7 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
             }
 
             // 4. 就地管理栏（3 行控件统一 124px 控件宽 + 20px 内边距严格右缘对齐）
-            children.Add(RenderInPlaceManagementCard(detail, actionBusy, RunManageAction).WithKey("detail-manage"));
+            children.Add(RenderInPlaceManagementCard(detail, actionBusy, RunManageAction, Props.OnDataMutated).WithKey("detail-manage"));
         }
 
         return ScrollViewer(
@@ -558,7 +568,8 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
     private static Element RenderInPlaceManagementCard(
         AppDetailDto detail,
         bool busy,
-        Action<Func<Task<CoreResult<SettingsSaveResultDto>>>, string> runAction)
+        Action<Func<Task<CoreResult<SettingsSaveResultDto>>>, string, string?, Func<Task>?> runAction,
+        Action onDataMutated)
     {
         var catIndex = Array.FindIndex(CategoryOptions, c => string.Equals(c, detail.Category, StringComparison.Ordinal));
         if (catIndex < 0) catIndex = CategoryOptions.Length - 1;
@@ -580,7 +591,9 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
                     if (string.Equals(nextCat, detail.Category, StringComparison.Ordinal)) return;
                     runAction(
                         () => CoreBridge.SetAppCategoryAsync(detail.ExeName, nextCat),
-                        $"已将 {detail.Name} 归类为「{nextCat}」。");
+                        $"已将 {detail.Name} 归类为「{nextCat}」",
+                        null,
+                        null);
                 })
                 .IsEnabled(!busy)
                 .Width(124)
@@ -598,7 +611,9 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
                     if (mins == detail.LimitMinutes && detail.LimitEnabled) return;
                     runAction(
                         () => CoreBridge.SetAppLimitAsync(detail.ExeName, true, mins),
-                        $"已将 {detail.Name} 每日上限设为 {LimitMinuteLabels[idx]}。");
+                        $"已将 {detail.Name} 每日上限设为 {LimitMinuteLabels[idx]}",
+                        null,
+                        null);
                 })
                 .IsEnabled(!busy && detail.LimitEnabled)
                 .Width(124)
@@ -606,7 +621,9 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
             ToggleSwitch(detail.LimitEnabled, next =>
                 runAction(
                     () => CoreBridge.SetAppLimitAsync(detail.ExeName, next, detail.LimitMinutes > 0 ? detail.LimitMinutes : 60),
-                    next ? $"已开启 {detail.Name} 每日限额提醒。" : $"已关闭 {detail.Name} 每日限额提醒。"),
+                    next ? $"已开启 {detail.Name} 每日限额" : $"已关闭 {detail.Name} 每日限额",
+                    null,
+                    null),
                 onContent: "",
                 offContent: "")
                 .IsEnabled(!busy)
@@ -623,8 +640,11 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
             trailing: limitControls);
 
         var excludeDesc = detail.AllowlistEnabled
-            ? "当前处于白名单模式，开启此开关会将应用移出白名单"
-            : "开启后不再统计此应用的活跃时长与键鼠输入";
+            ? "当前处于白名单模式，开启后移出白名单：停止记录该应用，并从应用统计中隐藏它的历史；取消后恢复显示。"
+            : "停止记录该应用，并从应用统计中隐藏它的历史；取消排除后恢复显示。";
+
+        var capturedExe = detail.ExeName;
+        var capturedName = detail.Name;
 
         var excludeRow = BuildManageRow(
             iconGlyph: FluentSystemIcons.Filter,
@@ -632,8 +652,26 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
             description: excludeDesc,
             trailing: ToggleSwitch(detail.Excluded, next =>
                 runAction(
-                    () => CoreBridge.ToggleAppRuleAsync(detail.ExeName, next),
-                    next ? $"已将 {detail.Name} 加入排除名单。" : $"已恢复统计 {detail.Name}。"),
+                    () => CoreBridge.ToggleAppRuleAsync(capturedExe, next),
+                    next ? $"已排除 {capturedName}" : $"已恢复统计 {capturedName}",
+                    next ? "撤销" : null,
+                    next
+                        ? async () =>
+                        {
+                            var undoRes = await CoreBridge.ToggleAppRuleAsync(capturedExe, false).ConfigureAwait(false);
+                            if (undoRes.IsOk && undoRes.Data?.Saved == true)
+                            {
+                                onDataMutated();
+                                ToastStore.Show($"已恢复统计 {capturedName}");
+                            }
+                            else
+                            {
+                                ToastStore.Show(
+                                    $"撤销排除失败：{undoRes.ErrorMessage ?? "无法写回最新配置"}",
+                                    kind: ToastKind.Warning);
+                            }
+                        }
+                        : null),
                 onContent: "",
                 offContent: "")
                 .IsEnabled(!busy)

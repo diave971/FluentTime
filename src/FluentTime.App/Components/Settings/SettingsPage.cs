@@ -30,9 +30,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     private sealed record NoticeBanner(
         InfoBarSeverity Severity,
         string Title,
-        string Message,
-        string? ActionLabel = null,
-        string? ActionFolderPath = null);
+        string Message);
 
     private sealed record TimezoneOption(int? OffsetMinutes, string Label);
     private sealed record DayStartOption(byte Hour, byte Minute, string Label);
@@ -74,7 +72,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var (isBusy, setIsBusy) = UseState(false, threadSafe: true);
         var (isClearing, setIsClearing) = UseState(false, threadSafe: true);
         var (confirmClear, setConfirmClear) = UseState(false, threadSafe: true);
+        var (confirmEmptyAllowlist, setConfirmEmptyAllowlist) = UseState(false);
         var (manualExe, setManualExe) = UseState(string.Empty);
+        var (manualExeError, setManualExeError) = UseState<string?>(null);
         var (notice, setNotice) = UseState<NoticeBanner?>(null, threadSafe: true);
         var (aboutExpanded, setAboutExpanded) = UseState(true);
         var (showDaemonDetails, setShowDaemonDetails) = UseState(false);
@@ -89,7 +89,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         UseEffect(() =>
         {
             var target = Props.TargetSection;
-            if (string.IsNullOrWhiteSpace(target) || settings is null) return null;
+            if (string.IsNullOrWhiteSpace(target) || settings is null) return () => { };
             if (string.Equals(target, "about", StringComparison.Ordinal))
             {
                 setAboutExpanded(true);
@@ -177,8 +177,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             SettingsDto previous,
             SettingsDto updated,
             string successTitle,
-            string? successDetail = null,
-            bool themeChanged = false)
+            bool themeChanged = false,
+            string? toastActionLabel = null,
+            Func<Task>? toastOnAction = null)
         {
             if (isBusy) return;
             setIsBusy(true);
@@ -218,12 +219,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 }
                 else
                 {
-                    setNotice(new NoticeBanner(
-                        InfoBarSeverity.Success,
-                        successTitle,
-                        successDetail ?? "配置已原子保存并同步至后台记录服务。"));
+                    setNotice(null);
                 }
 
+                ToastStore.Show(successTitle, toastActionLabel, toastOnAction);
                 Props.OnDataMutated();
             }
             catch (Exception ex)
@@ -277,12 +276,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 synced.AutostartEnabled = res.Data.Enabled;
                 synced.AutostartAvailable = res.Data.Available;
                 setSettings(synced);
-                setNotice(new NoticeBanner(
-                    InfoBarSeverity.Success,
-                    synced.AutostartEnabled ? "已开启开机自动启动" : "已关闭开机自动启动",
-                    synced.AutostartEnabled
-                        ? "下次登录 Windows 时将自动在后台启动记录服务。"
-                        : "已移除开机自动启动项。"));
+                setNotice(null);
+                ToastStore.Show(synced.AutostartEnabled ? "已开启开机自动启动" : "已关闭开机自动启动");
             }
             catch (Exception ex)
             {
@@ -327,10 +322,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
                 if (res.Data.Running)
                 {
-                    var detail = res.Data.Paused
-                        ? $"{res.Data.PauseStatusText}（PID {res.Data.Pid}）"
-                        : $"后台记录服务运行中（PID {res.Data.Pid}）";
-                    setNotice(new NoticeBanner(InfoBarSeverity.Success, successTitle, detail));
+                    setNotice(null);
+                    ToastStore.Show(successTitle);
                 }
                 else
                 {
@@ -400,21 +393,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             var normalized = NormalizeExeInput(rawExe);
             if (string.IsNullOrEmpty(normalized))
             {
-                setNotice(new NoticeBanner(
-                    InfoBarSeverity.Warning,
-                    "请输入有效的进程名",
-                    "例如 Code.exe、msedge.exe 或 KeePass.exe。"));
+                setManualExeError("请输入有效的进程名，例如 Code.exe、msedge.exe");
                 return;
             }
 
             var activeList = current.AllowlistEnabled ? current.AllowedApps : current.ExcludedApps;
             if (activeList.Any(x => x.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
             {
-                if (clearInput) setManualExe(string.Empty);
-                setNotice(new NoticeBanner(
-                    InfoBarSeverity.Informational,
-                    "应用已在名单中",
-                    $"{normalized} 已存在于当前{(current.AllowlistEnabled ? "白名单" : "排除名单")}，无需重复添加。"));
+                setManualExeError($"{normalized} 已在当前{(current.AllowlistEnabled ? "白名单" : "排除名单")}中");
                 return;
             }
 
@@ -429,14 +415,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 updated.ExcludedApps.Add(normalized);
             }
 
+            setManualExeError(null);
             if (clearInput) setManualExe(string.Empty);
 
             var modeLabel = updated.AllowlistEnabled ? "白名单" : "排除名单";
             await SaveSettingsWithRollbackAsync(
                 previous,
                 updated,
-                $"已将 {normalized} 加入{modeLabel}",
-                "配置与数据库过滤标记已同步更新。");
+                $"已将 {normalized} 加入{modeLabel}");
         }
 
         async Task RemoveAppFromActiveFilterAsync(SettingsDto current, string exeName)
@@ -444,16 +430,51 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             if (isBusy) return;
             var previous = CloneSettings(current);
             var updated = CloneSettings(current);
-            var targetList = updated.AllowlistEnabled ? updated.AllowedApps : updated.ExcludedApps;
+            var wasAllowlist = updated.AllowlistEnabled;
+            var targetList = wasAllowlist ? updated.AllowedApps : updated.ExcludedApps;
             var removed = targetList.RemoveAll(x => x.Equals(exeName, StringComparison.OrdinalIgnoreCase));
             if (removed <= 0) return;
 
-            var modeLabel = updated.AllowlistEnabled ? "白名单" : "排除名单";
+            var removedExe = exeName;
+            var modeLabel = wasAllowlist ? "白名单" : "排除名单";
+            var onDataMutated = Props.OnDataMutated;
+
             await SaveSettingsWithRollbackAsync(
                 previous,
                 updated,
-                $"已从{modeLabel}移除 {exeName}",
-                "配置与数据库过滤标记已同步更新。");
+                $"已从{modeLabel}移除 {removedExe}",
+                toastActionLabel: "撤销",
+                toastOnAction: async () =>
+                {
+                    var latestRes = await CoreBridge.GetSettingsAsync().ConfigureAwait(false);
+                    if (!latestRes.IsOk || latestRes.Data is null)
+                    {
+                        ToastStore.Show(
+                            $"撤销移除失败：{latestRes.ErrorMessage ?? "无法读取最新配置"}",
+                            kind: ToastKind.Warning);
+                        return;
+                    }
+
+                    var latest = CloneSettings(latestRes.Data);
+                    var restoreList = wasAllowlist ? latest.AllowedApps : latest.ExcludedApps;
+                    if (!restoreList.Any(x => x.Equals(removedExe, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        restoreList.Add(removedExe);
+                    }
+
+                    var saveRes = await CoreBridge.SaveSettingsAsync(BuildSaveRequest(latest)).ConfigureAwait(false);
+                    if (saveRes.IsOk && saveRes.Data?.Saved == true)
+                    {
+                        onDataMutated();
+                        ToastStore.Show($"已将 {removedExe} 恢复至{modeLabel}");
+                    }
+                    else
+                    {
+                        ToastStore.Show(
+                            $"撤销移除失败：{saveRes.ErrorMessage ?? "无法写回最新配置"}",
+                            kind: ToastKind.Warning);
+                    }
+                });
         }
 
         async Task OpenFolderSafeAsync(string kind, string? path = null)
@@ -508,12 +529,21 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     return;
                 }
 
-                setNotice(new NoticeBanner(
-                    InfoBarSeverity.Success,
-                    $"已成功导出 {res.Data.Format.ToUpperInvariant()} 数据",
-                    $"共生成 {res.Data.FileCount} 个文件：{res.Data.OutputPath}",
-                    ActionLabel: "打开导出目录",
-                    ActionFolderPath: res.Data.OutputPath));
+                var outputPath = res.Data.OutputPath;
+                setNotice(null);
+                ToastStore.Show(
+                    $"已导出 {res.Data.Format.ToUpperInvariant()}（共 {res.Data.FileCount} 个文件）",
+                    actionLabel: "打开导出目录",
+                    onAction: async () =>
+                    {
+                        var openRes = await CoreBridge.OpenFolderAsync("path", outputPath).ConfigureAwait(false);
+                        if (!openRes.IsOk)
+                        {
+                            ToastStore.Show(
+                                $"无法打开导出目录：{openRes.ErrorMessage ?? "目标目录不存在"}",
+                                kind: ToastKind.Warning);
+                        }
+                    });
             }
             catch (Exception ex)
             {
@@ -564,10 +594,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 }
                 else
                 {
-                    setNotice(new NoticeBanner(
-                        InfoBarSeverity.Success,
-                        "已清除全部使用记录",
-                        "本地数据库中的所有统计记录与后台内存缓存均已安全重置。"));
+                    setNotice(null);
+                    ToastStore.Show("已清除全部使用记录");
                 }
 
                 Props.OnDataMutated();
@@ -612,18 +640,11 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             {
                 IsOpen = true,
                 Severity = notice.Severity,
-                IsClosable = true,
-                ActionButtonContent = notice.ActionLabel
+                IsClosable = true
             })
             .Closed(() => setNotice(null))
             .Margin(0, 0, 0, 16)
             .WithKey("settings-notice");
-
-            if (!string.IsNullOrEmpty(notice.ActionFolderPath))
-            {
-                var targetPath = notice.ActionFolderPath;
-                bar = bar.ActionButtonClick(() => _ = OpenFolderSafeAsync("path", targetPath));
-            }
 
             pageItems.Add(bar);
         }
@@ -702,7 +723,6 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                             prev,
                             next,
                             $"已切换至「{ThemeLabels[idx]}」主题",
-                            "主题设置已保存至 config.toml。",
                             themeChanged: true);
                     })
                     .Width(ControlColumnWidth)
@@ -850,31 +870,71 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     onIsOnChanged: nextAllow =>
                     {
                         if (nextAllow == current.AllowlistEnabled || isBusy) return;
+                        if (nextAllow && current.AllowedApps.Count == 0)
+                        {
+                            setConfirmEmptyAllowlist(true);
+                            return;
+                        }
+
+                        setConfirmEmptyAllowlist(false);
+                        setManualExeError(null);
                         var prev = CloneSettings(current);
                         var next = CloneSettings(current);
                         next.AllowlistEnabled = nextAllow;
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            nextAllow ? "已切换为白名单模式" : "已切换为排除名单模式",
-                            "过滤规则已原子落盘并同步至数据库与后台服务。");
+                            nextAllow ? "已切换为白名单模式" : "已切换为排除名单模式");
                     },
                     onContent: "白名单",
                     offContent: "排除名单")
                     .MinWidth(0)
-                    .IsEnabled(!isBusy)
-                    .AutomationName("应用统计过滤模式")));
+                    .IsEnabled(!isBusy && !confirmEmptyAllowlist)
+                    .AutomationName("应用统计过滤模式")
+                    .Set(ts =>
+                    {
+                        if (ts.IsOn != current.AllowlistEnabled)
+                        {
+                            ts.IsOn = current.AllowlistEnabled;
+                        }
+                    })));
 
             var filterManagerCard = BuildFilterManagerCard(
                 current,
                 manualExe,
-                setManualExe,
+                manualExeError,
+                v =>
+                {
+                    setManualExe(v);
+                    if (manualExeError is not null) setManualExeError(null);
+                },
                 isBusy,
                 onAddKnown: exe => _ = AddAppToActiveFilterAsync(current, exe, clearInput: false),
                 onAddManual: () => _ = AddAppToActiveFilterAsync(current, manualExe, clearInput: true),
                 onRemove: exe => _ = RemoveAppFromActiveFilterAsync(current, exe));
 
-            pageItems.Add(VStack(6, tzCard, dayStartCard, idleCard, filterModeCard, filterManagerCard).WithKey("settings-grp-record"));
+            var recordCards = new List<Element> { tzCard, dayStartCard, idleCard, filterModeCard };
+            if (confirmEmptyAllowlist && !current.AllowlistEnabled && current.AllowedApps.Count == 0)
+            {
+                recordCards.Add(BuildEmptyAllowlistConfirmPanel(
+                    isBusy,
+                    onCancel: () => setConfirmEmptyAllowlist(false),
+                    onConfirm: () =>
+                    {
+                        setConfirmEmptyAllowlist(false);
+                        setManualExeError(null);
+                        var prev = CloneSettings(current);
+                        var next = CloneSettings(current);
+                        next.AllowlistEnabled = true;
+                        _ = SaveSettingsWithRollbackAsync(
+                            prev,
+                            next,
+                            "已切换为白名单模式");
+                    }));
+            }
+            recordCards.Add(filterManagerCard);
+
+            pageItems.Add(VStack(6, recordCards.ToArray()).WithKey("settings-grp-record"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 3：隐私与数据（右侧按钮总宽严格对齐 216px 列轴；危险按钮独立 Key 防资源串色）
@@ -1174,6 +1234,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     private static Element BuildFilterManagerCard(
         SettingsDto current,
         string manualExe,
+        string? manualExeError,
         Action<string> setManualExe,
         bool isBusy,
         Action<string> onAddKnown,
@@ -1275,17 +1336,33 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             ).VAlign(VerticalAlignment.Center),
             onAddManual)
             .Width(84)
-            .IsEnabled(!isBusy && !string.IsNullOrWhiteSpace(manualExe))
+            .IsEnabled(!isBusy)
             .AutomationName($"添加到{modeName}")
             .Grid(column: 2);
+
+        var addControlsChildren = new List<Element>
+        {
+            knownCombo,
+            manualTextBox,
+            addButton
+        };
+
+        if (!string.IsNullOrEmpty(manualExeError))
+        {
+            addControlsChildren.Add(
+                Caption(manualExeError)
+                    .Foreground(UsageCharts.SystemCritical)
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .LiveRegion()
+                    .Margin(0, 4, 0, 0)
+                    .Grid(row: 1, column: 1, columnSpan: 2));
+        }
 
         // 左缩进 46px = 32px 图标 + 14px 列间距，与标题列垂直对齐
         var addControlsGrid = (Grid(
             columns: [GridSize.Star(1.1), GridSize.Star(1), GridSize.Auto],
-            rows: [GridSize.Auto],
-            knownCombo,
-            manualTextBox,
-            addButton
+            rows: [GridSize.Auto, GridSize.Auto],
+            addControlsChildren.ToArray()
         ) with
         {
             ColumnSpacing = 8
@@ -1380,6 +1457,62 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .WithBorder(UsageCharts.CardStroke, 1)
             .HAlign(HorizontalAlignment.Stretch)
             .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
+    }
+
+    private static Element BuildEmptyAllowlistConfirmPanel(
+        bool isBusy,
+        Action onCancel,
+        Action onConfirm)
+    {
+        var body = (Grid(
+            columns: [GridSize.Px(32), GridSize.Star(), GridSize.Auto],
+            rows: [GridSize.Auto],
+            Border(
+                FluentSystemIcons.Glyph(FluentSystemIcons.Warning, filled: true, size: 18, foreground: Theme.SystemCaution)
+            )
+            .Size(32, 32)
+            .HAlign(HorizontalAlignment.Center)
+            .VAlign(VerticalAlignment.Top)
+            .Margin(0, 2, 0, 0)
+            .Grid(column: 0),
+            VStack(4,
+                BodyStrong("确认切换为白名单模式？")
+                    .Foreground(Theme.PrimaryText),
+                Caption("白名单当前为空，切换后将不记录任何应用。你可以确认切换后再添加进程，或取消并继续使用排除名单。")
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .Foreground(Theme.SecondaryText)
+            )
+            .VAlign(VerticalAlignment.Center)
+            .Grid(column: 1),
+            HStack(8,
+                Button("取消", onCancel)
+                    .Width(84)
+                    .IsEnabled(!isBusy)
+                    .AutomationName("取消切换为白名单模式")
+                    .WithKey("settings-allowlist-confirm-cancel"),
+                Button("确认切换", onConfirm)
+                    .AccentButton()
+                    .Width(104)
+                    .IsEnabled(!isBusy)
+                    .AutomationName("确认切换为白名单模式")
+                    .WithKey("settings-allowlist-confirm-ok")
+            )
+            .VAlign(VerticalAlignment.Center)
+            .Grid(column: 2)
+        ) with
+        {
+            ColumnSpacing = 14
+        })
+        .HAlign(HorizontalAlignment.Stretch);
+
+        return Border(body)
+            .Padding(20, 14, 20, 14)
+            .CornerRadius(8)
+            .Background(Theme.SystemCautionBackground)
+            .WithBorder(UsageCharts.CardStroke, 1)
+            .HAlign(HorizontalAlignment.Stretch)
+            .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge)
+            .WithKey("settings-allowlist-confirm");
     }
 
     private static Element BuildClearConfirmPanel(

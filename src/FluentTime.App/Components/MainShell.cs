@@ -88,6 +88,8 @@ internal sealed class MainShell : Component
         }
     }
 
+    private int _dataVersionCounter;
+
     public override Element Render()
     {
         // 所有 Hooks 严格位于顶部无条件调用
@@ -103,11 +105,17 @@ internal sealed class MainShell : Component
         var (showDaemonDetails, setShowDaemonDetails) = UseState(false);
         var (approachingLimitCount, setApproachingLimitCount) = UseState(0, threadSafe: true);
         var (pendingCelebrations, setPendingCelebrations) = UseState<IReadOnlyList<AchievementItemDto>>(Array.Empty<AchievementItemDto>(), threadSafe: true);
+        var (activeToast, setActiveToast) = UseState<ToastMessage?>(ToastStore.Current, threadSafe: true);
+        var (toastActionBusy, setToastActionBusy) = UseState(false, threadSafe: true);
 
         var daemonBtnRef = UseRef<DropDownButton?>(null);
         var searchBoxRef = UseRef<AutoSuggestBox?>(null);
+        var toastHoveredRef = UseRef(false);
+        var toastFocusedRef = UseRef(false);
+        var announce = UseAnnounce();
         var systemIsDark = UseIsDarkTheme();
         var isHighContrast = UseHighContrast();
+        var reducedMotion = UseReducedMotion();
         var isWideTitle = UseBreakpoint(1100);
         var isMediumTitle = UseBreakpoint(880);
 
@@ -127,13 +135,69 @@ internal sealed class MainShell : Component
             return () => binding.Dispose();
         });
 
-        // 2. 订阅主题热切换
+        // 2. 订阅主题热切换与全局底部 Toast
         UseEffect(() =>
         {
             void OnThemeChanged(string mode) => setThemeMode(mode);
+            void OnToastChanged(ToastMessage? next) => setActiveToast(next);
             AppThemeStore.ThemeModeChanged += OnThemeChanged;
-            return () => AppThemeStore.ThemeModeChanged -= OnThemeChanged;
+            ToastStore.ToastChanged += OnToastChanged;
+            return () =>
+            {
+                AppThemeStore.ThemeModeChanged -= OnThemeChanged;
+                ToastStore.ToastChanged -= OnToastChanged;
+            };
         });
+
+        // 2b. 底部 Toast 自动消失（悬停或聚焦时不消失）+ 读屏播报
+        UseEffect(() =>
+        {
+            toastHoveredRef.Current = false;
+            toastFocusedRef.Current = false;
+
+            var toast = activeToast;
+            if (toast is null)
+            {
+                return () => { };
+            }
+
+            try
+            {
+                var spoken = string.IsNullOrWhiteSpace(toast.ActionLabel)
+                    ? toast.Message
+                    : $"{toast.Message}，可执行{toast.ActionLabel}";
+                announce.Announce(spoken);
+            }
+            catch { }
+
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            var toastId = toast.Id;
+            var delayMs = toast.DurationMs;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                    while (!ct.IsCancellationRequested && (toastHoveredRef.Current || toastFocusedRef.Current))
+                    {
+                        await Task.Delay(600, ct).ConfigureAwait(false);
+                    }
+                    if (!ct.IsCancellationRequested)
+                    {
+                        ToastStore.Dismiss(toastId);
+                    }
+                }
+                catch (OperationCanceledException) { }
+            }, ct);
+
+            return () =>
+            {
+                cts.Cancel();
+                cts.Dispose();
+            };
+        }, activeToast?.Id ?? 0L);
 
         // 3. 定时与按需同步设置、已知应用清单、后台状态、接近上限的应用数与未读里程碑
         UseEffect(() =>
@@ -316,7 +380,7 @@ internal sealed class MainShell : Component
             nav.Navigate(target);
         }
 
-        void NotifyDataMutated() => setDataVersion(dataVersion + 1);
+        void NotifyDataMutated() => setDataVersion(Interlocked.Increment(ref _dataVersionCounter));
 
         void ExecuteDaemonAction(Func<Task<CoreResult<DaemonStatusDto>>> action)
         {
@@ -330,7 +394,7 @@ internal sealed class MainShell : Component
                     if (res.IsOk && res.Data is not null)
                     {
                         setDaemonStatus(res.Data);
-                        setDataVersion(dataVersion + 1);
+                        NotifyDataMutated();
                     }
                 }
                 catch { }
@@ -663,7 +727,95 @@ internal sealed class MainShell : Component
             pendingCelebrations.Count))
         .Flex(grow: 1, basis: 0);
 
-        return FlexColumn(titleBar, navView)
+        Element toastOverlay = Empty();
+        if (activeToast is { } toast)
+        {
+            var (glyph, glyphColor) = toast.Kind switch
+            {
+                ToastKind.Warning => (FluentSystemIcons.Warning, Theme.SystemCaution),
+                ToastKind.Info => (FluentSystemIcons.Info, Theme.AccentText),
+                _ => (FluentSystemIcons.CheckmarkCircle, Theme.SystemSuccess)
+            };
+
+            var pillItems = new List<Element>
+            {
+                FluentSystemIcons.Glyph(glyph, size: 16, foreground: glyphColor)
+                    .VAlign(VerticalAlignment.Center),
+                Body(toast.Message)
+                    .Foreground(Theme.PrimaryText)
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .MaxWidth(420)
+                    .VAlign(VerticalAlignment.Center)
+            };
+
+            if (!string.IsNullOrWhiteSpace(toast.ActionLabel) && toast.OnAction is not null)
+            {
+                var captured = toast;
+                pillItems.Add(
+                    Button(captured.ActionLabel, () =>
+                    {
+                        if (toastActionBusy) return;
+                        setToastActionBusy(true);
+                        ToastStore.Dismiss(captured.Id);
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await captured.OnAction!().ConfigureAwait(false);
+                            }
+                            catch (Exception ex)
+                            {
+                                ToastStore.Show($"操作失败：{ex.Message}", kind: ToastKind.Warning);
+                            }
+                            finally
+                            {
+                                setToastActionBusy(false);
+                            }
+                        });
+                    })
+                    .SubtleButton()
+                    .Foreground(Theme.AccentText)
+                    .CornerRadius(14)
+                    .MinHeight(26)
+                    .Padding(10, 2, 10, 2)
+                    .IsEnabled(!toastActionBusy)
+                    .AutomationName(captured.ActionLabel));
+            }
+
+            toastOverlay = Border(
+                HStack(10, pillItems.ToArray()).VAlign(VerticalAlignment.Center))
+                .MinHeight(36)
+                .Padding(16, 4, string.IsNullOrWhiteSpace(toast.ActionLabel) ? 16 : 8, 4)
+                .CornerRadius(18)
+                .Background(Theme.Ref("SolidBackgroundFillColorQuarternaryBrush"))
+                .BorderBrush(Theme.Ref("SurfaceStrokeColorFlyoutBrush"))
+                .BorderThickness(isHighContrast ? 2 : 1)
+                .HAlign(HorizontalAlignment.Center)
+                .VAlign(VerticalAlignment.Bottom)
+                .Margin(16, 0, 16, 24)
+                .OnPointerEntered((_, _) => toastHoveredRef.Current = true)
+                .OnPointerExited((_, _) => toastHoveredRef.Current = false)
+                .OnGotFocus((_, _) => toastFocusedRef.Current = true)
+                .OnLostFocus((_, _) => toastFocusedRef.Current = false)
+                .Set(b =>
+                {
+                    b.BackgroundSizing = BackgroundSizing.InnerBorderEdge;
+                    b.Shadow = new Microsoft.UI.Xaml.Media.ThemeShadow();
+                    b.Translation = new System.Numerics.Vector3(0, 0, 32);
+                    if (reducedMotion)
+                    {
+                        b.Transitions = null;
+                    }
+                })
+                .WithKey($"toast-{toast.Id}");
+        }
+
+        return Grid(
+                columns: [GridSize.Star()],
+                rows: [GridSize.Star()],
+                FlexColumn(titleBar, navView),
+                toastOverlay,
+                Border(announce.Region).IsHitTestVisible(false))
             .RequestedTheme(requestedTheme);
     }
 
