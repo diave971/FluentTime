@@ -220,6 +220,21 @@ internal static class FluentSystemIcons
     public const string FullScreenMaximize = "\uE684";
     public const string FullScreenMaximizeFilled = "\uE691";
 
+    public const string Color = "\uF2F5";
+    public const string ColorFilled = "\uF2F5";
+
+    public const string Layer = "\uF4CB";
+    public const string LayerFilled = "\uF4D5";
+
+    public const string LayerDiagonal = "\uEF26";
+    public const string LayerDiagonalFilled = "\uEF26";
+
+    public const string Checkmark = "\uF294";
+    public const string CheckmarkFilled = "\uF294";
+
+    public const string Eyedropper = "\uE5FD";
+    public const string EyedropperFilled = "\uE60A";
+
     // Regular -> Filled 基准码位映射（用于外部传 Regular 常量 + filled: true 时自动对齐到 Filled.ttf 正确码位）
     private static readonly Dictionary<string, string> RegularToFilled = new(StringComparer.Ordinal)
     {
@@ -261,6 +276,8 @@ internal static class FluentSystemIcons
         [Tag] = TagFilled,
         [Database] = DatabaseFilled,
         [FullScreenMaximize] = FullScreenMaximizeFilled,
+        [Layer] = LayerFilled,
+        [Eyedropper] = EyedropperFilled,
     };
 
     // 官方 12px / 16px 光学字形映射（全部经打包 TTF 实测核验）
@@ -320,6 +337,9 @@ internal static class FluentSystemIcons
         [Tag] = new(null, "\uEC70"),
         [Database] = new(null, "\uF0D7"),
         [FullScreenMaximize] = new(null, "\uE683"),
+        [Color] = new(null, "\uE3BC"),
+        [Checkmark] = new("\uF293", "\uE305"),
+        [Eyedropper] = new(null, "\uF0E6"),
     };
 
     private static readonly Dictionary<string, OpticalPair> FilledOptical = new(StringComparer.Ordinal)
@@ -376,6 +396,9 @@ internal static class FluentSystemIcons
         [TagFilled] = new(null, "\uEC6A"),
         [DatabaseFilled] = new(null, "\uF0D7"),
         [FullScreenMaximizeFilled] = new(null, "\uE690"),
+        [ColorFilled] = new(null, "\uE3D1"),
+        [CheckmarkFilled] = new("\uF293", "\uE319"),
+        [EyedropperFilled] = new(null, "\uF0E6"),
     };
 
     // 当字体文件意外缺失时的 Segoe Fluent Icons 安全降级映射
@@ -482,6 +505,16 @@ internal static class FluentSystemIcons
         [DatabaseFilled] = "\uE968",
         [FullScreenMaximize] = "\uE740",
         [FullScreenMaximizeFilled] = "\uE740",
+        [Color] = "\uE790",
+        [ColorFilled] = "\uE790",
+        [Layer] = "\uE81E",
+        [LayerFilled] = "\uE81E",
+        [LayerDiagonal] = "\uE81E",
+        [LayerDiagonalFilled] = "\uE81E",
+        [Checkmark] = "\uE73E",
+        [CheckmarkFilled] = "\uE73E",
+        [Eyedropper] = "\uEF3C",
+        [EyedropperFilled] = "\uEF3C",
     };
 
     private static string ResolveGlyph(string glyph, bool filled = false, double size = 20)

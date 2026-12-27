@@ -26,6 +26,13 @@ $repoRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $gitMarker = Join-Path $repoRoot '.git'
 $isWorktree = Test-Path -LiteralPath $gitMarker -PathType Leaf
 $leafName = Split-Path -Leaf $repoRoot
+$parentLeaf = Split-Path -Leaf (Split-Path -Parent $repoRoot)
+$worktreeTag = if ($isWorktree) {
+    $rawTag = if ($leafName -ieq 'FluentTime' -and -not [string]::IsNullOrWhiteSpace($parentLeaf)) { $parentLeaf } else { $leafName }
+    ($rawTag -replace '[^a-zA-Z0-9_-]', '-').Trim('-')
+} else {
+    ''
+}
 
 $skipRustBuild = $false
 if ($WithRust) {
@@ -44,7 +51,12 @@ if (-not [string]::IsNullOrWhiteSpace($DataDir)) {
     $effectiveDataDir = [System.IO.Path]::GetFullPath($env:FLUENTTIME_DATA_DIR.Trim())
     $dataDirInheritedFromEnv = $true
 } else {
-    $effectiveDataDir = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'FluentTime-dev'))
+    $defaultDirName = if ($isWorktree -and -not [string]::IsNullOrWhiteSpace($worktreeTag)) {
+        "FluentTime-dev-$worktreeTag"
+    } else {
+        'FluentTime-dev'
+    }
+    $effectiveDataDir = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA $defaultDirName))
 }
 
 $config = if ($Release) { 'Release' } else { 'Debug' }
@@ -59,7 +71,7 @@ if ($skipRustBuild) {
     $buildArgs += '-p:SkipRustBuild=true'
 }
 
-$roleLabel = if ($isWorktree) { "worktree ($leafName)" } else { 'main' }
+$roleLabel = if ($isWorktree) { "worktree ($(if ($worktreeTag) { $worktreeTag } else { $leafName }))" } else { 'main' }
 $dataDirDisplay = if ($effectiveDataDir) { $effectiveDataDir } else { '<prod:%LOCALAPPDATA%\FluentTime>' }
 
 if ($DryRun) {

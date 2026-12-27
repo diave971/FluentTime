@@ -58,7 +58,7 @@ pub struct PeriodCompare {
 impl PeriodCompare {
     /// 变化比例（上一段为 0 时没有意义，返回 `None`）。
     pub fn ratio(&self) -> Option<f64> {
-        (self.previous_secs > 0).then(|| self.delta_secs as f64 / self.previous_secs as f64)
+        (self.previous_secs > 0).then_some(self.delta_secs as f64 / self.previous_secs as f64)
     }
 }
 

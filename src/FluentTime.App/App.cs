@@ -34,8 +34,16 @@ internal static class Program
             return 0;
         }
 
-        // 3. 后台预热 Rust 核心
-        _ = CoreBridge.EnsureInitializedAsync();
+        // 3. 启动前同步预加载外观配置（纯读 config.toml，首帧即匹配已保存的材质、主题与强调色）
+        var initialAppearance = CoreBridge.GetAppearanceSync();
+        if (initialAppearance is not null)
+        {
+            AppThemeStore.ApplySnapshot(
+                initialAppearance.Theme,
+                initialAppearance.Backdrop,
+                initialAppearance.AccentMode,
+                initialAppearance.AccentColor);
+        }
 
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "appicon.ico");
         var windowSpec = new WindowSpec
@@ -48,7 +56,7 @@ internal static class Program
             ExtendsContentIntoTitleBar = true,
             TitleBarHeight = WindowTitleBarHeight.Tall,
             Icon = File.Exists(iconPath) ? WindowIcon.FromPath(iconPath) : null,
-            Backdrop = BackdropPolicy.GetBackdropChoice(BackdropKind.Mica)
+            Backdrop = BackdropPolicy.GetBackdropChoice(AppThemeStore.BackdropMode)
         }.WithPersistence("main", fallback: WindowStartPosition.CenterOnPrimary);
 
         ReactorApp.Run(_ =>
@@ -68,38 +76,68 @@ internal static class Program
                     SingleInstanceGuard.BindPrimaryWindow(window, window.DispatcherQueue);
                     var navInputBinding = NavigationInputBridge.AttachWindow(window);
 
-                    void ApplyRootTheme()
+                    void ApplyRootAppearance(bool accentChanged)
                     {
                         try
                         {
                             FluentThemeResources.Register();
+                            FluentThemeResources.ApplyCurrentAccent(notifyReactor: false);
+
                             var target = AppThemeStore.RequestedTheme;
-                            if (window.Content is FrameworkElement fe && fe.RequestedTheme != target)
+                            if (window.Content is FrameworkElement fe)
                             {
-                                fe.RequestedTheme = target;
-                                try
+                                if (accentChanged)
                                 {
-                                    Theme.NotifyResourcesChanged();
+                                    // 同帧快速翻转再恢复 RequestedTheme，促使 WinUI 3 内置控件模板立即重算 ThemeResource 强调色
+                                    var opposite = AppThemeStore.IsEffectiveDark ? ElementTheme.Light : ElementTheme.Dark;
+                                    fe.RequestedTheme = opposite;
+                                    fe.RequestedTheme = target;
+                                    try
+                                    {
+                                        Theme.NotifyResourcesChanged();
+                                    }
+                                    catch (Exception notifyEx)
+                                    {
+                                        Console.Error.WriteLine($"[Theme] NotifyResourcesChanged failed: {notifyEx}");
+                                    }
                                 }
-                                catch (Exception notifyEx)
+                                else if (fe.RequestedTheme != target)
                                 {
-                                    Console.Error.WriteLine($"[Theme] NotifyResourcesChanged failed: {notifyEx}");
+                                    fe.RequestedTheme = target;
+                                    try
+                                    {
+                                        Theme.NotifyResourcesChanged();
+                                    }
+                                    catch (Exception notifyEx)
+                                    {
+                                        Console.Error.WriteLine($"[Theme] NotifyResourcesChanged failed: {notifyEx}");
+                                    }
                                 }
+                            }
+                            else if (accentChanged)
+                            {
+                                try { Theme.NotifyResourcesChanged(); } catch { }
                             }
                         }
                         catch (Exception ex)
                         {
-                            Console.Error.WriteLine($"[Theme] ApplyRootTheme failed: {ex}");
+                            Console.Error.WriteLine($"[Theme] ApplyRootAppearance failed: {ex}");
                         }
                     }
 
                     void OnThemeModeChanged(string mode)
                     {
-                        try { window.DispatcherQueue.TryEnqueue(ApplyRootTheme); } catch { }
+                        try { window.DispatcherQueue.TryEnqueue(() => ApplyRootAppearance(accentChanged: false)); } catch { }
                     }
 
-                    ApplyRootTheme();
+                    void OnAccentChanged(int revision)
+                    {
+                        try { window.DispatcherQueue.TryEnqueue(() => ApplyRootAppearance(accentChanged: true)); } catch { }
+                    }
+
+                    ApplyRootAppearance(accentChanged: false);
                     AppThemeStore.ThemeModeChanged += OnThemeModeChanged;
+                    AppThemeStore.AccentChanged += OnAccentChanged;
 
                     void OnActivated(object sender, WindowActivatedEventArgs e)
                     {
@@ -186,6 +224,7 @@ internal static class Program
 #endif
                         navInputBinding.Dispose();
                         AppThemeStore.ThemeModeChanged -= OnThemeModeChanged;
+                        AppThemeStore.AccentChanged -= OnAccentChanged;
                         window.Activated -= OnActivated;
                         SingleInstanceGuard.ReleasePrimaryOnClosing();
                     };

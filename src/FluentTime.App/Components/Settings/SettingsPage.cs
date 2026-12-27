@@ -10,9 +10,12 @@ using Microsoft.UI.Reactor.Layout;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.System;
+using Windows.UI;
 using FluentTime.App.Components.Charts;
 using FluentTime.App.Interop;
+using FluentTime.App.Platform;
 using FluentTime.App.State;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
@@ -41,6 +44,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
     private static readonly string[] ThemeValues = ["system", "light", "dark"];
     private static readonly string[] ThemeLabels = ["跟随系统", "浅色", "深色"];
+
+    private static readonly string[] AccentModeValues = [AppThemeStore.AccentModeSystem, AppThemeStore.AccentModeManual];
+    private static readonly string[] AccentModeLabels = ["自动", "手动"];
 
     private static readonly TimezoneOption[] PresetTimezones =
     [
@@ -77,6 +83,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var (manualExeError, setManualExeError) = UseState<string?>(null);
         var (notice, setNotice) = UseState<NoticeBanner?>(null, threadSafe: true);
         var (aboutExpanded, setAboutExpanded) = UseState(false);
+        var (accentExpanded, setAccentExpanded) = UseState(false);
+        var (customColorDialogOpen, setCustomColorDialogOpen) = UseState(false);
+        var (customDraftColor, setCustomDraftColor) = UseState(AccentPalette.DefaultBlueRamp.Base);
         var (showDaemonDetails, setShowDaemonDetails) = UseState(false);
         var (highlightedSection, setHighlightedSection) = UseState<string?>(null);
         var sectionRefs = UseRef(new Dictionary<string, FrameworkElement>(StringComparer.Ordinal));
@@ -84,6 +93,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
         var isWide = UseBreakpoint(880);
         var isMedium = UseBreakpoint(640);
+        var systemIsDark = UseIsDarkTheme();
+        var isHighContrast = UseHighContrast();
         var reducedMotion = UseReducedMotion();
 
         UseEffect(() =>
@@ -93,6 +104,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             if (string.Equals(target, "about", StringComparison.Ordinal))
             {
                 setAboutExpanded(true);
+            }
+            else if (string.Equals(target, "accent", StringComparison.Ordinal))
+            {
+                setAccentExpanded(true);
             }
             setHighlightedSection(target);
             var cts = new CancellationTokenSource();
@@ -177,16 +192,20 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             SettingsDto previous,
             SettingsDto updated,
             string successTitle,
-            bool themeChanged = false,
+            bool appearanceChanged = false,
             string? toastActionLabel = null,
             Func<Task>? toastOnAction = null)
         {
             if (isBusy) return;
             setIsBusy(true);
             setSettings(updated);
-            if (themeChanged)
+            if (appearanceChanged)
             {
-                AppThemeStore.SetThemeMode(updated.Theme);
+                AppThemeStore.ApplySnapshot(
+                    updated.Theme,
+                    updated.Backdrop,
+                    updated.AccentMode,
+                    updated.AccentColor);
             }
 
             try
@@ -198,9 +217,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 if (!res.IsOk || res.Data is null || !res.Data.Saved)
                 {
                     setSettings(previous);
-                    if (themeChanged)
+                    if (appearanceChanged)
                     {
-                        AppThemeStore.SetThemeMode(previous.Theme);
+                        AppThemeStore.ApplySnapshot(
+                            previous.Theme,
+                            previous.Backdrop,
+                            previous.AccentMode,
+                            previous.AccentColor);
                     }
 
                     setNotice(new NoticeBanner(
@@ -229,9 +252,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             {
                 if (!mountedRef.Current) return;
                 setSettings(previous);
-                if (themeChanged)
+                if (appearanceChanged)
                 {
-                    AppThemeStore.SetThemeMode(previous.Theme);
+                    AppThemeStore.ApplySnapshot(
+                        previous.Theme,
+                        previous.Backdrop,
+                        previous.AccentMode,
+                        previous.AccentColor);
                 }
                 setNotice(new NoticeBanner(
                     InfoBarSeverity.Error,
@@ -245,6 +272,29 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     setIsBusy(false);
                 }
             }
+        }
+
+        void ApplyManualAccentColor(SettingsDto currentDto, string rawHex)
+        {
+            if (isBusy) return;
+            var normHex = AccentPalette.NormalizeHex(rawHex);
+            if (normHex is null) return;
+
+            var prev = CloneSettings(currentDto);
+            var next = CloneSettings(currentDto);
+            next.AccentMode = AppThemeStore.AccentModeManual;
+            next.AccentColor = normHex;
+            next.RecentAccentColors = PushRecentAccentColor(next.RecentAccentColors, normHex);
+
+            var label = AccentPalette.GetDisplayName(normHex);
+            var toastMsg = string.Equals(label, normHex, StringComparison.OrdinalIgnoreCase)
+                ? $"主题色已切换为 {normHex}"
+                : $"主题色已切换为「{label}」";
+            _ = SaveSettingsWithRollbackAsync(
+                prev,
+                next,
+                toastMsg,
+                appearanceChanged: true);
         }
 
         async Task ToggleAutostartAsync(SettingsDto current, bool enabled)
@@ -709,7 +759,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             var themeCard = WrapAnchor("theme", SettingsRowCard(
                 FluentSystemIcons.DarkTheme,
                 "应用主题",
-                "选择应用显示的外观模式，始终跟随 Windows 11 系统强调色",
+                "切换浅色、深色或跟随 Windows 系统",
                 trailing: ComboBox(
                     ThemeLabels,
                     selectedIndex: themeIndex,
@@ -723,11 +773,92 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                             prev,
                             next,
                             $"已切换至「{ThemeLabels[idx]}」主题",
-                            themeChanged: true);
+                            appearanceChanged: true);
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
                     .AutomationName("应用主题")));
+
+            var normalizedBackdrop = BackdropPolicy.NormalizeMode(current.Backdrop);
+            var backdropIndex = Array.IndexOf(BackdropPolicy.AllModes, normalizedBackdrop);
+            if (backdropIndex < 0) backdropIndex = 0;
+
+            var backdropDesc = BackdropPolicy.IsMicaSupported
+                ? "设置应用窗口的 Mica / Mica Alt / Acrylic / Acrylic Thin 或纯色背景效果"
+                : "设置应用窗口的 Mica / Mica Alt / Acrylic / Acrylic Thin 或纯色背景效果（当前系统不支持的材质将自动降级）";
+
+            var backdropCard = WrapAnchor("backdrop", SettingsRowCard(
+                FluentSystemIcons.LayerDiagonal,
+                "窗口背景材质",
+                backdropDesc,
+                trailing: ComboBox(
+                    BackdropPolicy.AllLabels,
+                    selectedIndex: backdropIndex,
+                    onSelectedIndexChanged: idx =>
+                    {
+                        if (idx < 0 || idx >= BackdropPolicy.AllModes.Length || idx == backdropIndex || isBusy) return;
+                        var prev = CloneSettings(current);
+                        var next = CloneSettings(current);
+                        next.Backdrop = BackdropPolicy.AllModes[idx];
+                        _ = SaveSettingsWithRollbackAsync(
+                            prev,
+                            next,
+                            $"窗口背景材质已切换为「{BackdropPolicy.AllLabels[idx]}」",
+                            appearanceChanged: true);
+                    })
+                    .Width(ControlColumnWidth)
+                    .IsEnabled(!isBusy)
+                    .AutomationName("窗口背景材质")));
+
+            var accentCard = WrapAnchor("accent", BuildAccentColorCard(
+                current,
+                isBusy: isBusy,
+                isHighContrast: isHighContrast,
+                expanded: accentExpanded,
+                setExpanded: setAccentExpanded,
+                onModeChanged: nextMode =>
+                {
+                    if (isBusy) return;
+                    var prev = CloneSettings(current);
+                    var next = CloneSettings(current);
+                    next.AccentMode = nextMode;
+
+                    if (string.Equals(nextMode, AppThemeStore.AccentModeManual, StringComparison.Ordinal))
+                    {
+                        setAccentExpanded(true);
+                        var seedHex = AccentPalette.NormalizeHex(next.AccentColor)
+                            ?? AccentPalette.ToHex(AppThemeStore.SystemAccentRamp.Base);
+                        next.AccentColor = seedHex;
+                        if (next.RecentAccentColors.Count == 0)
+                        {
+                            next.RecentAccentColors = PushRecentAccentColor(next.RecentAccentColors, seedHex);
+                        }
+                        _ = SaveSettingsWithRollbackAsync(
+                            prev,
+                            next,
+                            "主题色已切换为手动模式",
+                            appearanceChanged: true);
+                    }
+                    else
+                    {
+                        _ = SaveSettingsWithRollbackAsync(
+                            prev,
+                            next,
+                            "主题色已恢复自动跟随系统",
+                            appearanceChanged: true);
+                    }
+                },
+                onSelectHex: hex => ApplyManualAccentColor(current, hex),
+                onOpenCustomPicker: () =>
+                {
+                    var seedHex = AccentPalette.NormalizeHex(current.AccentColor)
+                        ?? AppThemeStore.EffectiveBaseHex;
+                    if (AccentPalette.TryParseHex(seedHex, out var initialColor))
+                    {
+                        setCustomDraftColor(initialColor);
+                    }
+                    setCustomColorDialogOpen(true);
+                }));
 
             var autostartDesc = current.AutostartAvailable
                 ? "登录 Windows 后自动在后台启动记录"
@@ -768,7 +899,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     "暂停后台记录失败"),
                 onRefresh: () => _ = RefreshDaemonStatusAsync(current)));
 
-            pageItems.Add(VStack(4, themeCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
+            pageItems.Add(VStack(4, themeCard, backdropCard, accentCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 2：记录与统计
@@ -1026,7 +1157,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .FlexPadding(pageInset, 24, pageInset, 36)
             .HAlign(HorizontalAlignment.Stretch);
 
-        return ScrollViewer(contentColumn)
+        var scrollViewer = ScrollViewer(contentColumn)
             .HorizontalScrollMode(ScrollMode.Disabled)
             .Landmark(AutomationLandmarkType.Main)
             .Set(sv =>
@@ -1035,6 +1166,33 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
                 sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             });
+
+        var effectiveDark = (settings?.Theme ?? AppThemeStore.ThemeMode) switch
+        {
+            "dark" => true,
+            "light" => false,
+            _ => systemIsDark
+        };
+
+        var customColorDialog = BuildCustomColorDialog(
+            isOpen: customColorDialogOpen,
+            isDark: effectiveDark,
+            draftColor: customDraftColor,
+            onDraftColorChanged: setCustomDraftColor,
+            onClosed: result =>
+            {
+                setCustomColorDialogOpen(false);
+                if (result == ContentDialogResult.Primary && settings is not null)
+                {
+                    ApplyManualAccentColor(settings, AccentPalette.ToHex(customDraftColor));
+                }
+            });
+
+        return Grid(
+            columns: [GridSize.Star()],
+            rows: [GridSize.Star()],
+            scrollViewer,
+            customColorDialog);
     }
 
     // ── 分组标题与 Fluent 2 SettingsCard 行 ──
@@ -1586,6 +1744,381 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
     }
 
+    private static Element BuildAccentColorCard(
+        SettingsDto current,
+        bool isBusy,
+        bool isHighContrast,
+        bool expanded,
+        Action<bool> setExpanded,
+        Action<string> onModeChanged,
+        Action<string> onSelectHex,
+        Action onOpenCustomPicker)
+    {
+        var isManual = string.Equals(
+            AppThemeStore.NormalizeAccentMode(current.AccentMode),
+            AppThemeStore.AccentModeManual,
+            StringComparison.Ordinal);
+        var modeIndex = isManual ? 1 : 0;
+        var activeManualHex = isManual ? AccentPalette.NormalizeHex(current.AccentColor) : null;
+        var effectivePreviewHex = activeManualHex ?? AppThemeStore.EffectiveBaseHex;
+        var hasPreviewColor = AccentPalette.TryParseHex(effectivePreviewHex, out var previewColor);
+
+        string subtitleText;
+        if (isHighContrast)
+        {
+            subtitleText = "当前处于高对比度模式，界面强调色遵循 Windows 系统高对比度方案";
+        }
+        else if (isManual && activeManualHex is not null)
+        {
+            var displayName = AccentPalette.GetDisplayName(activeManualHex);
+            subtitleText = string.Equals(displayName, activeManualHex, StringComparison.OrdinalIgnoreCase)
+                ? $"手动指定主题色（{activeManualHex}）"
+                : $"手动指定主题色（{displayName} · {activeManualHex}）";
+        }
+        else
+        {
+            subtitleText = "默认自动跟随 Windows 系统主题色，可展开手动切换";
+        }
+
+        var previewDot = Border(Empty())
+            .Size(16, 16)
+            .CornerRadius(4)
+            .WithBorder(UsageCharts.CardStroke, 1)
+            .VAlign(VerticalAlignment.Center)
+            .ToolTip($"当前主题色：{effectivePreviewHex}")
+            .AccessibilityHidden();
+        previewDot = (!isHighContrast && hasPreviewColor)
+            ? previewDot.Background(new SolidColorBrush(previewColor))
+            : previewDot.Background(Theme.Accent);
+
+        var headerRow = (Grid(
+            columns: [GridSize.Px(24), GridSize.Star(), GridSize.Auto],
+            rows: [GridSize.Auto],
+            FluentSystemIcons.Glyph(FluentSystemIcons.Color, size: 20, foreground: Theme.PrimaryText)
+                .HAlign(HorizontalAlignment.Center)
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 0),
+            VStack(2,
+                BodyStrong("主题色")
+                    .Foreground(Theme.PrimaryText),
+                Caption(subtitleText)
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .Foreground(Theme.SecondaryText)
+            )
+            .VAlign(VerticalAlignment.Center)
+            .Grid(column: 1),
+            HStack(10,
+                previewDot,
+                ComboBox(
+                    AccentModeLabels,
+                    selectedIndex: modeIndex,
+                    onSelectedIndexChanged: idx =>
+                    {
+                        if (idx < 0 || idx >= AccentModeValues.Length || idx == modeIndex || isBusy) return;
+                        onModeChanged(AccentModeValues[idx]);
+                    })
+                    .Width(148)
+                    .IsEnabled(!isBusy)
+                    .AutomationName("主题色模式")
+            )
+            .VAlign(VerticalAlignment.Center)
+            .Margin(0, 0, 4, 0)
+            .Grid(column: 2)
+        ) with
+        {
+            ColumnSpacing = 16
+        })
+        .Padding(0, 12, 0, 12)
+        .HAlign(HorizontalAlignment.Stretch);
+
+        var bodySections = new List<Element>();
+
+        // 1. 最近使用的颜色（最多 5 项，与 Windows 11 设置页一致）
+        var recentNormalized = new List<string>(5);
+        foreach (var raw in current.RecentAccentColors)
+        {
+            var norm = AccentPalette.NormalizeHex(raw);
+            if (norm is not null && !recentNormalized.Contains(norm, StringComparer.OrdinalIgnoreCase))
+            {
+                recentNormalized.Add(norm);
+                if (recentNormalized.Count >= 5) break;
+            }
+        }
+
+        if (recentNormalized.Count > 0)
+        {
+            var recentSwatches = new Element[recentNormalized.Count];
+            for (var i = 0; i < recentNormalized.Count; i++)
+            {
+                var hex = recentNormalized[i];
+                var name = AccentPalette.GetDisplayName(hex);
+                var selected = isManual && string.Equals(activeManualHex, hex, StringComparison.OrdinalIgnoreCase);
+                recentSwatches[i] = BuildColorSwatchTile(
+                    key: $"swatch-recent-{hex}",
+                    hex: hex,
+                    label: name,
+                    isSelected: selected,
+                    isEnabled: !isBusy,
+                    onClick: () => onSelectHex(hex));
+            }
+
+            bodySections.Add(
+                VStack(8,
+                    Body("最近使用的颜色").Foreground(Theme.PrimaryText),
+                    (FlexRow(recentSwatches) with
+                    {
+                        Wrap = FlexWrap.Wrap,
+                        ColumnGap = 4,
+                        RowGap = 4
+                    })
+                    .HAlign(HorizontalAlignment.Left)
+                )
+                .Margin(0, 0, 0, 16)
+                .WithKey("accent-recent-group"));
+        }
+
+        // 2. Windows 颜色（官方 48 色网格：9 列 × 5 行 + 末行 3 色，窄窗自动折行）
+        var winSwatches = new Element[AccentPalette.WindowsColors.Length];
+        for (var i = 0; i < AccentPalette.WindowsColors.Length; i++)
+        {
+            var sw = AccentPalette.WindowsColors[i];
+            var selected = isManual && string.Equals(activeManualHex, sw.Hex, StringComparison.OrdinalIgnoreCase);
+            winSwatches[i] = BuildColorSwatchTile(
+                key: $"swatch-win-{sw.Hex}",
+                hex: sw.Hex,
+                label: sw.Name,
+                isSelected: selected,
+                isEnabled: !isBusy,
+                onClick: () => onSelectHex(sw.Hex));
+        }
+
+        bodySections.Add(
+            VStack(8,
+                Body("Windows 颜色").Foreground(Theme.PrimaryText),
+                (FlexRow(winSwatches) with
+                {
+                    Wrap = FlexWrap.Wrap,
+                    ColumnGap = 4,
+                    RowGap = 4
+                })
+                .MaxWidth(416)
+                .HAlign(HorizontalAlignment.Left)
+            )
+            .WithKey("accent-windows-group"));
+
+        // 3. 自定义颜色（调用 WinUI 3 原生 ColorPicker 对话框）
+        var customRow = (Grid(
+            columns: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+            rows: [GridSize.Auto],
+            FluentSystemIcons.Glyph(FluentSystemIcons.Eyedropper, size: 18, foreground: Theme.SecondaryText)
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 0),
+            VStack(2,
+                Body("自定义颜色").Foreground(Theme.PrimaryText),
+                Caption("使用 WinUI 3 原生取色器自定义任意十六进制或 RGB 颜色")
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .Foreground(Theme.SecondaryText)
+            )
+            .VAlign(VerticalAlignment.Center)
+            .Grid(column: 1),
+            Button("查看颜色", onOpenCustomPicker)
+                .MinWidth(96)
+                .IsEnabled(!isBusy)
+                .AutomationName("打开自定义颜色取色器")
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 2)
+        ) with
+        {
+            ColumnSpacing = 12
+        })
+        .Padding(16, 12, 16, 12)
+        .HAlign(HorizontalAlignment.Stretch);
+
+        var expanderBody = VStack(0,
+            VStack(0, bodySections.ToArray())
+                .Padding(16, 16, 16, 16)
+                .HAlign(HorizontalAlignment.Stretch),
+            Border(Empty()).Height(1).Background(Theme.DividerStroke),
+            customRow
+        )
+        .HAlign(HorizontalAlignment.Stretch);
+
+        return Expander(string.Empty, expanderBody, isExpanded: expanded, onIsExpandedChanged: setExpanded)
+            .HeaderContent(headerRow)
+            .HorizontalContentAlignment(HorizontalAlignment.Stretch)
+            .HAlign(HorizontalAlignment.Stretch)
+            .Padding(0)
+            .CornerRadius(8);
+    }
+
+    private static Element BuildColorSwatchTile(
+        string key,
+        string hex,
+        string label,
+        bool isSelected,
+        bool isEnabled,
+        Action onClick)
+    {
+        if (!AccentPalette.TryParseHex(hex, out var color))
+        {
+            color = AccentPalette.DefaultBlueRamp.Base;
+        }
+
+        var fillBrush = new SolidColorBrush(color);
+        var checkColor = AccentPalette.GetContrastTextColor(color);
+        var tooltipText = string.Equals(label, hex, StringComparison.OrdinalIgnoreCase)
+            ? hex
+            : $"{label} ({hex})";
+
+        Element tileVisual;
+        if (isSelected)
+        {
+            tileVisual = Border(
+                Border(
+                    FluentSystemIcons.Glyph(
+                        FluentSystemIcons.Checkmark,
+                        size: 16,
+                        foreground: new SolidColorBrush(checkColor))
+                )
+                .CornerRadius(3)
+                .Background(fillBrush)
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch)
+            )
+            .Padding(2)
+            .CornerRadius(6)
+            .WithBorder(Theme.PrimaryText, 2)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch);
+        }
+        else
+        {
+            tileVisual = Border(Empty())
+                .CornerRadius(4)
+                .Background(fillBrush)
+                .WithBorder(UsageCharts.CardStroke, 1)
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch);
+        }
+
+        return Button(tileVisual, onClick)
+            .SubtleButton()
+            .BorderThickness(0)
+            .Padding(0)
+            .MinWidth(0)
+            .MinHeight(0)
+            .Size(42, 42)
+            .CornerRadius(6)
+            .HorizontalContentAlignment(HorizontalAlignment.Stretch)
+            .VerticalContentAlignment(VerticalAlignment.Stretch)
+            .IsEnabled(isEnabled)
+            .ToolTip(tooltipText)
+            .AutomationName($"主题色 {tooltipText}{(isSelected ? "，已选中" : string.Empty)}")
+            .WithKey(key);
+    }
+
+    private static Element BuildCustomColorDialog(
+        bool isOpen,
+        bool isDark,
+        Color draftColor,
+        Action<Color> onDraftColorChanged,
+        Action<ContentDialogResult> onClosed)
+    {
+        var hex = AccentPalette.ToHex(draftColor);
+        var ramp = AccentPalette.ComputeRamp(draftColor);
+        var previewFill = isDark ? ramp.Light2 : ramp.Dark1;
+        var previewOnFill = AccentPalette.GetContrastTextColor(previewFill);
+        var previewLink = isDark ? ramp.Light3 : ramp.Dark2;
+
+        var previewStrip = Border(
+            (Grid(
+                columns: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto],
+                Border(Empty())
+                    .Size(36, 36)
+                    .CornerRadius(4)
+                    .Background(new SolidColorBrush(draftColor))
+                    .WithBorder(UsageCharts.CardStroke, 1)
+                    .Grid(column: 0),
+                VStack(2,
+                    BodyStrong(hex).Foreground(Theme.PrimaryText),
+                    Caption("实时预览（应用后立即生效）").Foreground(Theme.SecondaryText)
+                )
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 1),
+                HStack(8,
+                    Border(
+                        Caption("主按钮")
+                            .SemiBold()
+                            .Foreground(new SolidColorBrush(previewOnFill))
+                    )
+                    .Background(new SolidColorBrush(previewFill))
+                    .CornerRadius(4)
+                    .Padding(10, 4, 10, 4)
+                    .VAlign(VerticalAlignment.Center),
+                    Caption("强调文字")
+                        .SemiBold()
+                        .Foreground(new SolidColorBrush(previewLink))
+                        .VAlign(VerticalAlignment.Center)
+                )
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 2)
+            ) with
+            {
+                ColumnSpacing = 12
+            })
+        )
+        .Padding(12)
+        .CornerRadius(6)
+        .Background(UsageCharts.CardBackground)
+        .WithBorder(UsageCharts.CardStroke, 1);
+
+        var picker = ColorPicker(draftColor, onDraftColorChanged)
+            .ColorSpectrumShape(ColorSpectrumShape.Box)
+            .ColorSpectrumVisible(true)
+            .ColorSliderVisible(true)
+            .HexInputVisible(true)
+            .ColorChannelTextInputVisible(false)
+            .MoreButtonVisible(true)
+            .AlphaEnabled(false)
+            .HAlign(HorizontalAlignment.Center);
+
+        var dialogBody = ScrollViewer(
+            VStack(12, previewStrip, picker)
+                .MinWidth(320)
+                .Padding(0, 4, 8, 4))
+            .MaxHeight(500)
+            .HorizontalScrollMode(ScrollMode.Disabled)
+            .Set(sv =>
+            {
+                sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            });
+
+        return (ContentDialog("选择自定义主题色", dialogBody, primaryButtonText: "应用") with
+        {
+            IsOpen = isOpen,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            OnClosed = onClosed
+        }).WithKey("settings-custom-color-dialog");
+    }
+
+    private static List<string> PushRecentAccentColor(IReadOnlyList<string> existing, string hex)
+    {
+        var list = new List<string>(5) { hex };
+        foreach (var raw in existing)
+        {
+            var norm = AccentPalette.NormalizeHex(raw);
+            if (norm is not null && !list.Contains(norm, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add(norm);
+                if (list.Count >= 5) break;
+            }
+        }
+        return list;
+    }
+
     private static Element BuildAboutCard(string version, bool expanded, Action<bool> setExpanded)
     {
         var logoElement = BuildAppLogo(28);
@@ -1792,6 +2325,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         new()
         {
             Theme = dto.Theme,
+            Backdrop = dto.Backdrop,
+            AccentMode = dto.AccentMode,
+            AccentColor = dto.AccentColor,
+            RecentAccentColors = [.. dto.RecentAccentColors],
             DayStartHour = dto.DayStartHour,
             DayStartMinute = dto.DayStartMinute,
             UtcOffsetMinutes = dto.UtcOffsetMinutes,
@@ -1818,6 +2355,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         new()
         {
             Theme = src.Theme,
+            Backdrop = src.Backdrop,
+            AccentMode = src.AccentMode,
+            AccentColor = src.AccentColor,
+            RecentAccentColors = [.. src.RecentAccentColors],
             DayStartHour = src.DayStartHour,
             DayStartMinute = src.DayStartMinute,
             UtcOffsetMinutes = src.UtcOffsetMinutes,
