@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use fluenttime_core::config::Config;
 use fluenttime_core::daytime;
+use fluenttime_core::i18n::Locale;
 use fluenttime_core::model::{AppId, SysEventKind, TimeRange};
 use fluenttime_core::reminder::ritual::SessionEvent;
 use fluenttime_core::{Db, stats};
@@ -28,9 +29,9 @@ use crate::pipe::PipeServer;
 use crate::recorder::Recorder;
 use crate::scheduler::Scheduler;
 use crate::toast::Toaster;
-use crate::tray::{Tray, format_duration};
+use crate::tray::{Tray, format_duration_in};
 use crate::tz::Win32Tz;
-use crate::win::now_unix;
+use crate::win::{now_unix, system_locale};
 use crate::{appinfo, idle, input};
 
 pub const TIMER_TICK: usize = 1;
@@ -145,7 +146,9 @@ impl Daemon {
         self.pipe = PipeServer::start(&fluenttime_core::ipc::pipe_name_for_current_user());
         self.tray.set_night(self.is_night(now));
         if !self.tray.add() {
-            fluenttime_core::log_warn!("添加托盘图标失败（Explorer 可能还没启动，等 TaskbarCreated）");
+            fluenttime_core::log_warn!(
+                "添加托盘图标失败（Explorer 可能还没启动，等 TaskbarCreated）"
+            );
         }
 
         // 开机 / daemon 启动事件
@@ -319,11 +322,32 @@ impl Daemon {
         stored + live.focus_secs_in(range)
     }
 
+    pub fn current_locale(&self) -> Locale {
+        Locale::resolve_with_system(self.config.appearance.language, system_locale())
+    }
+
     pub fn refresh_tray(&mut self, now: i64) {
+        let locale = self.current_locale();
         let tip = if self.rec.is_paused() {
-            "FluentTime · 已暂停".to_string()
+            match locale {
+                Locale::ZhCn => "FluentTime · 已暂停",
+                Locale::ZhTw => "FluentTime · 已暫停",
+                Locale::EnUs => "FluentTime · Paused",
+                Locale::JaJp => "FluentTime · 一時停止中",
+                Locale::KoKr => "FluentTime · 일시 중지됨",
+                Locale::RuRu => "FluentTime · Пауза",
+            }
+            .to_string()
         } else {
-            format!("FluentTime · 今天 {}", format_duration(self.today_secs(now)))
+            let dur = format_duration_in(self.today_secs(now), locale);
+            match locale {
+                Locale::ZhCn => format!("FluentTime · 今天 {dur}"),
+                Locale::ZhTw => format!("FluentTime · 今天 {dur}"),
+                Locale::EnUs => format!("FluentTime · Today {dur}"),
+                Locale::JaJp => format!("FluentTime · 今日 {dur}"),
+                Locale::KoKr => format!("FluentTime · 오늘 {dur}"),
+                Locale::RuRu => format!("FluentTime · Сегодня {dur}"),
+            }
         };
         self.tray.set_tip(&tip);
     }
@@ -371,8 +395,11 @@ impl Daemon {
         }
     }
 
-    /// 定时启动后台检查更新（实际约一天联网一次，由 FluentTime.exe 按 update.json 节流）。开发构建不检查。
+    /// 定时启动后台检查更新（实际约一天联网一次，由 FluentTime.exe 按 update.json 节流）。开发构建和商店 MSIX 打包版不检查。
     fn maybe_check_update(&mut self, now: i64) {
+        if crate::security::is_packaged() {
+            return;
+        }
         if now < self.next_update_check && now + UPDATE_EVERY >= self.next_update_check {
             return;
         }

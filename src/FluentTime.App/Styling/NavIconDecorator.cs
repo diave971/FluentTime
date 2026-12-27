@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
+using FluentTime.App.Localization;
 
 namespace FluentTime.App.Styling;
 
@@ -26,6 +27,8 @@ internal static class NavIconDecorator
 
     private static readonly ConditionalWeakTable<NavigationView, RootState> AttachedRoots = new();
     private static readonly ConditionalWeakTable<NavigationViewItem, ItemState> AttachedItems = new();
+    private static Color _cachedAccentColor;
+    private static SolidColorBrush? _cachedAccentBrush;
 
     internal static void Sync(
         NavigationView nv,
@@ -123,7 +126,12 @@ internal static class NavIconDecorator
         }
         else
         {
-            state.Icon.Foreground = new SolidColorBrush(accent);
+            if (_cachedAccentBrush is null || _cachedAccentColor != accent)
+            {
+                _cachedAccentColor = accent;
+                _cachedAccentBrush = new SolidColorBrush(accent);
+            }
+            state.Icon.Foreground = _cachedAccentBrush;
         }
     }
 
@@ -154,10 +162,11 @@ internal static class NavIconDecorator
 
     private static void EnsureSettingsLocalized(NavigationView nv)
     {
+        var label = L10n.T("设置");
         if (nv.SettingsItem is NavigationViewItem settingsItem
-            && !string.Equals(settingsItem.Content as string, "设置", StringComparison.Ordinal))
+            && !string.Equals(settingsItem.Content as string, label, StringComparison.Ordinal))
         {
-            settingsItem.Content = "设置";
+            settingsItem.Content = label;
         }
     }
 

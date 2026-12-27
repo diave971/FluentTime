@@ -58,7 +58,11 @@ pub struct PeriodCompare {
 impl PeriodCompare {
     /// 变化比例（上一段为 0 时没有意义，返回 `None`）。
     pub fn ratio(&self) -> Option<f64> {
-        (self.previous_secs > 0).then(|| self.delta_secs as f64 / self.previous_secs as f64)
+        if self.previous_secs > 0 {
+            Some(self.delta_secs as f64 / self.previous_secs as f64)
+        } else {
+            None
+        }
     }
 }
 
@@ -89,6 +93,7 @@ pub fn day_ranges(
 }
 
 /// 把区间按逻辑日切开：第 i 个元素是第 i 天各应用的秒数。`days` 必须按时间顺序且首尾相接。
+#[optimize(speed)]
 pub fn split_by_days(spans: &[FocusSpan], days: &[(Date, TimeRange)]) -> Vec<HashMap<AppId, i64>> {
     let mut out = vec![HashMap::new(); days.len()];
     for s in spans {

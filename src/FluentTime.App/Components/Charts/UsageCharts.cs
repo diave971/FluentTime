@@ -21,6 +21,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.UI;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Advanced.Factories;
 using static Microsoft.UI.Reactor.Factories;
@@ -582,7 +583,7 @@ internal static class UsageCharts
     /// </summary>
     public static Element CategoryPill(string? category)
     {
-        var text = string.IsNullOrWhiteSpace(category) ? "其他" : category;
+        var text = string.IsNullOrWhiteSpace(category) ? L10n.T("其他") : L10n.Category(category);
         return Border(
             Caption(text)
                 .Foreground(Theme.SecondaryText)
@@ -678,8 +679,17 @@ internal static class UsageCharts
             new TimelineRibbonProps(segments, dayStartHour, dayStartMinute, isDark, barHeight, onSelectApp));
     }
 
+    private static readonly SolidColorBrush?[] CachedSeriesBrushes = new SolidColorBrush?[DataVizPalette.SeriesColors.Length];
+
+    private static SolidColorBrush GetSeriesBrush(int colorIndex)
+    {
+        var len = DataVizPalette.SeriesColors.Length;
+        var idx = ((colorIndex % len) + len) % len;
+        return CachedSeriesBrushes[idx] ??= new SolidColorBrush(DataVizPalette.SeriesColors[idx]);
+    }
+
     /// <summary>
-    /// 迷你趋势折线图（Win2D 矢量抗锯齿，用于屏幕使用页应用排行行内）。
+    /// 迷你趋势折线图（原生 XAML Path2D 矢量折线，零额外 Win2D D2D 离屏表面，用于屏幕使用页周/月视图应用排行）。
     /// </summary>
     public static Element MiniSparkline(
         IReadOnlyList<long> values,
@@ -693,45 +703,51 @@ internal static class UsageCharts
             return Border(Empty()).Size(width, height);
         }
 
-        var color = DataVizPalette.ColorAt(colorIndex);
-        var redrawKey = (values.Count, colorIndex, isDark, values.Sum(), values[^1]);
-
-        return (Win2DCanvas(
-            (session, _) =>
-            {
-                var max = Math.Max(1L, values.Max());
-                var w = (float)width;
-                var h = (float)height;
-                const float padY = 3f;
-                var usableH = Math.Max(2f, h - padY * 2);
-                var stepX = w / (values.Count - 1);
-
-                using var pb = new CanvasPathBuilder(session);
-                for (var i = 0; i < values.Count; i++)
-                {
-                    var x = i * stepX;
-                    var y = padY + usableH * (1f - (float)values[i] / max);
-                    if (i == 0) pb.BeginFigure(x, y);
-                    else pb.AddLine(x, y);
-                }
-                pb.EndFigure(CanvasFigureLoop.Open);
-
-                using var geom = CanvasGeometry.CreatePath(pb);
-                using var strokeStyle = new CanvasStrokeStyle
-                {
-                    StartCap = CanvasCapStyle.Round,
-                    EndCap = CanvasCapStyle.Round,
-                    LineJoin = CanvasLineJoin.Round
-                };
-                session.DrawGeometry(geom, color, 1.8f, strokeStyle);
-            },
-            redrawKey) with
+        var max = Math.Max(1L, values.Max());
+        const double padY = 3.0;
+        var usableH = Math.Max(2.0, height - padY * 2.0);
+        var stepX = width / (values.Count - 1);
+        var points = new Point[values.Count];
+        for (var i = 0; i < values.Count; i++)
         {
-            ClearColor = Colors.Transparent,
-            UseSharedDevice = true
-        })
-        .Size(width, height)
-        .AccessibilityHidden();
+            var x = i * stepX;
+            var y = padY + usableH * (1.0 - (double)values[i] / max);
+            points[i] = new Point(x, y);
+        }
+
+        var strokeBrush = GetSeriesBrush(colorIndex);
+
+        return Path2D()
+            .StrokeThickness(1.8)
+            .StrokeStartLineCap(PenLineCap.Round)
+            .StrokeEndLineCap(PenLineCap.Round)
+            .StrokeLineJoin(PenLineJoin.Round)
+            .Set(p =>
+            {
+                if (!ReferenceEquals(p.Stroke, strokeBrush))
+                {
+                    p.Stroke = strokeBrush;
+                }
+
+                var poly = new PolyLineSegment();
+                for (var i = 1; i < points.Length; i++)
+                {
+                    poly.Points.Add(points[i]);
+                }
+
+                var figure = new PathFigure
+                {
+                    StartPoint = points[0],
+                    IsClosed = false
+                };
+                figure.Segments.Add(poly);
+
+                var geom = new PathGeometry();
+                geom.Figures.Add(figure);
+                p.Data = geom;
+            })
+            .Size(width, height)
+            .AccessibilityHidden();
     }
 
     /// <summary>
@@ -744,7 +760,7 @@ internal static class UsageCharts
     {
         if (days.Count == 0)
         {
-            return Caption("暂无本周数据").Foreground(Theme.SecondaryText);
+            return Caption(L10n.T("暂无本周数据")).Foreground(Theme.SecondaryText);
         }
 
         var maxSecs = Math.Max(1L, days.Max(d => d.Secs));
@@ -799,7 +815,7 @@ internal static class UsageCharts
         }
 
         return Grid(columns: cols, rows: [GridSize.Auto], children)
-            .AutomationName($"每日使用时长柱状图，共 {days.Count} 天");
+            .AutomationName(L10n.F("每日使用时长柱状图，共 {0} 天", days.Count));
     }
 
     /// <summary>
@@ -812,7 +828,7 @@ internal static class UsageCharts
     {
         if (days.Count == 0)
         {
-            return Caption("暂无本周记录").Foreground(Theme.SecondaryText);
+            return Caption(L10n.T("暂无本周记录")).Foreground(Theme.SecondaryText);
         }
 
         var maxSecs = Math.Max(1L, days.Max(d => d.TotalSecs));
@@ -872,15 +888,15 @@ internal static class UsageCharts
                 .HAlign(HorizontalAlignment.Center)
                 .Margin(0, 8, 0, 0);
 
-            var tipLines = new List<string> { $"{d.Day} · 总计 {d.DurationText}" };
+            var tipLines = new List<string> { L10n.F("{0} · 总计 {1}", d.Day, d.DurationText) };
             foreach (var seg in d.Segments.Take(5))
             {
                 var mins = Math.Max(1, seg.Secs / 60);
-                tipLines.Add($"• {seg.AppName}：{FormatMinsShort(mins)}");
+                tipLines.Add($"• {seg.AppName}: {FormatMinsShort(mins)}");
             }
             if (d.OtherSecs > 0)
             {
-                tipLines.Add($"• 其他：{FormatMinsShort(Math.Max(1, d.OtherSecs / 60))}");
+                tipLines.Add(L10n.F("• 其他：{0}", FormatMinsShort(Math.Max(1, d.OtherSecs / 60))));
             }
             var tip = string.Join("\n", tipLines);
 
@@ -902,7 +918,7 @@ internal static class UsageCharts
         }
 
         return Grid(columns: cols, rows: [GridSize.Auto], children)
-            .AutomationName($"周应用构成堆叠柱状图，共 {days.Count} 天");
+            .AutomationName(L10n.F("周应用构成堆叠柱状图，共 {0} 天", days.Count));
     }
 
     /// <summary>
@@ -915,10 +931,14 @@ internal static class UsageCharts
     {
         if (days.Count == 0)
         {
-            return Caption("暂无本月记录").Foreground(Theme.SecondaryText);
+            return Caption(L10n.T("暂无本月记录")).Foreground(Theme.SecondaryText);
         }
 
-        string[] weekHeaders = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+        string[] weekHeaders =
+        [
+            L10n.T("周一"), L10n.T("周二"), L10n.T("周三"),
+            L10n.T("周四"), L10n.T("周五"), L10n.T("周六"), L10n.T("周日")
+        ];
         var headerRow = Grid(
             columns: [GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star()],
             rows: [GridSize.Auto],
@@ -1015,7 +1035,7 @@ internal static class UsageCharts
         }
 
         return VStack(2, rows.ToArray())
-            .AutomationName($"月度活跃热力图，共 {days.Count} 天");
+            .AutomationName(L10n.F("月度活跃热力图，共 {0} 天", days.Count));
     }
 
     /// <summary>
@@ -1074,7 +1094,7 @@ internal static class UsageCharts
 
         var totalMins = Math.Max(0, hourlySecs.Sum() / 60);
         return VStack(0, Grid(columns: cols, rows: [GridSize.Auto], bars), labels)
-            .AutomationName($"24 小时分布图，合计 {FormatMinsShort(totalMins)}");
+            .AutomationName(L10n.F("24 小时分布图，合计 {0}", FormatMinsShort(totalMins)));
     }
 
     /// <summary>
@@ -1083,9 +1103,10 @@ internal static class UsageCharts
     public static Element HourlyCountBarChart(
         IReadOnlyList<long> hourlyCounts,
         bool isDark,
-        string unitLabel = "次",
+        string? unitLabel = null,
         double maxHeight = 148)
     {
+        unitLabel ??= L10n.T("次");
         var max = Math.Max(1L, hourlyCounts.Count > 0 ? hourlyCounts.Max() : 1L);
         var hasData = hourlyCounts.Any(v => v > 0);
         var cols = Enumerable.Range(0, 24).Select(_ => GridSize.Star()).ToArray();
@@ -1131,7 +1152,7 @@ internal static class UsageCharts
 
         var totalCnt = hourlyCounts.Sum();
         return VStack(0, Grid(columns: cols, rows: [GridSize.Auto], bars), labels)
-            .AutomationName($"24 小时敲击分布图，合计 {totalCnt:N0} {unitLabel}");
+            .AutomationName(L10n.F("24 小时敲击分布图，合计 {0:N0} {1}", totalCnt, unitLabel));
     }
 
     private static string FormatCompactHours(long secs)
@@ -1144,11 +1165,11 @@ internal static class UsageCharts
 
     internal static string FormatMinsShort(long mins)
     {
-        if (mins <= 0) return "不到 1 分钟";
-        if (mins < 60) return $"{mins} 分钟";
+        if (mins <= 0) return L10n.T("不到 1 分钟");
+        if (mins < 60) return L10n.F("{0} 分钟", mins);
         var h = mins / 60;
         var m = mins % 60;
-        return m == 0 ? $"{h} 小时" : $"{h} 小时 {m} 分";
+        return m == 0 ? L10n.F("{0} 小时", h) : L10n.F("{0} 小时 {1} 分", h, m);
     }
 }
 
@@ -1161,7 +1182,9 @@ internal sealed record TimelineRibbonProps(
     Action<long>? OnSelectApp);
 
 /// <summary>
-/// 独立隔离的可悬停/可点击 24h 时间轴组件：指针移动仅局部重绘色带与读数条，不触发整页重渲染。
+/// 独立隔离的可悬停/可点击 24h 时间轴组件：
+/// 游标与高亮直接存放在 Win2D <see cref="RibbonState"/> 并经 <c>CanvasControl.Invalidate()</c> GPU 局部重绘，
+/// 仅在跨段或空白时段分钟变化时才更新底部读数条状态，避免指针每像素移动触发整页重渲染。
 /// 内部所有垂直刻度线与色块边界均按实时 DPI 对齐物理像素网格，保证 100%~250% 缩放下锐利无虚边。
 /// </summary>
 internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
@@ -1169,7 +1192,10 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
     private sealed class RibbonState
     {
         public TimelineRibbonProps Props = null!;
-        public Action<int, double> OnHoverChanged = null!;
+        public int HoveredIdx = -1;
+        public double HoverRatio = -1.0;
+        public int LastCursorBucket = -1;
+        public Action<int, int> OnReadoutChanged = null!;
         public bool Bound;
     }
 
@@ -1183,8 +1209,8 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
 
     public override Element Render()
     {
-        var (hoveredIdx, setHoveredIdx) = UseState(-1); // -1 = 未悬停, -2 = 悬停空白时段, >= 0 = 段索引
-        var (hoverRatio, setHoverRatio) = UseState(-1.0);
+        // (HoveredIdx, BlankMinute): -1 = 未悬停, -2 = 悬停空白时段（附带分钟数）, >= 0 = 段索引（BlankMinute = -1）
+        var (readout, setReadout) = UseState((-1, -1));
 
         var segments = Props.Segments;
         var isDark = Props.IsDark;
@@ -1203,19 +1229,16 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             ? ColorHelper.FromArgb(185, 255, 255, 255)
             : ColorHelper.FromArgb(145, 0, 0, 0);
 
+        var (hoveredIdx, blankMinute) = readout;
         var safeHovered = hoveredIdx >= 0 && hoveredIdx < segments.Count ? hoveredIdx : -1;
         var hoveredSeg = safeHovered >= 0 ? segments[safeHovered] : null;
-        var cursorBucket = (safeHovered >= 0 || hoveredIdx == -2) && hoverRatio >= 0
-            ? (int)Math.Round(hoverRatio * 480)
-            : -1;
 
         var redrawKey = (
             segments.Count,
             Props.DayStartHour,
             Props.DayStartMinute,
             isDark,
-            safeHovered,
-            cursorBucket,
+            segments.Count > 0 ? segments[0].StartLabel : "",
             segments.Count > 0 ? segments[^1].EndLabel : "",
             segments.Count > 0 ? segments[^1].Secs : 0L);
 
@@ -1227,6 +1250,16 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                 var w = (float)(host?.ActualWidth ?? 0);
                 var h = (float)(host?.ActualHeight > 0 ? host.ActualHeight : barHeight);
                 if (w <= 2f || h <= 2f) return;
+
+                RibbonState? liveState = null;
+                if (host is not null)
+                {
+                    BoundCanvases.TryGetValue(host, out liveState);
+                }
+
+                var liveRawIdx = liveState?.HoveredIdx ?? -1;
+                var liveSafeHovered = liveRawIdx >= 0 && liveRawIdx < segments.Count ? liveRawIdx : -1;
+                var liveRatio = liveState?.HoverRatio ?? -1.0;
 
                 var dpiScale = Math.Max(1f, session.Dpi / 96f);
                 var px = 1f / dpiScale;
@@ -1263,13 +1296,13 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                         var baseColor = DataVizPalette.ColorAt(seg.ColorIndex);
 
                         // 悬停某一段时，轻微柔化非焦点段并高亮目标段顶边
-                        var drawColor = safeHovered >= 0 && i != safeHovered
+                        var drawColor = liveSafeHovered >= 0 && i != liveSafeHovered
                             ? Color.FromArgb(115, baseColor.R, baseColor.G, baseColor.B)
                             : baseColor;
 
                         session.FillRectangle(new Rect(x0, 0, sw, h), drawColor);
 
-                        if (i == safeHovered)
+                        if (i == liveSafeHovered)
                         {
                             var highlight = isDark
                                 ? ColorHelper.FromArgb(225, 255, 255, 255)
@@ -1279,9 +1312,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                     }
 
                     // 指针纵向定位游标（1 物理像素锐利细线）
-                    if (hoverRatio >= 0 && hoverRatio <= 1 && (safeHovered >= 0 || hoveredIdx == -2))
+                    if (liveRatio >= 0 && liveRatio <= 1 && (liveSafeHovered >= 0 || liveRawIdx == -2))
                     {
-                        var cx = SnapStrokeCenter((float)(hoverRatio * w), dpiScale);
+                        var cx = SnapStrokeCenter((float)(liveRatio * w), dpiScale);
                         session.DrawLine(new Vector2(cx, 0f), new Vector2(cx, h), cursorColor, px);
                     }
                 }
@@ -1309,11 +1342,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                     ctrl.UseLayoutRounding = true;
                     var state = BoundCanvases.GetOrCreateValue(ctrl);
                     state.Props = Props;
-                    state.OnHoverChanged = (idx, ratio) =>
-                    {
-                        setHoveredIdx(idx);
-                        setHoverRatio(ratio);
-                    };
+                    state.OnReadoutChanged = (idx, minute) => setReadout((idx, minute));
 
                     if (!state.Bound)
                     {
@@ -1395,20 +1424,19 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             };
             if (Props.OnSelectApp is not null)
             {
-                items.Add(Caption("· 点击查看详情")
+                items.Add(Caption(L10n.T("· 点击查看详情"))
                     .Foreground(Theme.AccentText)
                     .MaxLines(1)
                     .VAlign(VerticalAlignment.Center));
             }
             readoutRow = HStack(6, items.ToArray()).VAlign(VerticalAlignment.Center);
         }
-        else if (hoveredIdx == -2 && hoverRatio >= 0)
+        else if (hoveredIdx == -2 && blankMinute >= 0)
         {
-            var totalMins = (int)Math.Round(hoverRatio * 24 * 60);
-            var startTotal = Props.DayStartHour * 60 + Props.DayStartMinute + totalMins;
+            var startTotal = Props.DayStartHour * 60 + Props.DayStartMinute + blankMinute;
             var hh = ((startTotal / 60) % 24 + 24) % 24;
             var mm = ((startTotal % 60) + 60) % 60;
-            readoutRow = Caption($"{hh:D2}:{mm:D2} · 该时段无前台活跃记录")
+            readoutRow = Caption(L10n.F("{0:D2}:{1:D2} · 该时段无前台活跃记录", hh, mm))
                 .Foreground(Theme.TertiaryText)
                 .MaxLines(1)
                 .Set(tb => Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular))
@@ -1418,9 +1446,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         {
             var hint = segments.Count > 0
                 ? (Props.OnSelectApp is not null
-                    ? "悬停时间轴查看任意时段，点击色块直达应用详情"
-                    : "悬停时间轴查看任意时段分布")
-                : "当日暂无时间轴记录";
+                    ? L10n.T("悬停时间轴查看任意时段，点击色块直达应用详情")
+                    : L10n.T("悬停时间轴查看任意时段分布"))
+                : L10n.T("当日暂无时间轴记录");
             readoutRow = Caption(hint)
                 .Foreground(Theme.TertiaryText)
                 .MaxLines(1)
@@ -1434,8 +1462,8 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             .HAlign(HorizontalAlignment.Stretch);
 
         var timelineA11y = segments.Count > 0
-            ? $"24 小时活跃时间轴，共 {segments.Count} 段活跃记录"
-            : "24 小时活跃时间轴，当日暂无记录";
+            ? L10n.F("24 小时活跃时间轴，共 {0} 段活跃记录", segments.Count)
+            : L10n.T("24 小时活跃时间轴，当日暂无记录");
 
         return VStack(0, ribbon, axisGrid, readoutSlot)
             .AutomationName(timelineA11y);
@@ -1476,13 +1504,31 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         var x = e.GetCurrentPoint(ctrl).Position.X;
         var ratio = Math.Clamp(x / w, 0.0, 1.0);
         var idx = HitTestSegment(state.Props.Segments, ratio, w);
-        state.OnHoverChanged(idx, ratio);
+        var bucket = (int)Math.Round(ratio * 480);
+
+        if (state.HoveredIdx != idx || state.LastCursorBucket != bucket)
+        {
+            state.HoveredIdx = idx;
+            state.HoverRatio = ratio;
+            state.LastCursorBucket = bucket;
+            ctrl.Invalidate();
+        }
+
+        var blankMinute = idx == -2 ? (int)Math.Round(ratio * 24 * 60) : -1;
+        state.OnReadoutChanged(idx, blankMinute);
     }
 
     private static void OnCanvasPointerExited(object sender, PointerRoutedEventArgs e)
     {
         if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
-        state.OnHoverChanged(-1, -1.0);
+        if (state.HoveredIdx != -1 || state.LastCursorBucket != -1)
+        {
+            state.HoveredIdx = -1;
+            state.HoverRatio = -1.0;
+            state.LastCursorBucket = -1;
+            ctrl.Invalidate();
+        }
+        state.OnReadoutChanged(-1, -1);
     }
 
     private static void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs e)

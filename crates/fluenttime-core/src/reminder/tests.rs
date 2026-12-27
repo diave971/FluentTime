@@ -255,11 +255,7 @@ fn reminder_copy_is_gentle() {
         }
     }
     assert!(reminder_message(&kinds[3], day).body.contains("12 分钟"));
-    assert!(
-        reminder_message(&kinds[4], day)
-            .title
-            .starts_with("Game ")
-    );
+    assert!(reminder_message(&kinds[4], day).title.starts_with("Game "));
 }
 
 #[test]
@@ -378,4 +374,53 @@ fn rituals_morning_and_wrap_up() {
         .unwrap(),
         None
     );
+}
+
+#[test]
+fn reminder_and_ritual_messages_all_six_locales() {
+    use super::copy::reminder_message_in;
+    use crate::i18n::Locale;
+
+    let day = date!(2026 - 12 - 14);
+    let kinds = [
+        ReminderKind::Sedentary { minutes: 50 },
+        ReminderKind::EyeCare,
+        ReminderKind::LateNight {
+            after: "00:30".into(),
+        },
+        ReminderKind::AppLimit {
+            exe_name: "Game.exe".into(),
+            limit_minutes: 60,
+            used_minutes: 48,
+            percent: 80,
+        },
+        ReminderKind::AppLimit {
+            exe_name: "Game.exe".into(),
+            limit_minutes: 60,
+            used_minutes: 60,
+            percent: 100,
+        },
+    ];
+    let db = Db::open_in_memory().unwrap();
+    let cfg = Config::default();
+    let now = local(datetime!(2026-12-14 08:00));
+    let mcard = MorningCard {
+        day,
+        days_together: 12,
+        weekly_report: Some(date!(2026 - 12 - 07)),
+        recap: Some(date!(2026 - 12 - 13)),
+    };
+    let wcard = WrapUpCard { day };
+
+    for loc in Locale::ALL {
+        for k in &kinds {
+            let msg = reminder_message_in(k, day, loc);
+            assert!(!msg.title.is_empty() && !msg.body.is_empty() && !msg.button.is_empty());
+            assert!(!msg.title.contains('!') && !msg.body.contains('!'));
+        }
+        let mm = morning_message_in(db.conn(), &mcard, now, &cfg, &TZ, loc).unwrap();
+        assert!(!mm.title.is_empty() && !mm.body.is_empty() && !mm.button.is_empty());
+        let wm = wrap_up_message_in(db.conn(), &wcard, &cfg, &TZ, loc).unwrap();
+        assert!(!wm.title.is_empty() && !wm.body.is_empty() && !wm.button.is_empty());
+    }
 }

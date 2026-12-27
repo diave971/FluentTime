@@ -1,0 +1,1614 @@
+//! FFI 命令层的 6 语言本地化格式化与提示文案。
+
+use std::path::Path;
+
+use fluenttime_core::config::Config;
+use fluenttime_core::convert;
+use fluenttime_core::daytime::{self, TimeZone};
+use fluenttime_core::i18n::{
+    Locale, format_amount_in, format_count_in, format_distance_in, format_duration_in,
+    format_full_date, format_month_day, format_year_month,
+};
+use fluenttime_core::model::InputCounts;
+use fluenttime_core::notifications as nk;
+use fluenttime_core::{paths, stats};
+use time::Date;
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+
+/// 获取系统 UI 语言（若设置了 `FLUENTTIME_LANG` 环境变量则优先使用，便于离线单测）。
+pub fn system_locale() -> Locale {
+    if let Ok(val) = std::env::var("FLUENTTIME_LANG") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Locale::from_lang_tag(trimmed);
+        }
+    }
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    Locale::from_win32_lang_id(lang_id)
+}
+
+/// 结合配置文件与系统 UI 语言解析当前生效区域。
+pub fn resolve_locale(cfg: &Config) -> Locale {
+    Locale::resolve_with_system(cfg.appearance.language, system_locale())
+}
+
+/// 从数据目录读取配置并解析当前区域。
+pub fn resolve_locale_for_dir(data_dir: &Path) -> Locale {
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    resolve_locale(&cfg)
+}
+
+pub fn format_clock_hhmm(ts: i64, tz: &dyn TimeZone) -> String {
+    let secs = daytime::local_secs_of_day(ts, tz);
+    format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
+}
+
+pub fn notification_kind_meta(kind: &str, locale: Locale) -> (&'static str, &'static str) {
+    match kind {
+        nk::KIND_SEDENTARY => (
+            "health",
+            match locale {
+                Locale::ZhCn => "久坐提醒",
+                Locale::ZhTw => "久坐提醒",
+                Locale::EnUs => "Break reminder",
+                Locale::JaJp => "休憩リマインダー",
+                Locale::KoKr => "휴식 알림",
+                Locale::RuRu => "Напоминание о перерыве",
+            },
+        ),
+        nk::KIND_EYE => (
+            "health",
+            match locale {
+                Locale::ZhCn => "护眼提醒",
+                Locale::ZhTw => "護眼提醒",
+                Locale::EnUs => "Eye care",
+                Locale::JaJp => "目の休憩",
+                Locale::KoKr => "눈 휴식 알림",
+                Locale::RuRu => "Отдых для глаз",
+            },
+        ),
+        nk::KIND_LATE_NIGHT => (
+            "health",
+            match locale {
+                Locale::ZhCn => "深夜提醒",
+                Locale::ZhTw => "深夜提醒",
+                Locale::EnUs => "Late night",
+                Locale::JaJp => "深夜リマインダー",
+                Locale::KoKr => "심야 알림",
+                Locale::RuRu => "Позднее время",
+            },
+        ),
+        nk::KIND_APP_LIMIT => (
+            "app_limit",
+            match locale {
+                Locale::ZhCn => "应用限额",
+                Locale::ZhTw => "應用程式限額",
+                Locale::EnUs => "App limit",
+                Locale::JaJp => "アプリ上限",
+                Locale::KoKr => "앱 사용 한도",
+                Locale::RuRu => "Лимит приложения",
+            },
+        ),
+        nk::KIND_MORNING => (
+            "ritual",
+            match locale {
+                Locale::ZhCn => "早安概览",
+                Locale::ZhTw => "早安概覽",
+                Locale::EnUs => "Morning brief",
+                Locale::JaJp => "朝のサマリー",
+                Locale::KoKr => "아침 요약",
+                Locale::RuRu => "Утренняя сводка",
+            },
+        ),
+        nk::KIND_WRAP_UP => (
+            "ritual",
+            match locale {
+                Locale::ZhCn => "收工总结",
+                Locale::ZhTw => "收工總結",
+                Locale::EnUs => "Daily wrap-up",
+                Locale::JaJp => "一日のまとめ",
+                Locale::KoKr => "하루 마무리",
+                Locale::RuRu => "Итоги дня",
+            },
+        ),
+        nk::KIND_WELCOME => (
+            "ritual",
+            match locale {
+                Locale::ZhCn => "欢迎指引",
+                Locale::ZhTw => "歡迎指引",
+                Locale::EnUs => "Welcome",
+                Locale::JaJp => "ようこそ",
+                Locale::KoKr => "시작 안내",
+                Locale::RuRu => "Приветствие",
+            },
+        ),
+        nk::KIND_MILESTONE => (
+            "milestone",
+            match locale {
+                Locale::ZhCn => "里程碑",
+                Locale::ZhTw => "里程碑",
+                Locale::EnUs => "Milestone",
+                Locale::JaJp => "マイルストーン",
+                Locale::KoKr => "마일스톤",
+                Locale::RuRu => "Веха",
+            },
+        ),
+        nk::KIND_ACHIEVEMENT => (
+            "milestone",
+            match locale {
+                Locale::ZhCn => "成就",
+                Locale::ZhTw => "成就",
+                Locale::EnUs => "Achievement",
+                Locale::JaJp => "実績",
+                Locale::KoKr => "업적",
+                Locale::RuRu => "Достижение",
+            },
+        ),
+        nk::KIND_TEST => (
+            "system",
+            match locale {
+                Locale::ZhCn => "测试通知",
+                Locale::ZhTw => "測試通知",
+                Locale::EnUs => "Test notification",
+                Locale::JaJp => "テスト通知",
+                Locale::KoKr => "테스트 알림",
+                Locale::RuRu => "Тестовое уведомление",
+            },
+        ),
+        _ => (
+            "system",
+            match locale {
+                Locale::ZhCn => "系统通知",
+                Locale::ZhTw => "系統通知",
+                Locale::EnUs => "System notice",
+                Locale::JaJp => "システム通知",
+                Locale::KoKr => "시스템 알림",
+                Locale::RuRu => "Системное уведомление",
+            },
+        ),
+    }
+}
+
+pub fn format_notification_time(
+    ts: i64,
+    today_local: Date,
+    tz: &dyn TimeZone,
+    locale: Locale,
+) -> String {
+    let d = daytime::local_date(ts, tz);
+    let hhmm = format_clock_hhmm(ts, tz);
+    if d == today_local {
+        match locale {
+            Locale::ZhCn | Locale::ZhTw => format!("今天 {hhmm}"),
+            Locale::EnUs => format!("Today {hhmm}"),
+            Locale::JaJp => format!("今日 {hhmm}"),
+            Locale::KoKr => format!("오늘 {hhmm}"),
+            Locale::RuRu => format!("Сегодня {hhmm}"),
+        }
+    } else if d == daytime::prev_day(today_local) {
+        match locale {
+            Locale::ZhCn | Locale::ZhTw => format!("昨天 {hhmm}"),
+            Locale::EnUs => format!("Yesterday {hhmm}"),
+            Locale::JaJp => format!("昨日 {hhmm}"),
+            Locale::KoKr => format!("어제 {hhmm}"),
+            Locale::RuRu => format!("Вчера {hhmm}"),
+        }
+    } else if d.year() == today_local.year() {
+        format!("{} {hhmm}", format_month_day(d, locale))
+    } else {
+        format!("{} {hhmm}", format_full_date(d, locale))
+    }
+}
+
+pub fn basis_label(mode: &str, is_current: bool, locale: Locale) -> &'static str {
+    match (mode, is_current, locale) {
+        ("week", true, Locale::ZhCn) => "上周同期",
+        ("week", false, Locale::ZhCn) => "上周",
+        ("month", true, Locale::ZhCn) => "上月同期",
+        ("month", false, Locale::ZhCn) => "上月",
+        ("year", _, Locale::ZhCn) => "去年",
+        (_, true, Locale::ZhCn) => "昨日同期",
+        (_, false, Locale::ZhCn) => "前一日",
+
+        ("week", true, Locale::ZhTw) => "上週同期",
+        ("week", false, Locale::ZhTw) => "上週",
+        ("month", true, Locale::ZhTw) => "上月同期",
+        ("month", false, Locale::ZhTw) => "上月",
+        ("year", _, Locale::ZhTw) => "去年",
+        (_, true, Locale::ZhTw) => "昨日同期",
+        (_, false, Locale::ZhTw) => "前一日",
+
+        ("week", true, Locale::EnUs) => "last week (same point)",
+        ("week", false, Locale::EnUs) => "last week",
+        ("month", true, Locale::EnUs) => "last month (same point)",
+        ("month", false, Locale::EnUs) => "last month",
+        ("year", _, Locale::EnUs) => "last year",
+        (_, true, Locale::EnUs) => "yesterday (same time)",
+        (_, false, Locale::EnUs) => "previous day",
+
+        ("week", true, Locale::JaJp) => "先週同時期",
+        ("week", false, Locale::JaJp) => "先週",
+        ("month", true, Locale::JaJp) => "先月同時期",
+        ("month", false, Locale::JaJp) => "先月",
+        ("year", _, Locale::JaJp) => "昨年",
+        (_, true, Locale::JaJp) => "昨日同時刻",
+        (_, false, Locale::JaJp) => "前日",
+
+        ("week", true, Locale::KoKr) => "지난주 동기간",
+        ("week", false, Locale::KoKr) => "지난주",
+        ("month", true, Locale::KoKr) => "지난달 동기간",
+        ("month", false, Locale::KoKr) => "지난달",
+        ("year", _, Locale::KoKr) => "작년",
+        (_, true, Locale::KoKr) => "어제 같은 시각",
+        (_, false, Locale::KoKr) => "전날",
+
+        ("week", true, Locale::RuRu) => "прошлой неделей (к этому времени)",
+        ("week", false, Locale::RuRu) => "прошлой неделей",
+        ("month", true, Locale::RuRu) => "прошлым месяцем (к этому времени)",
+        ("month", false, Locale::RuRu) => "прошлым месяцем",
+        ("year", _, Locale::RuRu) => "прошлым годом",
+        (_, true, Locale::RuRu) => "вчерашним днём (к этому времени)",
+        (_, false, Locale::RuRu) => "предыдущим днём",
+    }
+}
+
+pub fn format_delta_text(
+    delta_secs: i64,
+    prev_secs: i64,
+    basis: &str,
+    locale: Locale,
+) -> Option<String> {
+    if prev_secs <= 0 && delta_secs == 0 {
+        return None;
+    }
+    if prev_secs <= 0 {
+        return Some(match locale {
+            Locale::ZhCn => format!("{basis}无记录"),
+            Locale::ZhTw => format!("{basis}無記錄"),
+            Locale::EnUs => format!("No data for {basis}"),
+            Locale::JaJp => format!("{basis}の記録なし"),
+            Locale::KoKr => format!("{basis} 기록 없음"),
+            Locale::RuRu => format!("Нет данных за период: {basis}"),
+        });
+    }
+    let mins = delta_secs.abs() / 60;
+    if mins == 0 {
+        return Some(match locale {
+            Locale::ZhCn => format!("与{basis}基本持平"),
+            Locale::ZhTw => format!("與{basis}基本持平"),
+            Locale::EnUs => format!("About the same as {basis}"),
+            Locale::JaJp => format!("{basis}とほぼ同じ"),
+            Locale::KoKr => format!("{basis} 대비 비슷함"),
+            Locale::RuRu => format!("Примерно как с {basis}"),
+        });
+    }
+    let dur = format_duration_in(delta_secs.abs(), locale);
+    let more = delta_secs > 0;
+    Some(match locale {
+        Locale::ZhCn => format!("较{basis}{} {dur}", if more { "多" } else { "少" }),
+        Locale::ZhTw => format!("較{basis}{} {dur}", if more { "多" } else { "少" }),
+        Locale::EnUs => format!("{dur} {} than {basis}", if more { "more" } else { "less" }),
+        Locale::JaJp => format!("{basis}より {dur} {}", if more { "増加" } else { "減少" }),
+        Locale::KoKr => format!("{basis} 대비 {dur} {}", if more { "증가" } else { "감소" }),
+        Locale::RuRu => format!(
+            "{} на {dur} по сравнению с {basis}",
+            if more { "Больше" } else { "Меньше" }
+        ),
+    })
+}
+
+pub fn format_count_delta_text(
+    delta: i64,
+    prev: i64,
+    basis: &str,
+    locale: Locale,
+) -> Option<String> {
+    if prev <= 0 && delta == 0 {
+        return None;
+    }
+    if prev <= 0 {
+        return Some(match locale {
+            Locale::ZhCn => format!("{basis}无记录"),
+            Locale::ZhTw => format!("{basis}無記錄"),
+            Locale::EnUs => format!("No data for {basis}"),
+            Locale::JaJp => format!("{basis}の記録なし"),
+            Locale::KoKr => format!("{basis} 기록 없음"),
+            Locale::RuRu => format!("Нет данных за период: {basis}"),
+        });
+    }
+    if delta == 0 {
+        return Some(match locale {
+            Locale::ZhCn => format!("与{basis}持平"),
+            Locale::ZhTw => format!("與{basis}持平"),
+            Locale::EnUs => format!("Same as {basis}"),
+            Locale::JaJp => format!("{basis}と同じ"),
+            Locale::KoKr => format!("{basis}과 동일"),
+            Locale::RuRu => format!("Столько же, как с {basis}"),
+        });
+    }
+    let cnt = format_count_in(delta.abs(), locale);
+    let more = delta > 0;
+    Some(match locale {
+        Locale::ZhCn => format!("较{basis}{} {cnt} 次", if more { "多" } else { "少" }),
+        Locale::ZhTw => format!("較{basis}{} {cnt} 次", if more { "多" } else { "少" }),
+        Locale::EnUs => format!("{}{cnt} vs {basis}", if more { "+" } else { "-" }),
+        Locale::JaJp => format!("{basis}より {cnt} 回{}", if more { "増加" } else { "減少" }),
+        Locale::KoKr => format!(
+            "{basis} 대비 {cnt}회 {}",
+            if more { "증가" } else { "감소" }
+        ),
+        Locale::RuRu => format!(
+            "{}{cnt} по сравнению с {basis}",
+            if more { "+" } else { "-" }
+        ),
+    })
+}
+
+pub fn format_distance_delta_text(
+    delta_mm: i64,
+    prev_mm: i64,
+    basis: &str,
+    locale: Locale,
+) -> Option<String> {
+    if prev_mm <= 0 && delta_mm == 0 {
+        return None;
+    }
+    if prev_mm <= 0 {
+        return Some(match locale {
+            Locale::ZhCn => format!("{basis}无记录"),
+            Locale::ZhTw => format!("{basis}無記錄"),
+            Locale::EnUs => format!("No data for {basis}"),
+            Locale::JaJp => format!("{basis}の記録なし"),
+            Locale::KoKr => format!("{basis} 기록 없음"),
+            Locale::RuRu => format!("Нет данных за период: {basis}"),
+        });
+    }
+    if delta_mm.abs() < 1000 {
+        return Some(match locale {
+            Locale::ZhCn => format!("与{basis}基本持平"),
+            Locale::ZhTw => format!("與{basis}基本持平"),
+            Locale::EnUs => format!("About the same as {basis}"),
+            Locale::JaJp => format!("{basis}とほぼ同じ"),
+            Locale::KoKr => format!("{basis} 대비 비슷함"),
+            Locale::RuRu => format!("Примерно как с {basis}"),
+        });
+    }
+    let dist = format_distance_in(delta_mm.abs(), locale);
+    let more = delta_mm > 0;
+    Some(match locale {
+        Locale::ZhCn => format!("较{basis}{} {dist}", if more { "多" } else { "少" }),
+        Locale::ZhTw => format!("較{basis}{} {dist}", if more { "多" } else { "少" }),
+        Locale::EnUs => format!("{dist} {} than {basis}", if more { "more" } else { "less" }),
+        Locale::JaJp => format!("{basis}より {dist} {}", if more { "増加" } else { "減少" }),
+        Locale::KoKr => format!("{basis} 대비 {dist} {}", if more { "증가" } else { "감소" }),
+        Locale::RuRu => format!(
+            "{} на {dist} по сравнению с {basis}",
+            if more { "Больше" } else { "Меньше" }
+        ),
+    })
+}
+
+pub fn vk_label(vk: u16, locale: Locale) -> String {
+    let (left, right, numpad, space) = match locale {
+        Locale::ZhCn => ("左 ", "右 ", "小键盘 ", "空格"),
+        Locale::ZhTw => ("左 ", "右 ", "數字鍵盤 ", "空白鍵"),
+        Locale::EnUs => ("Left ", "Right ", "Numpad ", "Space"),
+        Locale::JaJp => ("左 ", "右 ", "テンキー ", "Space"),
+        Locale::KoKr => ("왼쪽 ", "오른쪽 ", "숫자패드 ", "Space"),
+        Locale::RuRu => ("Левый ", "Правый ", "Num ", "Пробел"),
+    };
+    match vk {
+        0x20 => space.to_string(),
+        0xA0 => format!("{left}Shift"),
+        0xA1 => format!("{right}Shift"),
+        0xA2 => format!("{left}Ctrl"),
+        0xA3 => format!("{right}Ctrl"),
+        0xA4 => format!("{left}Alt"),
+        0xA5 => format!("{right}Alt"),
+        0x5B => format!("{left}Win"),
+        0x5C => format!("{right}Win"),
+        0x60..=0x69 => format!("{numpad}{}", vk - 0x60),
+        0x6A => format!("{numpad}*"),
+        0x6B => format!("{numpad}+"),
+        0x6D => format!("{numpad}-"),
+        0x6E => format!("{numpad}."),
+        0x6F => format!("{numpad}/"),
+        0x90 => "Num Lock".to_string(),
+        0x91 => "Scroll Lock".to_string(),
+        0x13 => "Pause".to_string(),
+        0xE8 => format!("{numpad}Enter"),
+        _ => stats::vk_name(vk)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("VK 0x{vk:02X}")),
+    }
+}
+
+pub fn format_last_flush_label(
+    last_flush: Option<i64>,
+    now: i64,
+    locale: Locale,
+) -> Option<String> {
+    let ts = last_flush?;
+    let diff = (now - ts).max(0);
+    Some(if diff < 5 {
+        match locale {
+            Locale::ZhCn => "刚刚",
+            Locale::ZhTw => "剛剛",
+            Locale::EnUs => "Just now",
+            Locale::JaJp => "たった今",
+            Locale::KoKr => "방금 전",
+            Locale::RuRu => "Только что",
+        }
+        .to_string()
+    } else if diff < 60 {
+        match locale {
+            Locale::ZhCn | Locale::ZhTw => format!("{diff} 秒前"),
+            Locale::EnUs => format!("{diff}s ago"),
+            Locale::JaJp => format!("{diff} 秒前"),
+            Locale::KoKr => format!("{diff}초 전"),
+            Locale::RuRu => format!("{diff} сек. назад"),
+        }
+    } else if diff < 3600 {
+        let m = diff / 60;
+        match locale {
+            Locale::ZhCn => format!("{m} 分钟前"),
+            Locale::ZhTw => format!("{m} 分鐘前"),
+            Locale::EnUs => format!("{m}m ago"),
+            Locale::JaJp => format!("{m} 分前"),
+            Locale::KoKr => format!("{m}분 전"),
+            Locale::RuRu => format!("{m} мин. назад"),
+        }
+    } else {
+        let h = diff / 3600;
+        match locale {
+            Locale::ZhCn => format!("{h} 小时前"),
+            Locale::ZhTw => format!("{h} 小時前"),
+            Locale::EnUs => format!("{h}h ago"),
+            Locale::JaJp => format!("{h} 時間前"),
+            Locale::KoKr => format!("{h}시간 전"),
+            Locale::RuRu => format!("{h} ч. назад"),
+        }
+    })
+}
+
+pub fn safe_keys_convert_text(keys: i64, day: Date, locale: Locale) -> String {
+    if keys <= 0 {
+        return match locale {
+            Locale::ZhCn => "暂无键盘敲击记录",
+            Locale::ZhTw => "暫無鍵盤敲擊記錄",
+            Locale::EnUs => "No keystrokes recorded yet",
+            Locale::JaJp => "キー入力の記録はまだありません",
+            Locale::KoKr => "기록된 키 입력이 아직 없습니다",
+            Locale::RuRu => "Записей нажатий клавиш пока нет",
+        }
+        .to_string();
+    }
+    if keys >= 400 {
+        convert::pick_keys_in(keys, day, locale)
+    } else {
+        let cnt = format_count_in(keys, locale);
+        match locale {
+            Locale::ZhCn => format!("累计敲击 {cnt} 次（仅计数，不记录内容）"),
+            Locale::ZhTw => format!("累計敲擊 {cnt} 次（僅計數，不記錄內容）"),
+            Locale::EnUs => format!("{cnt} keystrokes recorded (counts only, never content)"),
+            Locale::JaJp => format!("累計 {cnt} 回入力（回数のみ記録、内容は非保存）"),
+            Locale::KoKr => format!("누적 {cnt}회 입력 (횟수만 기록, 내용은 저장 안 함)"),
+            Locale::RuRu => format!("Нажатий: {cnt} (учитывается только количество)"),
+        }
+    }
+}
+
+pub fn safe_mouse_convert_text(mouse_mm: i64, day: Date, locale: Locale) -> String {
+    if mouse_mm <= 0 {
+        return match locale {
+            Locale::ZhCn => "暂无鼠标移动记录",
+            Locale::ZhTw => "暫無滑鼠移動記錄",
+            Locale::EnUs => "No mouse movement recorded yet",
+            Locale::JaJp => "マウス移動の記録はまだありません",
+            Locale::KoKr => "기록된 마우스 이동이 아직 없습니다",
+            Locale::RuRu => "Записей движения мыши пока нет",
+        }
+        .to_string();
+    }
+    if mouse_mm >= 800_000 {
+        convert::pick_mouse_in(mouse_mm, day, locale)
+    } else if mouse_mm >= 400_000 {
+        let laps = mouse_mm as f64 / 400_000.0;
+        match locale {
+            Locale::ZhCn => format!("约相当于绕 400 米标准操场 {laps:.1} 圈"),
+            Locale::ZhTw => format!("約相當於繞 400 公尺標準操場 {laps:.1} 圈"),
+            Locale::EnUs => format!("About {laps:.1} laps around a 400m track"),
+            Locale::JaJp => format!("400m トラック約 {laps:.1} 周分に相当"),
+            Locale::KoKr => format!("400m 트랙 약 {laps:.1}바퀴에 해당"),
+            Locale::RuRu => format!("Примерно {laps:.1} кругов по дорожке 400 м"),
+        }
+    } else if mouse_mm >= 50_000 {
+        let lanes = (mouse_mm as f64 / 50_000.0).max(1.0);
+        match locale {
+            Locale::ZhCn => format!("约相当于穿过 {lanes:.1} 条 50 米标准泳道"),
+            Locale::ZhTw => format!("約相當於穿過 {lanes:.1} 條 50 公尺標準泳道"),
+            Locale::EnUs => format!("About {lanes:.1} lengths of a 50m pool"),
+            Locale::JaJp => format!("50m プール約 {lanes:.1} 往復分に相当"),
+            Locale::KoKr => format!("50m 수영장 레인 약 {lanes:.1}개 길이에 해당"),
+            Locale::RuRu => format!("Примерно {lanes:.1} дорожек бассейна 50 м"),
+        }
+    } else {
+        let dist = format_distance_in(mouse_mm, locale);
+        match locale {
+            Locale::ZhCn => format!("桌面累计移动 {dist}"),
+            Locale::ZhTw => format!("桌面累計移動 {dist}"),
+            Locale::EnUs => format!("Moved {dist} across the desktop"),
+            Locale::JaJp => format!("デスクトップ上の累計移動距離 {dist}"),
+            Locale::KoKr => format!("데스크톱 누적 이동 거리 {dist}"),
+            Locale::RuRu => format!("Пройдено курсором: {dist}"),
+        }
+    }
+}
+
+pub fn safe_scroll_convert_text(scroll: i64, day: Date, locale: Locale) -> String {
+    if scroll <= 0 {
+        return match locale {
+            Locale::ZhCn => "暂无滚轮滚动记录",
+            Locale::ZhTw => "暫無滾輪捲動記錄",
+            Locale::EnUs => "No wheel scrolling recorded yet",
+            Locale::JaJp => "ホイールスクロールの記録はまだありません",
+            Locale::KoKr => "기록된 휠 스크롤이 아직 없습니다",
+            Locale::RuRu => "Записей прокрутки пока нет",
+        }
+        .to_string();
+    }
+    if convert::scroll_floors(scroll) >= 0.5 {
+        convert::pick_scroll_in(scroll, day, locale)
+    } else {
+        let cnt = format_count_in(scroll, locale);
+        match locale {
+            Locale::ZhCn => format!("滚轮累计滚动 {cnt} 格"),
+            Locale::ZhTw => format!("滾輪累計捲動 {cnt} 格"),
+            Locale::EnUs => format!("Scrolled {cnt} wheel notches"),
+            Locale::JaJp => format!("ホイール累計 {cnt} ノッチ"),
+            Locale::KoKr => format!("휠 누적 {cnt}칸 스크롤"),
+            Locale::RuRu => format!("Прокрутка колёсиком: {cnt} дел."),
+        }
+    }
+}
+
+pub fn safe_clicks_convert_text(input: &InputCounts, locale: Locale) -> String {
+    let total = input.clicks();
+    if total <= 0 {
+        return match locale {
+            Locale::ZhCn => "暂无鼠标点击记录",
+            Locale::ZhTw => "暫無滑鼠點擊記錄",
+            Locale::EnUs => "No mouse clicks recorded yet",
+            Locale::JaJp => "マウスクリックの記録はまだありません",
+            Locale::KoKr => "기록된 마우스 클릭이 아직 없습니다",
+            Locale::RuRu => "Записей кликов мышью пока нет",
+        }
+        .to_string();
+    }
+    let l_pct = ((input.lclick.max(0) * 100) as f64 / total as f64).round() as i64;
+    let r_pct = ((input.rclick.max(0) * 100) as f64 / total as f64).round() as i64;
+    if input.scroll > 0 {
+        let floors = convert::scroll_floors(input.scroll);
+        if floors >= 0.5 {
+            let f_txt = format_amount_in(floors, locale);
+            return match locale {
+                Locale::ZhCn => format!("左键 {l_pct}% · 右键 {r_pct}% · 滚轮约 {f_txt} 层楼高"),
+                Locale::ZhTw => format!("左鍵 {l_pct}% · 右鍵 {r_pct}% · 滾輪約 {f_txt} 層樓高"),
+                Locale::EnUs => format!("Left {l_pct}% · Right {r_pct}% · Scroll ~{f_txt} floors"),
+                Locale::JaJp => format!("左 {l_pct}% · 右 {r_pct}% · スクロール約 {f_txt} 階分"),
+                Locale::KoKr => format!("좌클릭 {l_pct}% · 우클릭 {r_pct}% · 휠 약 {f_txt}층"),
+                Locale::RuRu => format!("ЛКМ {l_pct}% · ПКМ {r_pct}% · Прокрутка ~{f_txt} эт."),
+            };
+        }
+        let s_cnt = format_count_in(input.scroll, locale);
+        return match locale {
+            Locale::ZhCn => format!("左键 {l_pct}% · 右键 {r_pct}% · 滚轮 {s_cnt} 格"),
+            Locale::ZhTw => format!("左鍵 {l_pct}% · 右鍵 {r_pct}% · 滾輪 {s_cnt} 格"),
+            Locale::EnUs => format!("Left {l_pct}% · Right {r_pct}% · {s_cnt} scroll notches"),
+            Locale::JaJp => format!("左 {l_pct}% · 右 {r_pct}% · スクロール {s_cnt} ノッチ"),
+            Locale::KoKr => format!("좌클릭 {l_pct}% · 우클릭 {r_pct}% · 휠 {s_cnt}칸"),
+            Locale::RuRu => format!("ЛКМ {l_pct}% · ПКМ {r_pct}% · Прокрутка {s_cnt}"),
+        };
+    }
+    match locale {
+        Locale::ZhCn => format!("左键 {l_pct}% · 右键 {r_pct}%"),
+        Locale::ZhTw => format!("左鍵 {l_pct}% · 右鍵 {r_pct}%"),
+        Locale::EnUs => format!("Left {l_pct}% · Right {r_pct}%"),
+        Locale::JaJp => format!("左 {l_pct}% · 右 {r_pct}%"),
+        Locale::KoKr => format!("좌클릭 {l_pct}% · 우클릭 {r_pct}%"),
+        Locale::RuRu => format!("ЛКМ {l_pct}% · ПКМ {r_pct}%"),
+    }
+}
+
+pub fn pause_status_text(
+    paused_until: Option<i64>,
+    now: i64,
+    tz: &dyn TimeZone,
+    locale: Locale,
+) -> String {
+    let Some(until) = paused_until else {
+        return match locale {
+            Locale::ZhCn => "正在记录",
+            Locale::ZhTw => "正在記錄",
+            Locale::EnUs => "Recording",
+            Locale::JaJp => "記録中",
+            Locale::KoKr => "기록 중",
+            Locale::RuRu => "Идёт учёт",
+        }
+        .to_string();
+    };
+    let secs = daytime::local_secs_of_day(until, tz);
+    let (h, m) = (secs / 3600, (secs % 3600) / 60);
+    let same_day = daytime::local_date(until, tz) == daytime::local_date(now, tz);
+    match (same_day, locale) {
+        (true, Locale::ZhCn) => format!("已暂停，{h:02}:{m:02} 恢复"),
+        (false, Locale::ZhCn) => format!("已暂停，明天 {h:02}:{m:02} 恢复"),
+        (true, Locale::ZhTw) => format!("已暫停，{h:02}:{m:02} 恢復"),
+        (false, Locale::ZhTw) => format!("已暫停，明天 {h:02}:{m:02} 恢復"),
+        (true, Locale::EnUs) => format!("Paused · resumes at {h:02}:{m:02}"),
+        (false, Locale::EnUs) => format!("Paused · resumes tomorrow {h:02}:{m:02}"),
+        (true, Locale::JaJp) => format!("一時停止中 · {h:02}:{m:02} 再開"),
+        (false, Locale::JaJp) => format!("一時停止中 · 明日 {h:02}:{m:02} 再開"),
+        (true, Locale::KoKr) => format!("일시 중지됨 · {h:02}:{m:02} 재개"),
+        (false, Locale::KoKr) => format!("일시 중지됨 · 내일 {h:02}:{m:02} 재개"),
+        (true, Locale::RuRu) => format!("Пауза · возобновление в {h:02}:{m:02}"),
+        (false, Locale::RuRu) => format!("Пауза · возобновление завтра в {h:02}:{m:02}"),
+    }
+}
+
+pub fn daemon_offline_status(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "后台记录服务未运行",
+        Locale::ZhTw => "背景記錄服務未執行",
+        Locale::EnUs => "Background service is not running",
+        Locale::JaJp => "バックグラウンドサービスは停止中です",
+        Locale::KoKr => "백그라운드 서비스가 실행 중이 아닙니다",
+        Locale::RuRu => "Фоновая служба не запущена",
+    }
+}
+
+pub fn app_fallback_name(id: i64, locale: Locale) -> String {
+    match locale {
+        Locale::ZhCn => format!("应用 #{id}"),
+        Locale::ZhTw => format!("應用程式 #{id}"),
+        Locale::EnUs => format!("App #{id}"),
+        Locale::JaJp => format!("アプリ #{id}"),
+        Locale::KoKr => format!("앱 #{id}"),
+        Locale::RuRu => format!("Приложение #{id}"),
+    }
+}
+
+pub fn longest_focus_at_label(d: Date, hhmm: &str, locale: Locale) -> String {
+    let md = format_month_day(d, locale);
+    match locale {
+        Locale::ZhCn => format!("{md} {hhmm} 开始"),
+        Locale::ZhTw => format!("{md} {hhmm} 開始"),
+        Locale::EnUs => format!("Started {md} at {hhmm}"),
+        Locale::JaJp => format!("{md} {hhmm} 開始"),
+        Locale::KoKr => format!("{md} {hhmm} 시작"),
+        Locale::RuRu => format!("Начало: {md} в {hhmm}"),
+    }
+}
+
+pub fn queued_snooze_detail(hhmm: &str, locale: Locale) -> String {
+    match locale {
+        Locale::ZhCn => format!("稍后提醒，预计 {hhmm} 再次推送"),
+        Locale::ZhTw => format!("稍後提醒，預計 {hhmm} 再次推送"),
+        Locale::EnUs => format!("Snoozed · scheduled for {hhmm}"),
+        Locale::JaJp => format!("スヌーズ中 · {hhmm} に再通知予定"),
+        Locale::KoKr => format!("다시 알림 예약됨 · {hhmm} 예정"),
+        Locale::RuRu => format!("Отложено · повтор в {hhmm}"),
+    }
+}
+
+pub fn queued_defer_detail(hhmm: &str, locale: Locale) -> String {
+    match locale {
+        Locale::ZhCn => format!("免打扰推迟中（原定 {hhmm}）"),
+        Locale::ZhTw => format!("勿擾推遲中（原定 {hhmm}）"),
+        Locale::EnUs => format!("Deferred by Do Not Disturb (originally {hhmm})"),
+        Locale::JaJp => format!("集中モードにより保留中（予定 {hhmm}）"),
+        Locale::KoKr => format!("방해 금지로 보류 중 (원래 {hhmm})"),
+        Locale::RuRu => format!("Отложено режимом «Не беспокоить» (было в {hhmm})"),
+    }
+}
+
+pub fn empty_report_title(
+    kind_str: &str,
+    last_month: (i32, u8),
+    year: i32,
+    locale: Locale,
+) -> String {
+    match kind_str {
+        "month" => format_year_month(last_month.0, last_month.1, locale),
+        "year" => match locale {
+            Locale::ZhCn => format!("{year} 年度总结"),
+            Locale::ZhTw => format!("{year} 年度總結"),
+            Locale::EnUs => format!("{year} Year in Review"),
+            Locale::JaJp => format!("{year} 年間まとめ"),
+            Locale::KoKr => format!("{year} 연간 요약"),
+            Locale::RuRu => format!("Итоги {year} года"),
+        },
+        _ => match locale {
+            Locale::ZhCn => "上周周报",
+            Locale::ZhTw => "上週週報",
+            Locale::EnUs => "Last week's report",
+            Locale::JaJp => "先週の週次レポート",
+            Locale::KoKr => "지난주 주간 리포트",
+            Locale::RuRu => "Отчёт за прошлую неделю",
+        }
+        .to_string(),
+    }
+}
+
+pub fn empty_report_mouse_line(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "当前周期暂无鼠标移动记录",
+        Locale::ZhTw => "目前週期暫無滑鼠移動記錄",
+        Locale::EnUs => "No mouse movement recorded in this period",
+        Locale::JaJp => "この期間のマウス移動記録はありません",
+        Locale::KoKr => "이 기간의 마우스 이동 기록이 없습니다",
+        Locale::RuRu => "За этот период нет записей движения мыши",
+    }
+}
+
+pub fn empty_report_summary_line(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "尚无该周期的屏幕使用记录。",
+        Locale::ZhTw => "尚無該週期的螢幕使用記錄。",
+        Locale::EnUs => "No screen time recorded for this period yet.",
+        Locale::JaJp => "この期間のスクリーン使用記録はまだありません。",
+        Locale::KoKr => "이 기간의 화면 사용 기록이 아직 없습니다.",
+        Locale::RuRu => "За этот период ещё нет записей экранного времени.",
+    }
+}
+
+pub fn test_notification_sent_msg(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "已通过后台服务发送测试通知至 Windows 通知中心",
+        Locale::ZhTw => "已透過背景服務傳送測試通知至 Windows 通知中心",
+        Locale::EnUs => {
+            "Sent a test notification to Windows Notification Center via background service"
+        }
+        Locale::JaJp => {
+            "バックグラウンドサービス経由で Windows 通知センターにテスト通知を送信しました"
+        }
+        Locale::KoKr => "백그라운드 서비스를 통해 Windows 알림 센터로 테스트 알림을 보냈습니다",
+        Locale::RuRu => {
+            "Тестовое уведомление отправлено в центр уведомлений Windows через фоновую службу"
+        }
+    }
+}
+
+/// FFI 错误与警告文案键。
+#[derive(Debug, Clone, Copy)]
+pub enum Msg {
+    InvalidParams,
+    InvalidConfigParams,
+    InvalidReminderParams,
+    InvalidExportParams,
+    LocateDataDirFailed,
+    CreateDataDirFailed,
+    OpenDbFailed,
+    SaveIntroStateFailed,
+    QueryHomeFailed,
+    QueryFocusSpansFailed,
+    QueryInputTotalsFailed,
+    QueryKeyCountsFailed,
+    QueryHourlyKeysFailed,
+    QueryShortcutsFailed,
+    DayStartOutOfRange,
+    IdleMinutesOutOfRange,
+    UtcOffsetOutOfRange,
+    ConfigCorruptRefused,
+    SaveConfigFailed,
+    SyncExcludedFailed,
+    SavedDaemonOffline,
+    SedentaryMinutesRange,
+    SedentaryBreakRange,
+    EyeIntervalRange,
+    EyeLookAwayRange,
+    MaxDeferRange,
+    InvalidLateNightTime,
+    InvalidQuietStartTime,
+    InvalidQuietEndTime,
+    InvalidWrapUpTime,
+    EmptyExeName,
+    AppLimitMinutesRange,
+    SaveReminderConfigFailed,
+    RulesSavedDaemonOffline,
+    UnexpectedDaemonResponse,
+    DaemonNotRunningForTest,
+    ConnectDaemonFailed,
+    QueryMilestonesFailed,
+    ClearCelebrationsFailed,
+    ClearNotifHistoryFailed,
+    PauseDaemonFailed,
+    ResumeDaemonFailed,
+    DaemonExeNotFound,
+    LaunchDaemonFailed,
+    ExportDirNotFound,
+    NoDbToExport,
+    SnapshotFailed,
+    ExportJsonFailed,
+    ExportCsvFailed,
+    DaemonCommErrorClearAborted,
+    DaemonBadStatusClearAborted,
+    DaemonPauseErrorClearAborted,
+    DaemonPauseUnconfirmedClearAborted,
+    DaemonPauseTimeoutClearAborted,
+    ClearDbFailed,
+    ClearedDaemonResetUnconfirmed,
+    FolderNotFound,
+    OpenExplorerFailed,
+    SaveFilterRuleFailed,
+    RuleSavedSyncDbFailed,
+    FilterRuleSavedDaemonOffline,
+    EmptyExeOrCategory,
+    SaveCategoryFailed,
+    SaveAppLimitFailed,
+    AppLimitSavedDaemonOffline,
+    UnsupportedQuickReminder,
+    SaveQuickReminderFailed,
+    ReminderStateSavedDaemonOffline,
+    GenerateReportFailed,
+    InvalidProtocolUri,
+    ForwardSnoozeFailed,
+    AutostartSetFailed,
+    UnknownCommand,
+}
+
+pub fn text(msg: Msg, locale: Locale) -> &'static str {
+    use Locale::*;
+    use Msg::*;
+    match (msg, locale) {
+        (InvalidParams, ZhCn) => "参数错误",
+        (InvalidParams, ZhTw) => "參數錯誤",
+        (InvalidParams, EnUs) => "Invalid parameters",
+        (InvalidParams, JaJp) => "パラメータエラー",
+        (InvalidParams, KoKr) => "잘못된 매개변수",
+        (InvalidParams, RuRu) => "Некорректные параметры",
+
+        (InvalidConfigParams, ZhCn) => "配置参数无效",
+        (InvalidConfigParams, ZhTw) => "設定參數無效",
+        (InvalidConfigParams, EnUs) => "Invalid configuration parameters",
+        (InvalidConfigParams, JaJp) => "設定パラメータが無効です",
+        (InvalidConfigParams, KoKr) => "설정 매개변수가 올바르지 않습니다",
+        (InvalidConfigParams, RuRu) => "Недопустимые параметры конфигурации",
+
+        (InvalidReminderParams, ZhCn) => "提醒配置参数无效",
+        (InvalidReminderParams, ZhTw) => "提醒設定參數無效",
+        (InvalidReminderParams, EnUs) => "Invalid reminder parameters",
+        (InvalidReminderParams, JaJp) => "リマインダー設定パラメータが無効です",
+        (InvalidReminderParams, KoKr) => "알림 설정 매개변수가 올바르지 않습니다",
+        (InvalidReminderParams, RuRu) => "Недопустимые параметры напоминаний",
+
+        (InvalidExportParams, ZhCn) => "导出参数错误",
+        (InvalidExportParams, ZhTw) => "匯出參數錯誤",
+        (InvalidExportParams, EnUs) => "Invalid export parameters",
+        (InvalidExportParams, JaJp) => "エクスポートパラメータが無効です",
+        (InvalidExportParams, KoKr) => "내보내기 매개변수가 올바르지 않습니다",
+        (InvalidExportParams, RuRu) => "Некорректные параметры экспорта",
+
+        (LocateDataDirFailed, ZhCn) => "无法定位数据目录",
+        (LocateDataDirFailed, ZhTw) => "無法定位資料目錄",
+        (LocateDataDirFailed, EnUs) => "Unable to locate data directory",
+        (LocateDataDirFailed, JaJp) => "データディレクトリを特定できません",
+        (LocateDataDirFailed, KoKr) => "데이터 디렉터리를 찾을 수 없습니다",
+        (LocateDataDirFailed, RuRu) => "Не удалось определить каталог данных",
+
+        (CreateDataDirFailed, ZhCn) => "创建数据目录失败",
+        (CreateDataDirFailed, ZhTw) => "建立資料目錄失敗",
+        (CreateDataDirFailed, EnUs) => "Failed to create data directory",
+        (CreateDataDirFailed, JaJp) => "データディレクトリの作成に失敗しました",
+        (CreateDataDirFailed, KoKr) => "데이터 디렉터리 생성 실패",
+        (CreateDataDirFailed, RuRu) => "Не удалось создать каталог данных",
+
+        (OpenDbFailed, ZhCn) => "打开数据库失败",
+        (OpenDbFailed, ZhTw) => "開啟資料庫失敗",
+        (OpenDbFailed, EnUs) => "Failed to open database",
+        (OpenDbFailed, JaJp) => "データベースを開けませんでした",
+        (OpenDbFailed, KoKr) => "데이터베이스를 열지 못했습니다",
+        (OpenDbFailed, RuRu) => "Не удалось открыть базу данных",
+
+        (SaveIntroStateFailed, ZhCn) => "保存首次说明状态失败",
+        (SaveIntroStateFailed, ZhTw) => "儲存首次說明狀態失敗",
+        (SaveIntroStateFailed, EnUs) => "Failed to save onboarding state",
+        (SaveIntroStateFailed, JaJp) => "初回案内状態の保存に失敗しました",
+        (SaveIntroStateFailed, KoKr) => "초기 안내 상태 저장 실패",
+        (SaveIntroStateFailed, RuRu) => "Не удалось сохранить состояние приветствия",
+
+        (QueryHomeFailed, ZhCn) => "查询主页汇总失败",
+        (QueryHomeFailed, ZhTw) => "查詢主頁彙總失敗",
+        (QueryHomeFailed, EnUs) => "Failed to query home summary",
+        (QueryHomeFailed, JaJp) => "ホーム集計の取得に失敗しました",
+        (QueryHomeFailed, KoKr) => "홈 요약 조회 실패",
+        (QueryHomeFailed, RuRu) => "Не удалось загрузить сводку главной страницы",
+
+        (QueryFocusSpansFailed, ZhCn) => "查询前台区间失败",
+        (QueryFocusSpansFailed, ZhTw) => "查詢前景區間失敗",
+        (QueryFocusSpansFailed, EnUs) => "Failed to query foreground spans",
+        (QueryFocusSpansFailed, JaJp) => "フォアグラウンド区間の取得に失敗しました",
+        (QueryFocusSpansFailed, KoKr) => "포그라운드 구간 조회 실패",
+        (QueryFocusSpansFailed, RuRu) => "Не удалось загрузить интервалы активности",
+
+        (QueryInputTotalsFailed, ZhCn) => "查询键鼠合计失败",
+        (QueryInputTotalsFailed, ZhTw) => "查詢鍵鼠合計失敗",
+        (QueryInputTotalsFailed, EnUs) => "Failed to query input totals",
+        (QueryInputTotalsFailed, JaJp) => "入力合計の取得に失敗しました",
+        (QueryInputTotalsFailed, KoKr) => "입력 합계 조회 실패",
+        (QueryInputTotalsFailed, RuRu) => "Не удалось загрузить итоги ввода",
+
+        (QueryKeyCountsFailed, ZhCn) => "查询按键分布失败",
+        (QueryKeyCountsFailed, ZhTw) => "查詢按鍵分佈失敗",
+        (QueryKeyCountsFailed, EnUs) => "Failed to query key distribution",
+        (QueryKeyCountsFailed, JaJp) => "キー分布の取得に失敗しました",
+        (QueryKeyCountsFailed, KoKr) => "키 분포 조회 실패",
+        (QueryKeyCountsFailed, RuRu) => "Не удалось загрузить распределение клавиш",
+
+        (QueryHourlyKeysFailed, ZhCn) => "查询小时按键分布失败",
+        (QueryHourlyKeysFailed, ZhTw) => "查詢小時按鍵分佈失敗",
+        (QueryHourlyKeysFailed, EnUs) => "Failed to query hourly key distribution",
+        (QueryHourlyKeysFailed, JaJp) => "時間帯別キー分布の取得に失敗しました",
+        (QueryHourlyKeysFailed, KoKr) => "시간대별 키 분포 조회 실패",
+        (QueryHourlyKeysFailed, RuRu) => "Не удалось загрузить почасовую статистику клавиш",
+
+        (QueryShortcutsFailed, ZhCn) => "查询快捷键统计失败",
+        (QueryShortcutsFailed, ZhTw) => "查詢快速鍵統計失敗",
+        (QueryShortcutsFailed, EnUs) => "Failed to query shortcut statistics",
+        (QueryShortcutsFailed, JaJp) => "ショートカット統計の取得に失敗しました",
+        (QueryShortcutsFailed, KoKr) => "단축키 통계 조회 실패",
+        (QueryShortcutsFailed, RuRu) => "Не удалось загрузить статистику сочетаний клавиш",
+
+        (DayStartOutOfRange, ZhCn) => "一天的起点时间超出合法范围",
+        (DayStartOutOfRange, ZhTw) => "一天的起點時間超出合法範圍",
+        (DayStartOutOfRange, EnUs) => "Day start time is out of valid range",
+        (DayStartOutOfRange, JaJp) => "1日の開始時刻が有効範囲外です",
+        (DayStartOutOfRange, KoKr) => "하루 시작 시각이 유효 범위를 벗어났습니다",
+        (DayStartOutOfRange, RuRu) => "Время начала дня выходит за допустимые пределы",
+
+        (IdleMinutesOutOfRange, ZhCn) => "空闲判定时长需在 1 到 120 分钟之间",
+        (IdleMinutesOutOfRange, ZhTw) => "閒置判定時長需在 1 到 120 分鐘之間",
+        (IdleMinutesOutOfRange, EnUs) => "Idle timeout must be between 1 and 120 minutes",
+        (IdleMinutesOutOfRange, JaJp) => "アイドル判定時間は 1〜120 分の範囲で指定してください",
+        (IdleMinutesOutOfRange, KoKr) => "유휴 판정 시간은 1분에서 120분 사이여야 합니다",
+        (IdleMinutesOutOfRange, RuRu) => "Порог бездействия должен быть от 1 до 120 минут",
+
+        (UtcOffsetOutOfRange, ZhCn) => "UTC 偏移超出合法范围（-12:00 ~ +14:00）",
+        (UtcOffsetOutOfRange, ZhTw) => "UTC 偏移超出合法範圍（-12:00 ~ +14:00）",
+        (UtcOffsetOutOfRange, EnUs) => "UTC offset must be between -12:00 and +14:00",
+        (UtcOffsetOutOfRange, JaJp) => "UTC オフセットは -12:00〜+14:00 の範囲で指定してください",
+        (UtcOffsetOutOfRange, KoKr) => "UTC 오프셋은 -12:00 ~ +14:00 범위여야 합니다",
+        (UtcOffsetOutOfRange, RuRu) => "Смещение UTC должно быть в пределах от -12:00 до +14:00",
+
+        (ConfigCorruptRefused, ZhCn) => "现有配置文件损坏或不可读，已拒绝覆盖",
+        (ConfigCorruptRefused, ZhTw) => "現有設定檔損壞或無法讀取，已拒絕覆寫",
+        (ConfigCorruptRefused, EnUs) => {
+            "Existing config file is corrupt or unreadable; refused to overwrite"
+        }
+        (ConfigCorruptRefused, JaJp) => {
+            "既存の設定ファイルが破損または読み取れないため上書きを中止しました"
+        }
+        (ConfigCorruptRefused, KoKr) => {
+            "기존 설정 파일이 손상되었거나 읽을 수 없어 덮어쓰기를 거부했습니다"
+        }
+        (ConfigCorruptRefused, RuRu) => {
+            "Текущий файл конфигурации повреждён или недоступен; перезапись отменена"
+        }
+
+        (SaveConfigFailed, ZhCn) => "保存配置失败",
+        (SaveConfigFailed, ZhTw) => "儲存設定失敗",
+        (SaveConfigFailed, EnUs) => "Failed to save configuration",
+        (SaveConfigFailed, JaJp) => "設定の保存に失敗しました",
+        (SaveConfigFailed, KoKr) => "설정 저장 실패",
+        (SaveConfigFailed, RuRu) => "Не удалось сохранить конфигурацию",
+
+        (SyncExcludedFailed, ZhCn) => "配置已保存，但同步数据库排除标记失败",
+        (SyncExcludedFailed, ZhTw) => "設定已儲存，但同步資料庫排除標記失敗",
+        (SyncExcludedFailed, EnUs) => {
+            "Settings saved, but syncing excluded flags to the database failed"
+        }
+        (SyncExcludedFailed, JaJp) => {
+            "設定は保存されましたが、データベースの除外フラグ同期に失敗しました"
+        }
+        (SyncExcludedFailed, KoKr) => {
+            "설정은 저장되었으나 데이터베이스 제외 플래그 동기화에 실패했습니다"
+        }
+        (SyncExcludedFailed, RuRu) => {
+            "Настройки сохранены, но не удалось синхронизировать исключения в базе"
+        }
+
+        (SavedDaemonOffline, ZhCn) => {
+            "设置已保存；后台服务当前未运行或未响应，将在下次启动时生效。"
+        }
+        (SavedDaemonOffline, ZhTw) => {
+            "設定已儲存；背景服務目前未執行或未回應，將在下次啟動時生效。"
+        }
+        (SavedDaemonOffline, EnUs) => {
+            "Settings saved. Background service is not running or did not respond; changes will apply on next start."
+        }
+        (SavedDaemonOffline, JaJp) => {
+            "設定を保存しました。バックグラウンドサービスが未起動または無応答のため、次回起動時に反映されます。"
+        }
+        (SavedDaemonOffline, KoKr) => {
+            "설정이 저장되었습니다. 백그라운드 서비스가 실행 중이 아니거나 응답하지 않아 다음 시작 시 적용됩니다."
+        }
+        (SavedDaemonOffline, RuRu) => {
+            "Настройки сохранены. Фоновая служба не запущена или не отвечает; изменения применятся при следующем запуске."
+        }
+
+        (SedentaryMinutesRange, ZhCn) => "久坐提醒时长需在 5 到 480 分钟之间",
+        (SedentaryMinutesRange, ZhTw) => "久坐提醒時長需在 5 到 480 分鐘之間",
+        (SedentaryMinutesRange, EnUs) => "Break interval must be between 5 and 480 minutes",
+        (SedentaryMinutesRange, JaJp) => {
+            "休憩リマインダーの間隔は 5〜480 分の範囲で指定してください"
+        }
+        (SedentaryMinutesRange, KoKr) => "휴식 알림 간격은 5분에서 480분 사이여야 합니다",
+        (SedentaryMinutesRange, RuRu) => {
+            "Интервал напоминания о перерыве должен быть от 5 до 480 минут"
+        }
+
+        (SedentaryBreakRange, ZhCn) => "休息判定离开时长需在 1 到 60 分钟之间",
+        (SedentaryBreakRange, ZhTw) => "休息判定離開時長需在 1 到 60 分鐘之間",
+        (SedentaryBreakRange, EnUs) => "Break reset duration must be between 1 and 60 minutes",
+        (SedentaryBreakRange, JaJp) => "休憩判定の離席時間は 1〜60 分の範囲で指定してください",
+        (SedentaryBreakRange, KoKr) => "휴식 판정 자리 비움 시간은 1분에서 60분 사이여야 합니다",
+        (SedentaryBreakRange, RuRu) => "Длительность паузы для сброса должна быть от 1 до 60 минут",
+
+        (EyeIntervalRange, ZhCn) => "护眼提醒间隔需在 5 到 180 分钟之间",
+        (EyeIntervalRange, ZhTw) => "護眼提醒間隔需在 5 到 180 分鐘之間",
+        (EyeIntervalRange, EnUs) => "Eye care interval must be between 5 and 180 minutes",
+        (EyeIntervalRange, JaJp) => "目の休憩間隔は 5〜180 分の範囲で指定してください",
+        (EyeIntervalRange, KoKr) => "눈 휴식 알림 간격은 5분에서 180분 사이여야 합니다",
+        (EyeIntervalRange, RuRu) => "Интервал отдыха для глаз должен быть от 5 до 180 минут",
+
+        (EyeLookAwayRange, ZhCn) => "远眺时长需在 5 到 120 秒之间",
+        (EyeLookAwayRange, ZhTw) => "遠眺時長需在 5 到 120 秒之間",
+        (EyeLookAwayRange, EnUs) => "Look-away duration must be between 5 and 120 seconds",
+        (EyeLookAwayRange, JaJp) => "遠くを見る時間は 5〜120 秒の範囲で指定してください",
+        (EyeLookAwayRange, KoKr) => "먼 곳 응시 시간은 5초에서 120초 사이여야 합니다",
+        (EyeLookAwayRange, RuRu) => "Время взгляда вдаль должно быть от 5 до 120 секунд",
+
+        (MaxDeferRange, ZhCn) => "推迟提醒最长等待时长需在 5 到 240 分钟之间",
+        (MaxDeferRange, ZhTw) => "推遲提醒最長等待時長需在 5 到 240 分鐘之間",
+        (MaxDeferRange, EnUs) => "Maximum defer time must be between 5 and 240 minutes",
+        (MaxDeferRange, JaJp) => {
+            "保留リマインダーの最大待機時間は 5〜240 分の範囲で指定してください"
+        }
+        (MaxDeferRange, KoKr) => "알림 보류 최대 대기 시간은 5분에서 240분 사이여야 합니다",
+        (MaxDeferRange, RuRu) => "Максимальное время откладывания должно быть от 5 до 240 минут",
+
+        (InvalidLateNightTime, ZhCn) => "深夜提醒时间格式无效",
+        (InvalidLateNightTime, ZhTw) => "深夜提醒時間格式無效",
+        (InvalidLateNightTime, EnUs) => "Invalid late night reminder time",
+        (InvalidLateNightTime, JaJp) => "深夜リマインダーの時刻形式が無効です",
+        (InvalidLateNightTime, KoKr) => "심야 알림 시간 형식이 올바르지 않습니다",
+        (InvalidLateNightTime, RuRu) => "Неверный формат времени позднего напоминания",
+
+        (InvalidQuietStartTime, ZhCn) => "安静时段开始时间格式无效",
+        (InvalidQuietStartTime, ZhTw) => "安靜時段開始時間格式無效",
+        (InvalidQuietStartTime, EnUs) => "Invalid quiet hours start time",
+        (InvalidQuietStartTime, JaJp) => "サイレント時間帯の開始時刻が無効です",
+        (InvalidQuietStartTime, KoKr) => "방해 금지 시작 시간 형식이 올바르지 않습니다",
+        (InvalidQuietStartTime, RuRu) => "Неверный формат времени начала тихих часов",
+
+        (InvalidQuietEndTime, ZhCn) => "安静时段结束时间格式无效",
+        (InvalidQuietEndTime, ZhTw) => "安靜時段結束時間格式無效",
+        (InvalidQuietEndTime, EnUs) => "Invalid quiet hours end time",
+        (InvalidQuietEndTime, JaJp) => "サイレント時間帯の終了時刻が無効です",
+        (InvalidQuietEndTime, KoKr) => "방해 금지 종료 시간 형식이 올바르지 않습니다",
+        (InvalidQuietEndTime, RuRu) => "Неверный формат времени окончания тихих часов",
+
+        (InvalidWrapUpTime, ZhCn) => "收工总结时间格式无效",
+        (InvalidWrapUpTime, ZhTw) => "收工總結時間格式無效",
+        (InvalidWrapUpTime, EnUs) => "Invalid daily wrap-up time",
+        (InvalidWrapUpTime, JaJp) => "一日のまとめ時刻の形式が無効です",
+        (InvalidWrapUpTime, KoKr) => "하루 마무리 시간 형식이 올바르지 않습니다",
+        (InvalidWrapUpTime, RuRu) => "Неверный формат времени итогов дня",
+
+        (EmptyExeName, ZhCn) => "进程名不能为空",
+        (EmptyExeName, ZhTw) => "處理程序名稱不可為空",
+        (EmptyExeName, EnUs) => "Executable name cannot be empty",
+        (EmptyExeName, JaJp) => "実行ファイル名は空にできません",
+        (EmptyExeName, KoKr) => "실행 파일 이름은 비어 있을 수 없습니다",
+        (EmptyExeName, RuRu) => "Имя исполняемого файла не может быть пустым",
+
+        (AppLimitMinutesRange, ZhCn) => "每日限额需在 5 到 1440 分钟之间",
+        (AppLimitMinutesRange, ZhTw) => "每日限額需在 5 到 1440 分鐘之間",
+        (AppLimitMinutesRange, EnUs) => "Daily limit must be between 5 and 1440 minutes",
+        (AppLimitMinutesRange, JaJp) => "1日の上限は 5〜1440 分の範囲で指定してください",
+        (AppLimitMinutesRange, KoKr) => "일일 한도는 5분에서 1440분 사이여야 합니다",
+        (AppLimitMinutesRange, RuRu) => "Дневной лимит должен быть от 5 до 1440 минут",
+
+        (SaveReminderConfigFailed, ZhCn) => "保存提醒配置失败",
+        (SaveReminderConfigFailed, ZhTw) => "儲存提醒設定失敗",
+        (SaveReminderConfigFailed, EnUs) => "Failed to save reminder settings",
+        (SaveReminderConfigFailed, JaJp) => "リマインダー設定の保存に失敗しました",
+        (SaveReminderConfigFailed, KoKr) => "알림 설정 저장 실패",
+        (SaveReminderConfigFailed, RuRu) => "Не удалось сохранить настройки напоминаний",
+
+        (RulesSavedDaemonOffline, ZhCn) => {
+            "规则已保存；后台服务当前未运行或未响应，将在启动后生效。"
+        }
+        (RulesSavedDaemonOffline, ZhTw) => {
+            "規則已儲存；背景服務目前未執行或未回應，將在啟動後生效。"
+        }
+        (RulesSavedDaemonOffline, EnUs) => {
+            "Rules saved. Background service is not running or did not respond; changes will apply after restart."
+        }
+        (RulesSavedDaemonOffline, JaJp) => {
+            "ルールを保存しました。バックグラウンドサービスが未起動または無応答のため、起動後に反映されます。"
+        }
+        (RulesSavedDaemonOffline, KoKr) => {
+            "규칙이 저장되었습니다. 백그라운드 서비스가 실행 중이 아니거나 응답하지 않아 시작 후 적용됩니다."
+        }
+        (RulesSavedDaemonOffline, RuRu) => {
+            "Правила сохранены. Фоновая служба не запущена или не отвечает; изменения применятся после запуска."
+        }
+
+        (UnexpectedDaemonResponse, ZhCn) => "后台服务返回了意外响应",
+        (UnexpectedDaemonResponse, ZhTw) => "背景服務傳回了非預期回應",
+        (UnexpectedDaemonResponse, EnUs) => "Background service returned an unexpected response",
+        (UnexpectedDaemonResponse, JaJp) => {
+            "バックグラウンドサービスから予期しない応答がありました"
+        }
+        (UnexpectedDaemonResponse, KoKr) => "백그라운드 서비스가 예상치 못한 응답을 반환했습니다",
+        (UnexpectedDaemonResponse, RuRu) => "Фоновая служба вернула неожиданный ответ",
+
+        (DaemonNotRunningForTest, ZhCn) => {
+            "后台记录服务未运行，请先前往「设置」启动后台服务后再测试通知"
+        }
+        (DaemonNotRunningForTest, ZhTw) => {
+            "背景記錄服務未執行，請先前往「設定」啟動背景服務後再測試通知"
+        }
+        (DaemonNotRunningForTest, EnUs) => {
+            "Background service is not running. Start it in Settings before sending a test notification."
+        }
+        (DaemonNotRunningForTest, JaJp) => {
+            "バックグラウンドサービスが停止中です。設定から起動してからテスト通知をお試しください。"
+        }
+        (DaemonNotRunningForTest, KoKr) => {
+            "백그라운드 서비스가 실행 중이 아닙니다. 설정에서 먼저 시작한 뒤 테스트해 주세요."
+        }
+        (DaemonNotRunningForTest, RuRu) => {
+            "Фоновая служба не запущена. Запустите её в настройках перед проверкой уведомлений."
+        }
+
+        (ConnectDaemonFailed, ZhCn) => "连接后台服务失败",
+        (ConnectDaemonFailed, ZhTw) => "連線背景服務失敗",
+        (ConnectDaemonFailed, EnUs) => "Failed to connect to background service",
+        (ConnectDaemonFailed, JaJp) => "バックグラウンドサービスへの接続に失敗しました",
+        (ConnectDaemonFailed, KoKr) => "백그라운드 서비스 연결 실패",
+        (ConnectDaemonFailed, RuRu) => "Не удалось подключиться к фоновой службе",
+
+        (QueryMilestonesFailed, ZhCn) => "查询里程碑进度失败",
+        (QueryMilestonesFailed, ZhTw) => "查詢里程碑進度失敗",
+        (QueryMilestonesFailed, EnUs) => "Failed to query milestone progress",
+        (QueryMilestonesFailed, JaJp) => "マイルストーン進捗の取得に失敗しました",
+        (QueryMilestonesFailed, KoKr) => "마일스톤 진행 상태 조회 실패",
+        (QueryMilestonesFailed, RuRu) => "Не удалось загрузить прогресс достижений",
+
+        (ClearCelebrationsFailed, ZhCn) => "清空待展示里程碑队列失败",
+        (ClearCelebrationsFailed, ZhTw) => "清空待顯示里程碑佇列失敗",
+        (ClearCelebrationsFailed, EnUs) => "Failed to clear pending milestone celebrations",
+        (ClearCelebrationsFailed, JaJp) => "未表示マイルストーンのクリアに失敗しました",
+        (ClearCelebrationsFailed, KoKr) => "대기 중인 마일스톤 알림 초기화 실패",
+        (ClearCelebrationsFailed, RuRu) => "Не удалось очистить очередь уведомлений о достижениях",
+
+        (ClearNotifHistoryFailed, ZhCn) => "清空通知历史失败",
+        (ClearNotifHistoryFailed, ZhTw) => "清空通知歷史失敗",
+        (ClearNotifHistoryFailed, EnUs) => "Failed to clear notification history",
+        (ClearNotifHistoryFailed, JaJp) => "通知履歴のクリアに失敗しました",
+        (ClearNotifHistoryFailed, KoKr) => "알림 기록 삭제 실패",
+        (ClearNotifHistoryFailed, RuRu) => "Не удалось очистить историю уведомлений",
+
+        (PauseDaemonFailed, ZhCn) => "无法暂停后台记录",
+        (PauseDaemonFailed, ZhTw) => "無法暫停背景記錄",
+        (PauseDaemonFailed, EnUs) => "Unable to pause background tracking",
+        (PauseDaemonFailed, JaJp) => "バックグラウンド記録を一時停止できません",
+        (PauseDaemonFailed, KoKr) => "백그라운드 기록을 일시 중지할 수 없습니다",
+        (PauseDaemonFailed, RuRu) => "Не удалось приостановить фоновый учёт",
+
+        (ResumeDaemonFailed, ZhCn) => "无法恢复后台记录",
+        (ResumeDaemonFailed, ZhTw) => "無法恢復背景記錄",
+        (ResumeDaemonFailed, EnUs) => "Unable to resume background tracking",
+        (ResumeDaemonFailed, JaJp) => "バックグラウンド記録を再開できません",
+        (ResumeDaemonFailed, KoKr) => "백그라운드 기록을 재개할 수 없습니다",
+        (ResumeDaemonFailed, RuRu) => "Не удалось возобновить фоновый учёт",
+
+        (DaemonExeNotFound, ZhCn) => "未在程序同目录找到 FluentTimeDaemon.exe",
+        (DaemonExeNotFound, ZhTw) => "未在程式同目錄找到 FluentTimeDaemon.exe",
+        (DaemonExeNotFound, EnUs) => {
+            "FluentTimeDaemon.exe was not found in the application directory"
+        }
+        (DaemonExeNotFound, JaJp) => "アプリディレクトリに FluentTimeDaemon.exe が見つかりません",
+        (DaemonExeNotFound, KoKr) => "프로그램 폴더에서 FluentTimeDaemon.exe를 찾을 수 없습니다",
+        (DaemonExeNotFound, RuRu) => "Файл FluentTimeDaemon.exe не найден в папке приложения",
+
+        (LaunchDaemonFailed, ZhCn) => "启动后台服务失败",
+        (LaunchDaemonFailed, ZhTw) => "啟動背景服務失敗",
+        (LaunchDaemonFailed, EnUs) => "Failed to launch background service",
+        (LaunchDaemonFailed, JaJp) => "バックグラウンドサービスの起動に失敗しました",
+        (LaunchDaemonFailed, KoKr) => "백그라운드 서비스 실행 실패",
+        (LaunchDaemonFailed, RuRu) => "Не удалось запустить фоновую службу",
+
+        (ExportDirNotFound, ZhCn) => "目标导出目录不存在",
+        (ExportDirNotFound, ZhTw) => "目標匯出目錄不存在",
+        (ExportDirNotFound, EnUs) => "Target export directory does not exist",
+        (ExportDirNotFound, JaJp) => "エクスポート先ディレクトリが存在しません",
+        (ExportDirNotFound, KoKr) => "대상 내보내기 폴더가 존재하지 않습니다",
+        (ExportDirNotFound, RuRu) => "Целевая папка экспорта не существует",
+
+        (NoDbToExport, ZhCn) => "尚无可供导出的本地记录数据库",
+        (NoDbToExport, ZhTw) => "尚無可供匯出的本機記錄資料庫",
+        (NoDbToExport, EnUs) => "No local database available to export yet",
+        (NoDbToExport, JaJp) => "エクスポート可能なローカルデータベースがありません",
+        (NoDbToExport, KoKr) => "내보낼 로컬 데이터베이스가 아직 없습니다",
+        (NoDbToExport, RuRu) => "Локальная база данных для экспорта отсутствует",
+
+        (SnapshotFailed, ZhCn) => "建立一致性快照失败",
+        (SnapshotFailed, ZhTw) => "建立一致性快照失敗",
+        (SnapshotFailed, EnUs) => "Failed to create consistent read snapshot",
+        (SnapshotFailed, JaJp) => "スナップショットの作成に失敗しました",
+        (SnapshotFailed, KoKr) => "일관성 스냅샷 생성 실패",
+        (SnapshotFailed, RuRu) => "Не удалось создать снимок базы данных",
+
+        (ExportJsonFailed, ZhCn) => "导出 JSON 失败",
+        (ExportJsonFailed, ZhTw) => "匯出 JSON 失敗",
+        (ExportJsonFailed, EnUs) => "Failed to export JSON",
+        (ExportJsonFailed, JaJp) => "JSON のエクスポートに失敗しました",
+        (ExportJsonFailed, KoKr) => "JSON 내보내기 실패",
+        (ExportJsonFailed, RuRu) => "Не удалось экспортировать JSON",
+
+        (ExportCsvFailed, ZhCn) => "导出 CSV 失败",
+        (ExportCsvFailed, ZhTw) => "匯出 CSV 失敗",
+        (ExportCsvFailed, EnUs) => "Failed to export CSV",
+        (ExportCsvFailed, JaJp) => "CSV のエクスポートに失敗しました",
+        (ExportCsvFailed, KoKr) => "CSV 내보내기 실패",
+        (ExportCsvFailed, RuRu) => "Не удалось экспортировать CSV",
+
+        (DaemonCommErrorClearAborted, ZhCn) => {
+            "后台服务通信异常，为防止旧记录回流已取消删除，请稍后重试"
+        }
+        (DaemonCommErrorClearAborted, ZhTw) => {
+            "背景服務通訊異常，為防止舊記錄回流已取消刪除，請稍後重試"
+        }
+        (DaemonCommErrorClearAborted, EnUs) => {
+            "Background service communication error; deletion aborted to prevent stale data write-back"
+        }
+        (DaemonCommErrorClearAborted, JaJp) => {
+            "バックグラウンドサービスとの通信エラーのため、データ書き戻し防止で削除を中止しました"
+        }
+        (DaemonCommErrorClearAborted, KoKr) => {
+            "백그라운드 서비스 통신 오류로 데이터 재유입을 막기 위해 삭제를 취소했습니다"
+        }
+        (DaemonCommErrorClearAborted, RuRu) => {
+            "Ошибка связи с фоновой службой; удаление отменено во избежание возврата старых данных"
+        }
+
+        (DaemonBadStatusClearAborted, ZhCn) => "后台服务返回异常状态，已取消删除",
+        (DaemonBadStatusClearAborted, ZhTw) => "背景服務傳回異常狀態，已取消刪除",
+        (DaemonBadStatusClearAborted, EnUs) => {
+            "Background service returned an invalid status; deletion aborted"
+        }
+        (DaemonBadStatusClearAborted, JaJp) => {
+            "バックグラウンドサービスが異常な状態を返したため削除を中止しました"
+        }
+        (DaemonBadStatusClearAborted, KoKr) => {
+            "백그라운드 서비스가 비정상 상태를 반환하여 삭제를 취소했습니다"
+        }
+        (DaemonBadStatusClearAborted, RuRu) => {
+            "Фоновая служба вернула некорректный статус; удаление отменено"
+        }
+
+        (DaemonPauseErrorClearAborted, ZhCn) => "后台未能暂停记录，已取消删除",
+        (DaemonPauseErrorClearAborted, ZhTw) => "背景未能暫停記錄，已取消刪除",
+        (DaemonPauseErrorClearAborted, EnUs) => {
+            "Background service could not pause recording; deletion aborted"
+        }
+        (DaemonPauseErrorClearAborted, JaJp) => {
+            "バックグラウンド記録を一時停止できなかったため削除を中止しました"
+        }
+        (DaemonPauseErrorClearAborted, KoKr) => {
+            "백그라운드 기록을 일시 중지할 수 없어 삭제를 취소했습니다"
+        }
+        (DaemonPauseErrorClearAborted, RuRu) => {
+            "Не удалось приостановить фоновый учёт; удаление отменено"
+        }
+
+        (DaemonPauseUnconfirmedClearAborted, ZhCn) => "后台未能确认暂停，已取消删除",
+        (DaemonPauseUnconfirmedClearAborted, ZhTw) => "背景未能確認暫停，已取消刪除",
+        (DaemonPauseUnconfirmedClearAborted, EnUs) => {
+            "Background service did not confirm pause; deletion aborted"
+        }
+        (DaemonPauseUnconfirmedClearAborted, JaJp) => {
+            "バックグラウンドの一時停止確認を得られなかったため削除を中止しました"
+        }
+        (DaemonPauseUnconfirmedClearAborted, KoKr) => {
+            "백그라운드 일시 중지 확인을 받지 못해 삭제를 취소했습니다"
+        }
+        (DaemonPauseUnconfirmedClearAborted, RuRu) => {
+            "Фоновая служба не подтвердила паузу; удаление отменено"
+        }
+
+        (DaemonPauseTimeoutClearAborted, ZhCn) => "暂停后台记录超时或失败，已取消删除",
+        (DaemonPauseTimeoutClearAborted, ZhTw) => "暫停背景記錄逾時或失敗，已取消刪除",
+        (DaemonPauseTimeoutClearAborted, EnUs) => {
+            "Timed out or failed while pausing background service; deletion aborted"
+        }
+        (DaemonPauseTimeoutClearAborted, JaJp) => {
+            "バックグラウンド一時停止がタイムアウトまたは失敗したため削除を中止しました"
+        }
+        (DaemonPauseTimeoutClearAborted, KoKr) => {
+            "백그라운드 일시 중지 시간 초과 또는 실패로 삭제를 취소했습니다"
+        }
+        (DaemonPauseTimeoutClearAborted, RuRu) => {
+            "Таймаут или ошибка паузы фоновой службы; удаление отменено"
+        }
+
+        (ClearDbFailed, ZhCn) => "清空数据库失败",
+        (ClearDbFailed, ZhTw) => "清空資料庫失敗",
+        (ClearDbFailed, EnUs) => "Failed to clear database",
+        (ClearDbFailed, JaJp) => "データベースの初期化に失敗しました",
+        (ClearDbFailed, KoKr) => "데이터베이스 초기화 실패",
+        (ClearDbFailed, RuRu) => "Не удалось очистить базу данных",
+
+        (ClearedDaemonResetUnconfirmed, ZhCn) => {
+            "数据库已清空，但后台内存缓存未确认重置，请重启后台服务以防旧记录回流。"
+        }
+        (ClearedDaemonResetUnconfirmed, ZhTw) => {
+            "資料庫已清空，但背景記憶體快取未確認重設，請重新啟動背景服務以防舊記錄回流。"
+        }
+        (ClearedDaemonResetUnconfirmed, EnUs) => {
+            "Database cleared, but background service cache reset was not confirmed. Restart the background service to prevent stale writes."
+        }
+        (ClearedDaemonResetUnconfirmed, JaJp) => {
+            "データベースは削除されましたが、バックグラウンドのキャッシュ初期化を確認できませんでした。サービスを再起動してください。"
+        }
+        (ClearedDaemonResetUnconfirmed, KoKr) => {
+            "데이터베이스가 삭제되었으나 백그라운드 캐시 초기화가 확인되지 않았습니다. 서비스를 다시 시작해 주세요."
+        }
+        (ClearedDaemonResetUnconfirmed, RuRu) => {
+            "База очищена, но сброс кэша фоновой службы не подтверждён. Перезапустите службу."
+        }
+
+        (FolderNotFound, ZhCn) => "目录不存在",
+        (FolderNotFound, ZhTw) => "目錄不存在",
+        (FolderNotFound, EnUs) => "Directory does not exist",
+        (FolderNotFound, JaJp) => "ディレクトリが存在しません",
+        (FolderNotFound, KoKr) => "폴더가 존재하지 않습니다",
+        (FolderNotFound, RuRu) => "Каталог не существует",
+
+        (OpenExplorerFailed, ZhCn) => "无法打开资源管理器",
+        (OpenExplorerFailed, ZhTw) => "無法開啟檔案總管",
+        (OpenExplorerFailed, EnUs) => "Unable to open File Explorer",
+        (OpenExplorerFailed, JaJp) => "エクスプローラーを開けませんでした",
+        (OpenExplorerFailed, KoKr) => "파일 탐색기를 열 수 없습니다",
+        (OpenExplorerFailed, RuRu) => "Не удалось открыть Проводник",
+
+        (SaveFilterRuleFailed, ZhCn) => "保存过滤规则失败",
+        (SaveFilterRuleFailed, ZhTw) => "儲存過濾規則失敗",
+        (SaveFilterRuleFailed, EnUs) => "Failed to save filter rule",
+        (SaveFilterRuleFailed, JaJp) => "フィルタールールの保存に失敗しました",
+        (SaveFilterRuleFailed, KoKr) => "필터 규칙 저장 실패",
+        (SaveFilterRuleFailed, RuRu) => "Не удалось сохранить правило фильтрации",
+
+        (RuleSavedSyncDbFailed, ZhCn) => "规则已保存，但同步数据库标记失败",
+        (RuleSavedSyncDbFailed, ZhTw) => "規則已儲存，但同步資料庫標記失敗",
+        (RuleSavedSyncDbFailed, EnUs) => "Rule saved, but syncing database flags failed",
+        (RuleSavedSyncDbFailed, JaJp) => "ルールは保存されましたが、データベース同期に失敗しました",
+        (RuleSavedSyncDbFailed, KoKr) => {
+            "규칙은 저장되었으나 데이터베이스 플래그 동기화에 실패했습니다"
+        }
+        (RuleSavedSyncDbFailed, RuRu) => "Правило сохранено, но синхронизация с базой не удалась",
+
+        (FilterRuleSavedDaemonOffline, ZhCn) => {
+            "过滤规则已保存；后台服务未运行或未响应，将在启动后生效。"
+        }
+        (FilterRuleSavedDaemonOffline, ZhTw) => {
+            "過濾規則已儲存；背景服務未執行或未回應，將在啟動後生效。"
+        }
+        (FilterRuleSavedDaemonOffline, EnUs) => {
+            "Filter rule saved. Background service is not running or did not respond; changes will apply on next start."
+        }
+        (FilterRuleSavedDaemonOffline, JaJp) => {
+            "フィルタールールを保存しました。バックグラウンドサービスが未起動のため次回起動時に反映されます。"
+        }
+        (FilterRuleSavedDaemonOffline, KoKr) => {
+            "필터 규칙이 저장되었습니다. 백그라운드 서비스 시작 후 적용됩니다."
+        }
+        (FilterRuleSavedDaemonOffline, RuRu) => {
+            "Правило сохранено. Изменения вступят в силу после запуска фоновой службы."
+        }
+
+        (EmptyExeOrCategory, ZhCn) => "进程名与分类名称均不能为空",
+        (EmptyExeOrCategory, ZhTw) => "處理程序名稱與分類名稱均不可為空",
+        (EmptyExeOrCategory, EnUs) => "Executable name and category cannot be empty",
+        (EmptyExeOrCategory, JaJp) => "実行ファイル名とカテゴリ名は空にできません",
+        (EmptyExeOrCategory, KoKr) => "실행 파일 이름과 분류 이름은 비어 있을 수 없습니다",
+        (EmptyExeOrCategory, RuRu) => "Имя файла и категория не могут быть пустыми",
+
+        (SaveCategoryFailed, ZhCn) => "保存应用分类失败",
+        (SaveCategoryFailed, ZhTw) => "儲存應用程式分類失敗",
+        (SaveCategoryFailed, EnUs) => "Failed to save app category",
+        (SaveCategoryFailed, JaJp) => "アプリカテゴリの保存に失敗しました",
+        (SaveCategoryFailed, KoKr) => "앱 분류 저장 실패",
+        (SaveCategoryFailed, RuRu) => "Не удалось сохранить категорию приложения",
+
+        (SaveAppLimitFailed, ZhCn) => "保存应用限额失败",
+        (SaveAppLimitFailed, ZhTw) => "儲存應用程式限額失敗",
+        (SaveAppLimitFailed, EnUs) => "Failed to save app limit",
+        (SaveAppLimitFailed, JaJp) => "アプリ上限の保存に失敗しました",
+        (SaveAppLimitFailed, KoKr) => "앱 사용 한도 저장 실패",
+        (SaveAppLimitFailed, RuRu) => "Не удалось сохранить лимит приложения",
+
+        (AppLimitSavedDaemonOffline, ZhCn) => {
+            "应用限额已保存；后台服务未运行或未响应，将在启动后生效。"
+        }
+        (AppLimitSavedDaemonOffline, ZhTw) => {
+            "應用程式限額已儲存；背景服務未執行或未回應，將在啟動後生效。"
+        }
+        (AppLimitSavedDaemonOffline, EnUs) => {
+            "App limit saved. Background service is not running or did not respond; changes will apply on next start."
+        }
+        (AppLimitSavedDaemonOffline, JaJp) => {
+            "アプリ上限を保存しました。バックグラウンドサービス起動後に反映されます。"
+        }
+        (AppLimitSavedDaemonOffline, KoKr) => {
+            "앱 한도가 저장되었습니다. 백그라운드 서비스 시작 후 적용됩니다."
+        }
+        (AppLimitSavedDaemonOffline, RuRu) => {
+            "Лимит сохранён. Изменения применятся после запуска фоновой службы."
+        }
+
+        (UnsupportedQuickReminder, ZhCn) => "不支持的快捷提醒类型",
+        (UnsupportedQuickReminder, ZhTw) => "不支援的快速提醒類型",
+        (UnsupportedQuickReminder, EnUs) => "Unsupported reminder type",
+        (UnsupportedQuickReminder, JaJp) => "未対応のクイックリマインダー種別です",
+        (UnsupportedQuickReminder, KoKr) => "지원하지 않는 빠른 알림 유형입니다",
+        (UnsupportedQuickReminder, RuRu) => "Неподдерживаемый тип напоминания",
+
+        (SaveQuickReminderFailed, ZhCn) => "保存提醒开关失败",
+        (SaveQuickReminderFailed, ZhTw) => "儲存提醒開關失敗",
+        (SaveQuickReminderFailed, EnUs) => "Failed to save reminder toggle",
+        (SaveQuickReminderFailed, JaJp) => "リマインダー切替の保存に失敗しました",
+        (SaveQuickReminderFailed, KoKr) => "알림 상태 저장 실패",
+        (SaveQuickReminderFailed, RuRu) => "Не удалось сохранить состояние напоминания",
+
+        (ReminderStateSavedDaemonOffline, ZhCn) => {
+            "提醒状态已保存；后台服务未运行或未响应，将在启动后生效。"
+        }
+        (ReminderStateSavedDaemonOffline, ZhTw) => {
+            "提醒狀態已儲存；背景服務未執行或未回應，將在啟動後生效。"
+        }
+        (ReminderStateSavedDaemonOffline, EnUs) => {
+            "Reminder state saved. Background service is not running or did not respond; changes will apply on next start."
+        }
+        (ReminderStateSavedDaemonOffline, JaJp) => {
+            "リマインダー状態を保存しました。バックグラウンドサービス起動後に反映されます。"
+        }
+        (ReminderStateSavedDaemonOffline, KoKr) => {
+            "알림 상태가 저장되었습니다. 백그라운드 서비스 시작 후 적용됩니다."
+        }
+        (ReminderStateSavedDaemonOffline, RuRu) => {
+            "Состояние напоминания сохранено и применится после запуска фоновой службы."
+        }
+
+        (GenerateReportFailed, ZhCn) => "生成周期报告失败",
+        (GenerateReportFailed, ZhTw) => "產生週期報告失敗",
+        (GenerateReportFailed, EnUs) => "Failed to generate period report",
+        (GenerateReportFailed, JaJp) => "期間レポートの生成に失敗しました",
+        (GenerateReportFailed, KoKr) => "기간 리포트 생성 실패",
+        (GenerateReportFailed, RuRu) => "Не удалось сформировать отчёт",
+
+        (InvalidProtocolUri, ZhCn) => "无法解析协议 URI",
+        (InvalidProtocolUri, ZhTw) => "無法解析通訊協定 URI",
+        (InvalidProtocolUri, EnUs) => "Unable to parse protocol URI",
+        (InvalidProtocolUri, JaJp) => "プロトコル URI を解析できません",
+        (InvalidProtocolUri, KoKr) => "프로토콜 URI를 구문 분석할 수 없습니다",
+        (InvalidProtocolUri, RuRu) => "Не удалось разобрать URI протокола",
+
+        (ForwardSnoozeFailed, ZhCn) => "转发提醒指令失败",
+        (ForwardSnoozeFailed, ZhTw) => "轉發提醒指令失敗",
+        (ForwardSnoozeFailed, EnUs) => "Failed to forward reminder action",
+        (ForwardSnoozeFailed, JaJp) => "リマインダー操作の転送に失敗しました",
+        (ForwardSnoozeFailed, KoKr) => "알림 명령 전달 실패",
+        (ForwardSnoozeFailed, RuRu) => "Не удалось передать команду напоминания",
+
+        (AutostartSetFailed, ZhCn) => "修改开机自启失败",
+        (AutostartSetFailed, ZhTw) => "修改開機自動啟動失敗",
+        (AutostartSetFailed, EnUs) => "Failed to update launch at startup setting",
+        (AutostartSetFailed, JaJp) => "自動起動設定の変更に失敗しました",
+        (AutostartSetFailed, KoKr) => "시작 프로그램 설정 변경 실패",
+        (AutostartSetFailed, RuRu) => "Не удалось изменить настройку автозапуска",
+
+        (UnknownCommand, ZhCn) => "未知命令",
+        (UnknownCommand, ZhTw) => "未知命令",
+        (UnknownCommand, EnUs) => "Unknown command",
+        (UnknownCommand, JaJp) => "不明なコマンド",
+        (UnknownCommand, KoKr) => "알 수 없는 명령",
+        (UnknownCommand, RuRu) => "Неизвестная команда",
+    }
+}
+
+pub fn with_detail(msg: Msg, locale: Locale, detail: impl std::fmt::Display) -> String {
+    let sep = match locale {
+        Locale::ZhCn | Locale::ZhTw | Locale::JaJp => "：",
+        Locale::EnUs | Locale::KoKr | Locale::RuRu => ": ",
+    };
+    format!("{}{sep}{detail}", text(msg, locale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluenttime_core::daytime::FixedOffset;
+    use time::macros::date;
+
+    #[test]
+    fn ffi_l10n_helpers_cover_all_six_locales() {
+        let tz = FixedOffset(8 * 3600);
+        let d = date!(2026 - 12 - 20);
+        let input = InputCounts {
+            keys: 1200,
+            lclick: 180,
+            rclick: 20,
+            mclick: 5,
+            scroll: 90,
+            mouse_mm: 52_000,
+        };
+        let kinds = [
+            nk::KIND_SEDENTARY,
+            nk::KIND_EYE,
+            nk::KIND_LATE_NIGHT,
+            nk::KIND_APP_LIMIT,
+            nk::KIND_MORNING,
+            nk::KIND_WRAP_UP,
+            nk::KIND_WELCOME,
+            nk::KIND_MILESTONE,
+            nk::KIND_ACHIEVEMENT,
+            nk::KIND_TEST,
+        ];
+        for loc in Locale::ALL {
+            for k in kinds {
+                let (cat, label) = notification_kind_meta(k, loc);
+                assert!(!cat.is_empty() && !label.is_empty());
+            }
+            let basis = basis_label("week", true, loc);
+            assert!(!basis.is_empty());
+            assert!(format_delta_text(600, 1200, basis, loc).is_some());
+            assert!(format_count_delta_text(100, 200, basis, loc).is_some());
+            assert!(format_distance_delta_text(5000, 10000, basis, loc).is_some());
+            assert!(!vk_label(0x20, loc).is_empty());
+            assert!(!vk_label(0xA0, loc).is_empty());
+            assert!(!vk_label(0x61, loc).is_empty());
+            assert!(format_last_flush_label(Some(1000), 1002, loc).is_some());
+            assert!(format_last_flush_label(Some(1000), 1030, loc).is_some());
+            assert!(format_last_flush_label(Some(1000), 1300, loc).is_some());
+            assert!(format_last_flush_label(Some(1000), 5000, loc).is_some());
+            assert!(!safe_keys_convert_text(0, d, loc).is_empty());
+            assert!(!safe_keys_convert_text(100, d, loc).is_empty());
+            assert!(!safe_keys_convert_text(1200, d, loc).is_empty());
+            assert!(!safe_mouse_convert_text(0, d, loc).is_empty());
+            assert!(!safe_mouse_convert_text(10_000, d, loc).is_empty());
+            assert!(!safe_mouse_convert_text(60_000, d, loc).is_empty());
+            assert!(!safe_mouse_convert_text(500_000, d, loc).is_empty());
+            assert!(!safe_mouse_convert_text(1_000_000, d, loc).is_empty());
+            assert!(!safe_scroll_convert_text(0, d, loc).is_empty());
+            assert!(!safe_scroll_convert_text(10, d, loc).is_empty());
+            assert!(!safe_scroll_convert_text(500, d, loc).is_empty());
+            assert!(!safe_clicks_convert_text(&input, loc).is_empty());
+            assert!(!pause_status_text(None, 1000, &tz, loc).is_empty());
+            assert!(!pause_status_text(Some(3600), 1000, &tz, loc).is_empty());
+            assert!(!daemon_offline_status(loc).is_empty());
+            assert!(!app_fallback_name(7, loc).is_empty());
+            assert!(!longest_focus_at_label(d, "09:00", loc).is_empty());
+            assert!(!queued_snooze_detail("14:30", loc).is_empty());
+            assert!(!queued_defer_detail("14:30", loc).is_empty());
+            assert!(!empty_report_title("week", (2026, 11), 2026, loc).is_empty());
+            assert!(!empty_report_title("month", (2026, 11), 2026, loc).is_empty());
+            assert!(!empty_report_title("year", (2026, 11), 2026, loc).is_empty());
+            assert!(!test_notification_sent_msg(loc).is_empty());
+            assert!(!text(Msg::UnknownCommand, loc).is_empty());
+        }
+    }
+}

@@ -26,7 +26,10 @@ fn table_is_well_formed() {
         assert!(!a.name.is_empty() && !a.description.is_empty());
         for text in [a.name, a.description] {
             for forbidden in ["波波", "bobo", "Echo", "相处", "见面", "回响"] {
-                assert!(!text.contains(forbidden), "包含旧文案 {forbidden:?}：{text}");
+                assert!(
+                    !text.contains(forbidden),
+                    "包含旧文案 {forbidden:?}：{text}"
+                );
             }
         }
     }
@@ -234,4 +237,37 @@ fn habits_light_weekday_and_streak() {
             .unwrap()
             .contains("minute_cursor")
     );
+}
+
+#[test]
+fn all_achievements_localized_across_six_locales() {
+    use crate::i18n::Locale;
+    for loc in Locale::ALL {
+        for kind in [
+            AchievementKind::Cumulative,
+            AchievementKind::Moment,
+            AchievementKind::Habit,
+            AchievementKind::Hidden,
+        ] {
+            assert!(!kind.label_in(loc).is_empty());
+        }
+        for def in ACHIEVEMENTS {
+            let (name, desc, unit) = def.localized(loc);
+            assert!(!name.is_empty(), "{}: {:?}", def.id, loc);
+            assert!(!desc.is_empty(), "{}: {:?}", def.id, loc);
+            assert!(!unit.is_empty(), "{}: {:?}", def.id, loc);
+            let locked = AchievementStatus {
+                def,
+                progress: 0,
+                unlocked_at: None,
+            };
+            if def.kind == AchievementKind::Hidden {
+                assert_eq!(locked.shown_name_in(loc), "???");
+                assert!(!locked.shown_description_in(loc).is_empty());
+            } else {
+                assert_eq!(locked.shown_name_in(loc), name);
+                assert_eq!(locked.shown_description_in(loc), desc);
+            }
+        }
+    }
 }

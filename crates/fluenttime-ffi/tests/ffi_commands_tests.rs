@@ -12,9 +12,7 @@ use fluenttime_ffi::commands::{
     ReportOverviewDto, ScreenPeriodDto, SettingsDto, SettingsSaveResultDto,
 };
 use fluenttime_ffi::envelope::FfiEnvelope;
-use fluenttime_ffi::{
-    FfiBuffer, fluenttime_free_buffer, fluenttime_init_core, fluenttime_invoke,
-};
+use fluenttime_ffi::{FfiBuffer, fluenttime_free_buffer, fluenttime_init_core, fluenttime_invoke};
 use serde::de::DeserializeOwned;
 use time::macros::datetime;
 
@@ -36,10 +34,8 @@ fn invoke_json<T: DeserializeOwned>(cmd: &str, payload: &str) -> FfiEnvelope<T> 
 }
 
 fn setup_temp_env(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "fluenttime-ffi-test-{tag}-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("fluenttime-ffi-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -198,18 +194,24 @@ fn ffi_mvp_end_to_end_offline() {
     assert!(home_after_intro.ok && home_after_intro.data.unwrap().intro_dismissed);
 
     // 2. screen.period.get (day / week / month)
-    let day_p: FfiEnvelope<ScreenPeriodDto> =
-        invoke_json("screen.period.get", r#"{"mode":"day","anchor":"2026-12-20"}"#);
+    let day_p: FfiEnvelope<ScreenPeriodDto> = invoke_json(
+        "screen.period.get",
+        r#"{"mode":"day","anchor":"2026-12-20"}"#,
+    );
     assert!(day_p.ok);
     assert_eq!(day_p.data.as_ref().unwrap().day_timeline.len(), 2);
 
-    let week_p: FfiEnvelope<ScreenPeriodDto> =
-        invoke_json("screen.period.get", r#"{"mode":"week","anchor":"2026-12-20"}"#);
+    let week_p: FfiEnvelope<ScreenPeriodDto> = invoke_json(
+        "screen.period.get",
+        r#"{"mode":"week","anchor":"2026-12-20"}"#,
+    );
     assert!(week_p.ok);
     assert_eq!(week_p.data.as_ref().unwrap().stacked_days.len(), 7);
 
-    let month_p: FfiEnvelope<ScreenPeriodDto> =
-        invoke_json("screen.period.get", r#"{"mode":"month","anchor":"2026-12-20"}"#);
+    let month_p: FfiEnvelope<ScreenPeriodDto> = invoke_json(
+        "screen.period.get",
+        r#"{"mode":"month","anchor":"2026-12-20"}"#,
+    );
     assert!(month_p.ok);
     assert_eq!(month_p.data.as_ref().unwrap().month_heatmap.len(), 31);
 
@@ -223,7 +225,12 @@ fn ffi_mvp_end_to_end_offline() {
     let d = detail.data.unwrap();
     assert_eq!(d.total_secs, 120 * 60);
     assert_eq!(d.category, "开发");
-    assert!(d.longest_focus_at_label.as_deref().unwrap_or("").contains("09:00"));
+    assert!(
+        d.longest_focus_at_label
+            .as_deref()
+            .unwrap_or("")
+            .contains("09:00")
+    );
     assert_eq!(d.hourly_secs.len(), 24);
     assert_eq!(d.hourly_secs[9], 3600);
     assert_eq!(d.hourly_secs[10], 3600);
@@ -277,10 +284,8 @@ fn ffi_mvp_end_to_end_offline() {
     );
     assert!(tog_back.ok && tog_back.data.unwrap().saved);
 
-    let rep_res: FfiEnvelope<ReportOverviewDto> = invoke_json(
-        "report.get",
-        r#"{"kind":"week","anchor":"2026-12-20"}"#,
-    );
+    let rep_res: FfiEnvelope<ReportOverviewDto> =
+        invoke_json("report.get", r#"{"kind":"week","anchor":"2026-12-20"}"#);
     assert!(rep_res.ok, "report.get err: {:?}", rep_res.error);
     let rep = rep_res.data.unwrap();
     assert!(rep.has_data);
@@ -288,11 +293,14 @@ fn ffi_mvp_end_to_end_offline() {
     assert!(!rep.top_apps.is_empty());
 
     // 3.5 keyboard.period.get (day / week / month)
-    let kb_day: FfiEnvelope<KeyboardPeriodDto> =
-        invoke_json("keyboard.period.get", r#"{"mode":"day","anchor":"2026-12-20"}"#);
+    let kb_day: FfiEnvelope<KeyboardPeriodDto> = invoke_json(
+        "keyboard.period.get",
+        r#"{"mode":"day","anchor":"2026-12-20"}"#,
+    );
     assert!(kb_day.ok, "kb_day err: {:?}", kb_day.error);
     let kd = kb_day.data.unwrap();
     assert_eq!(kd.input.keys, 1200);
+    assert_eq!(kd.keyboard_layout, "full104");
     assert_eq!(kd.input.clicks, 205);
     assert_eq!(kd.prev_keys, 800);
     assert!(kd.keys_delta_text.as_deref().unwrap_or("").contains("400"));
@@ -310,19 +318,71 @@ fn ffi_mvp_end_to_end_offline() {
     assert_eq!(kd.app_inputs.len(), 1);
     assert_eq!(kd.app_inputs[0].name, "Visual Studio Code");
 
-    let kb_week: FfiEnvelope<KeyboardPeriodDto> =
-        invoke_json("keyboard.period.get", r#"{"mode":"week","anchor":"2026-12-20"}"#);
+    let kb_week: FfiEnvelope<KeyboardPeriodDto> = invoke_json(
+        "keyboard.period.get",
+        r#"{"mode":"week","anchor":"2026-12-20"}"#,
+    );
     assert!(kb_week.ok);
     assert_eq!(kb_week.data.unwrap().input.keys, 2000);
 
-    // 4. settings.get + settings.save (exclude msedge.exe)
+    // 4. settings.get + settings.save (exclude msedge.exe + persist keyboard_layout + language)
     let settings: FfiEnvelope<SettingsDto> = invoke_json("settings.get", "{}");
     assert!(settings.ok);
+    assert_eq!(settings.data.as_ref().unwrap().keyboard_layout, "full104");
+    assert_eq!(settings.data.as_ref().unwrap().language, "system");
     assert_eq!(settings.data.as_ref().unwrap().known_apps.len(), 2);
+
+    // 验证 6 种语言保存读取与核心 FFI 接口本地化输出
+    for (lang, expected_dur_substr, expected_ach_first) in [
+        ("zh-CN", "小时", "初次记录"),
+        ("zh-TW", "小時", "初次記錄"),
+        ("en-US", "h", "First Record"),
+        ("ja-JP", "時間", "初回記録"),
+        ("ko-KR", "시간", "첫 기록"),
+        ("ru-RU", "ч", "Первая запись"),
+    ] {
+        let save_lang: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
+            "settings.save",
+            &format!(
+                r#"{{"theme":"system","keyboard_layout":"full104","language":"{lang}","day_start_hour":4,"day_start_minute":0,"utc_offset_minutes":480,"idle_minutes":5,"allowlist_enabled":false,"excluded_apps":[],"allowed_apps":[]}}"#
+            ),
+        );
+        assert!(save_lang.ok && save_lang.data.unwrap().saved);
+
+        let st: FfiEnvelope<SettingsDto> = invoke_json("settings.get", "{}");
+        assert_eq!(st.data.unwrap().language, lang);
+
+        let hm: FfiEnvelope<HomeSummaryDto> =
+            invoke_json("home.summary.get", r#"{"day":"2026-12-20"}"#);
+        let hmd = hm.data.unwrap();
+        assert!(
+            hmd.screen_duration_text.contains(expected_dur_substr),
+            "lang={lang} got={}",
+            hmd.screen_duration_text
+        );
+        assert!(!hmd.date_label.is_empty());
+        assert!(!hmd.keys_convert_text.is_empty());
+        assert!(!hmd.mouse_convert_text.is_empty());
+        assert!(!hmd.clicks_convert_text.is_empty());
+
+        let rp: FfiEnvelope<ReportOverviewDto> =
+            invoke_json("report.get", r#"{"kind":"week","anchor":"2026-12-20"}"#);
+        let rpd = rp.data.unwrap();
+        assert!(!rpd.title.is_empty() && !rpd.summary_line.is_empty());
+
+        let ac: FfiEnvelope<AchievementsOverviewDto> = invoke_json("achievements.list", "{}");
+        let acd = ac.data.unwrap();
+        assert_eq!(acd.items[0].name, expected_ach_first);
+        assert!(
+            acd.items
+                .iter()
+                .all(|i| !i.kind_label.is_empty() && !i.unit.is_empty())
+        );
+    }
 
     let save_res: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
         "settings.save",
-        r#"{"theme":"dark","day_start_hour":4,"day_start_minute":0,"utc_offset_minutes":480,"idle_minutes":10,"allowlist_enabled":false,"excluded_apps":["msedge.exe"],"allowed_apps":[]}"#,
+        r#"{"theme":"dark","keyboard_layout":"tkl87","language":"zh-CN","day_start_hour":4,"day_start_minute":0,"utc_offset_minutes":480,"idle_minutes":10,"allowlist_enabled":false,"excluded_apps":["msedge.exe"],"allowed_apps":[]}"#,
     );
     assert!(save_res.ok && save_res.data.unwrap().saved);
 
@@ -379,12 +439,19 @@ fn ffi_mvp_end_to_end_offline() {
     );
     assert!(notif_save.ok && notif_save.data.unwrap().saved);
 
-    // 验证配置持久化且未破坏 settings.save 刚保存的主题/过滤规则
+    // 验证配置持久化且未破坏 settings.save 刚保存的主题/键盘布局/过滤规则
     let settings_check: FfiEnvelope<SettingsDto> = invoke_json("settings.get", "{}");
     let sc = settings_check.data.unwrap();
     assert_eq!(sc.theme, "dark");
+    assert_eq!(sc.keyboard_layout, "tkl87");
     assert_eq!(sc.idle_minutes, 10);
     assert_eq!(sc.excluded_apps, vec!["msedge.exe".to_string()]);
+
+    let kb_after_layout: FfiEnvelope<KeyboardPeriodDto> = invoke_json(
+        "keyboard.period.get",
+        r#"{"mode":"day","anchor":"2026-12-20"}"#,
+    );
+    assert_eq!(kb_after_layout.data.unwrap().keyboard_layout, "tkl87");
 
     let notif_after: FfiEnvelope<NotificationsOverviewDto> = invoke_json("notifications.get", "{}");
     let na = notif_after.data.unwrap();
@@ -446,8 +513,16 @@ fn ffi_mvp_end_to_end_offline() {
     assert_eq!(ach.total_count, 20);
     assert!(ach.unlocked_count >= 1);
     assert!(!ach.pending_celebrations.is_empty());
-    assert!(ach.pending_celebrations.iter().any(|a| a.id == "first_echo"));
-    assert!(ach.items.iter().any(|a| a.id == "new_year" && a.masked && a.name == "???"));
+    assert!(
+        ach.pending_celebrations
+            .iter()
+            .any(|a| a.id == "first_echo")
+    );
+    assert!(
+        ach.items
+            .iter()
+            .any(|a| a.id == "new_year" && a.masked && a.name == "???")
+    );
 
     let clr_cel: FfiEnvelope<bool> = invoke_json("achievements.celebrate.clear", "{}");
     assert!(clr_cel.ok && clr_cel.data == Some(true));
@@ -482,6 +557,18 @@ fn ffi_mvp_end_to_end_offline() {
     assert!(intro_reset.ok && intro_reset.data == Some(false));
     let intro_after_reset: FfiEnvelope<bool> = invoke_json("home.intro.get", "{}");
     assert!(intro_after_reset.ok && intro_after_reset.data == Some(false));
+
+    // 老库（已累计超过 1 天）即使未点击“知道了”，主页也不再弹出首次说明条
+    {
+        let db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+        let ten_days_ago = time::OffsetDateTime::now_utc().unix_timestamp() - 10 * 86_400;
+        fluenttime_core::stats::set_installed_at(db.conn(), ten_days_ago).unwrap();
+    }
+    let home_veteran: FfiEnvelope<HomeSummaryDto> =
+        invoke_json("home.summary.get", r#"{"day":"2026-12-20"}"#);
+    let hv = home_veteran.data.unwrap();
+    assert!(hv.days_recorded > 1);
+    assert!(hv.intro_dismissed);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -127,6 +127,84 @@ impl ThemeMode {
     }
 }
 
+/// 键盘热力图配列布局：默认 104 全键盘，可切换为 87 键 TKL（不含右侧数字小键盘）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum KeyboardLayout {
+    #[default]
+    Full104,
+    Tkl87,
+}
+
+impl KeyboardLayout {
+    pub const ALL: [KeyboardLayout; 2] = [KeyboardLayout::Full104, KeyboardLayout::Tkl87];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KeyboardLayout::Full104 => "full104",
+            KeyboardLayout::Tkl87 => "tkl87",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "full104" | "full" | "104" => Some(KeyboardLayout::Full104),
+            "tkl87" | "tkl" | "87" => Some(KeyboardLayout::Tkl87),
+            _ => None,
+        }
+    }
+}
+
+/// 界面语言设置：默认跟随 Windows 系统 UI 语言。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Language {
+    #[default]
+    System,
+    ZhCn,
+    ZhTw,
+    EnUs,
+    JaJp,
+    KoKr,
+    RuRu,
+}
+
+impl Language {
+    pub const ALL: [Language; 7] = [
+        Language::System,
+        Language::ZhCn,
+        Language::ZhTw,
+        Language::EnUs,
+        Language::JaJp,
+        Language::KoKr,
+        Language::RuRu,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Language::System => "system",
+            Language::ZhCn => "zh-CN",
+            Language::ZhTw => "zh-TW",
+            Language::EnUs => "en-US",
+            Language::JaJp => "ja-JP",
+            Language::KoKr => "ko-KR",
+            Language::RuRu => "ru-RU",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let normalized = s.trim().to_ascii_lowercase().replace('_', "-");
+        match normalized.as_str() {
+            "system" | "auto" => Some(Language::System),
+            "zh" | "zh-cn" | "zh-hans" | "zh-sg" => Some(Language::ZhCn),
+            "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" => Some(Language::ZhTw),
+            "en" | "en-us" | "en-gb" => Some(Language::EnUs),
+            "ja" | "ja-jp" => Some(Language::JaJp),
+            "ko" | "ko-kr" => Some(Language::KoKr),
+            "ru" | "ru-ru" => Some(Language::RuRu),
+            _ => None,
+        }
+    }
+}
+
 /// 写成字符串、读的时候认不出就用默认值的枚举。
 macro_rules! lenient_str_enum {
     ($t:ty) => {
@@ -145,12 +223,16 @@ macro_rules! lenient_str_enum {
 }
 lenient_str_enum!(AccentPreset);
 lenient_str_enum!(ThemeMode);
+lenient_str_enum!(KeyboardLayout);
+lenient_str_enum!(Language);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
     pub accent: AccentPreset,
     pub theme: ThemeMode,
+    pub keyboard_layout: KeyboardLayout,
+    pub language: Language,
 }
 
 // ---------------------------------------------------------------- 记录
@@ -286,53 +368,18 @@ pub fn default_category_for(exe_lower: &str) -> &'static str {
         | "docker desktop.exe"
         | "githubdesktop.exe" => "开发",
 
-        "msedge.exe"
-        | "chrome.exe"
-        | "firefox.exe"
-        | "brave.exe"
-        | "arc.exe"
-        | "opera.exe"
-        | "vivaldi.exe"
-        | "zen.exe" => "浏览",
+        "msedge.exe" | "chrome.exe" | "firefox.exe" | "brave.exe" | "arc.exe" | "opera.exe"
+        | "vivaldi.exe" | "zen.exe" => "浏览",
 
-        "wechat.exe"
-        | "weixin.exe"
-        | "qq.exe"
-        | "tim.exe"
-        | "feishu.exe"
-        | "lark.exe"
-        | "dingtalk.exe"
-        | "wxwork.exe"
-        | "slack.exe"
-        | "discord.exe"
-        | "telegram.exe"
-        | "ms-teams.exe"
-        | "teams.exe"
-        | "olk.exe"
-        | "outlook.exe"
-        | "thunderbird.exe"
-        | "zoom.exe"
-        | "wemeetapp.exe" => "沟通",
+        "wechat.exe" | "weixin.exe" | "qq.exe" | "tim.exe" | "feishu.exe" | "lark.exe"
+        | "dingtalk.exe" | "wxwork.exe" | "slack.exe" | "discord.exe" | "telegram.exe"
+        | "ms-teams.exe" | "teams.exe" | "olk.exe" | "outlook.exe" | "thunderbird.exe"
+        | "zoom.exe" | "wemeetapp.exe" => "沟通",
 
-        "obsidian.exe"
-        | "notion.exe"
-        | "typora.exe"
-        | "logseq.exe"
-        | "winword.exe"
-        | "excel.exe"
-        | "powerpnt.exe"
-        | "onenote.exe"
-        | "wps.exe"
-        | "et.exe"
-        | "wpp.exe"
-        | "figma.exe"
-        | "blender.exe"
-        | "photoshop.exe"
-        | "notepad.exe"
-        | "notepad++.exe"
-        | "powertoys.exe"
-        | "explorer.exe"
-        | "everything.exe" => "效率",
+        "obsidian.exe" | "notion.exe" | "typora.exe" | "logseq.exe" | "winword.exe"
+        | "excel.exe" | "powerpnt.exe" | "onenote.exe" | "wps.exe" | "et.exe" | "wpp.exe"
+        | "figma.exe" | "blender.exe" | "photoshop.exe" | "notepad.exe" | "notepad++.exe"
+        | "powertoys.exe" | "explorer.exe" | "everything.exe" => "效率",
 
         "spotify.exe"
         | "cloudmusic.exe"
@@ -619,6 +666,8 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.appearance.accent, AccentPreset::Apricot);
         assert_eq!(c.appearance.theme, ThemeMode::System);
+        assert_eq!(c.appearance.keyboard_layout, KeyboardLayout::Full104);
+        assert_eq!(c.appearance.language, Language::System);
         assert_eq!(c.day_start(), DayStart::new(4, 0));
         assert_eq!(c.record.idle_minutes, 5);
         assert_eq!(c.record.idle_secs(), 300);
@@ -692,9 +741,13 @@ mod tests {
 
     #[test]
     fn unknown_enum_values_fall_back() {
-        let c = Config::from_toml("[appearance]\naccent = \"purple\"\ntheme = \"DARK\"").unwrap();
+        let c = Config::from_toml(
+            "[appearance]\naccent = \"purple\"\ntheme = \"DARK\"\nkeyboard_layout = \"60pct\"",
+        )
+        .unwrap();
         assert_eq!(c.appearance.accent, AccentPreset::Apricot);
         assert_eq!(c.appearance.theme, ThemeMode::Dark);
+        assert_eq!(c.appearance.keyboard_layout, KeyboardLayout::Full104);
     }
 
     #[test]
@@ -708,6 +761,7 @@ mod tests {
         let mut c = Config::default();
         c.appearance.accent = AccentPreset::Graphite;
         c.appearance.theme = ThemeMode::Dark;
+        c.appearance.keyboard_layout = KeyboardLayout::Tkl87;
         c.record.day_start_minute = 30;
         c.record.utc_offset_minutes = Some(345);
         c.record.allowlist_enabled = true;
@@ -721,6 +775,7 @@ mod tests {
         c.rituals.birthday = Some("10-24".into());
         let text = c.to_toml();
         assert!(text.contains("accent = \"graphite\""));
+        assert!(text.contains("keyboard_layout = \"tkl87\""));
         assert!(text.contains("after = \"00:30\""));
         assert_eq!(Config::from_toml(&text).unwrap(), c);
 
@@ -744,5 +799,36 @@ mod tests {
         assert_eq!(AccentPreset::Apricot.index(), 0);
         assert_eq!(AccentPreset::Graphite.index(), 5);
         assert_eq!(AccentPreset::parse(" Sky "), Some(AccentPreset::Sky));
+    }
+
+    #[test]
+    fn language_parse_and_roundtrip() {
+        for lang in Language::ALL {
+            assert_eq!(Language::parse(lang.as_str()), Some(lang));
+        }
+        assert_eq!(Language::parse("auto"), Some(Language::System));
+        assert_eq!(Language::parse("zh"), Some(Language::ZhCn));
+        assert_eq!(Language::parse("zh-Hans"), Some(Language::ZhCn));
+        assert_eq!(Language::parse("zh_HK"), Some(Language::ZhTw));
+        assert_eq!(Language::parse("zh-MO"), Some(Language::ZhTw));
+        assert_eq!(Language::parse("zh-Hant"), Some(Language::ZhTw));
+        assert_eq!(Language::parse("en"), Some(Language::EnUs));
+        assert_eq!(Language::parse("ja"), Some(Language::JaJp));
+        assert_eq!(Language::parse("ko"), Some(Language::KoKr));
+        assert_eq!(Language::parse("ru"), Some(Language::RuRu));
+        assert_eq!(Language::parse("unknown"), None);
+
+        let mut cfg = Config::default();
+        cfg.appearance.language = Language::JaJp;
+        let toml = cfg.to_toml();
+        assert!(toml.contains("language = \"ja-JP\""));
+        assert_eq!(
+            Config::from_toml(&toml).unwrap().appearance.language,
+            Language::JaJp
+        );
+
+        // 未知语言回落到默认 System
+        let fallback = Config::from_toml("[appearance]\nlanguage = \"fr-FR\"").unwrap();
+        assert_eq!(fallback.appearance.language, Language::System);
     }
 }

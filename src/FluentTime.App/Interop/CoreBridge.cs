@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
+using FluentTime.App.Localization;
 using FluentTime.App.Platform;
 
 namespace FluentTime.App.Interop;
@@ -125,19 +126,19 @@ public static class CoreBridge
         {
             if (code != 0 && (outBuf.ptr == null || outBuf.len == 0))
             {
-                return CoreResult<TResp>.Failure("FFI_ERROR", $"Rust FFI 返回错误码 {code}");
+                return CoreResult<TResp>.Failure("FFI_ERROR", L10n.F("Rust FFI 返回错误码 {0}", code));
             }
 
             if (outBuf.ptr == null || outBuf.len == 0)
             {
-                return CoreResult<TResp>.Failure("EMPTY_BUFFER", "Rust FFI 返回空缓冲区");
+                return CoreResult<TResp>.Failure("EMPTY_BUFFER", L10n.T("Rust FFI 返回空缓冲区"));
             }
 
             var span = new ReadOnlySpan<byte>(outBuf.ptr, checked((int)outBuf.len));
             var env = JsonSerializer.Deserialize(span, respTypeInfo);
             if (env is null)
             {
-                return CoreResult<TResp>.Failure("DESERIALIZE_ERROR", "无法解析 FFI 响应");
+                return CoreResult<TResp>.Failure("DESERIALIZE_ERROR", L10n.T("无法解析 FFI 响应"));
             }
 
             if (env.Ok)
@@ -147,7 +148,7 @@ public static class CoreBridge
 
             return CoreResult<TResp>.Failure(
                 env.Error?.Code ?? "UNKNOWN_ERROR",
-                env.Error?.Message ?? "Rust 核心执行失败",
+                env.Error?.Message ?? L10n.T("Rust 核心执行失败"),
                 env.Error?.Retryable ?? false);
         }
         catch (Exception ex)
@@ -174,7 +175,7 @@ public static class CoreBridge
         var init = await EnsureInitializedAsync().ConfigureAwait(false);
         if (!init.IsOk)
         {
-            return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? "核心初始化失败");
+            return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? L10n.T("核心初始化失败"));
         }
 
         return await Task.Run(() =>
@@ -194,7 +195,7 @@ public static class CoreBridge
         var init = await EnsureInitializedAsync().ConfigureAwait(false);
         if (!init.IsOk)
         {
-            return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? "核心初始化失败");
+            return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? L10n.T("核心初始化失败"));
         }
 
         return await Task.Run(() =>

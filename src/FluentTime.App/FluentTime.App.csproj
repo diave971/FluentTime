@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
-    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <TargetPlatformMinVersion>10.0.18362.0</TargetPlatformMinVersion>
     <ApplicationTitle>FluentTime</ApplicationTitle>
     <DefaultLanguage>zh-CN</DefaultLanguage>
     <RootNamespace>FluentTime.App</RootNamespace>
@@ -15,8 +15,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseWinUI>true</UseWinUI>
-    <WindowsPackageType>None</WindowsPackageType>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <WindowsPackageType Condition="'$(WindowsPackageType)' == ''">None</WindowsPackageType>
+    <WindowsAppSDKSelfContained Condition="'$(WindowsAppSDKSelfContained)' == ''">true</WindowsAppSDKSelfContained>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
@@ -112,7 +112,7 @@
     <Copy SourceFiles="$(Win2dNativeDll)" DestinationFiles="$(OutDir)Microsoft.Graphics.Canvas.dll" SkipUnchangedFiles="true" Condition="!Exists('$(OutDir)Microsoft.Graphics.Canvas.dll') and Exists('$(Win2dNativeDll)')" />
   </Target>
 
-  <Target Name="CopyWin2DNativeDllToPublish" AfterTargets="Publish" Condition="'$(WindowsPackageType)' == 'None'">
+  <Target Name="CopyWin2DNativeDllToPublish" AfterTargets="Publish">
     <PropertyGroup>
       <Win2dNativeArch Condition="'$(Platform)' == 'ARM64'">win-arm64</Win2dNativeArch>
       <Win2dNativeArch Condition="'$(Platform)' != 'ARM64'">win-x64</Win2dNativeArch>

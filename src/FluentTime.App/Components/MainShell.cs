@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Reactor.Navigation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Hosting;
 using FluentTime.App.Components.Achievements;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Components.Home;
 using FluentTime.App.Components.Keyboard;
 using FluentTime.App.Components.Notifications;
@@ -18,6 +22,7 @@ using FluentTime.App.Components.Reports;
 using FluentTime.App.Components.Screen;
 using FluentTime.App.Components.Settings;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.Navigation;
 using FluentTime.App.Platform;
 using FluentTime.App.State;
@@ -34,24 +39,26 @@ internal sealed class MainShell : Component
     private static readonly SearchEntry[] AnchorSearchEntries =
     [
         // 设置项定位
-        new("设置 · 应用主题", ["主题", "深色", "浅色", "外观", "theme"], (_, n) => new AppRoute.Settings("theme", n)),
-        new("设置 · 开机自动启动", ["自启", "开机", "启动"], (_, n) => new AppRoute.Settings("autostart", n)),
-        new("设置 · 后台记录", ["后台记录", "后台", "暂停", "守护", "daemon"], (_, n) => new AppRoute.Settings("daemon", n)),
+        new("设置 · 界面语言", ["语言", "多语言", "中文", "english", "language", "日本語", "한국어", "русский", "locale"], (_, n) => new AppRoute.Settings("language", n)),
+        new("设置 · 应用主题", ["主题", "深色", "浅色", "外观", "theme", "dark", "light"], (_, n) => new AppRoute.Settings("theme", n)),
+        new("设置 · 键盘热力图布局", ["键盘热力图布局", "键盘布局", "全键盘", "104", "87", "tkl", "小键盘", "keyboard layout"], (_, n) => new AppRoute.Settings("keyboard-layout", n)),
+        new("设置 · 开机自动启动", ["自启", "开机", "启动", "startup", "autostart"], (_, n) => new AppRoute.Settings("autostart", n)),
+        new("设置 · 后台记录", ["后台记录", "后台", "暂停", "守护", "daemon", "background", "pause"], (_, n) => new AppRoute.Settings("daemon", n)),
         new("设置 · 统计与提醒时区", ["时区", "timezone", "utc"], (_, n) => new AppRoute.Settings("tz", n)),
-        new("设置 · 逻辑日切换起点", ["逻辑日", "起始时间", "分界", "daystart"], (_, n) => new AppRoute.Settings("daystart", n)),
+        new("设置 · 逻辑日切换起点", ["逻辑日", "起始时间", "分界", "daystart", "day start"], (_, n) => new AppRoute.Settings("daystart", n)),
         new("设置 · 离开空闲判定", ["空闲", "离开", "idle"], (_, n) => new AppRoute.Settings("idle", n)),
-        new("设置 · 应用统计过滤模式", ["排除", "白名单", "过滤", "名单", "filter"], (_, n) => new AppRoute.Settings("filter", n)),
-        new("设置 · 本地存储", ["本地存储", "数据目录", "日志", "数据库"], (_, n) => new AppRoute.Settings("storage", n)),
+        new("设置 · 应用统计过滤模式", ["排除", "白名单", "过滤", "名单", "filter", "exclude", "allowlist"], (_, n) => new AppRoute.Settings("filter", n)),
+        new("设置 · 本地存储", ["本地存储", "数据目录", "日志", "数据库", "storage", "database", "logs"], (_, n) => new AppRoute.Settings("storage", n)),
         new("设置 · 导出全部数据", ["导出", "csv", "json", "export"], (_, n) => new AppRoute.Settings("export", n)),
-        new("设置 · 清除全部记录", ["清除", "删除", "隐私", "privacy"], (_, n) => new AppRoute.Settings("clear", n)),
-        new("设置 · 关于", ["关于", "开源", "许可", "about"], (_, n) => new AppRoute.Settings("about", n)),
+        new("设置 · 清除全部记录", ["清除", "删除", "隐私", "privacy", "clear", "delete"], (_, n) => new AppRoute.Settings("clear", n)),
+        new("设置 · 关于", ["关于", "开源", "许可", "about", "license", "gpl"], (_, n) => new AppRoute.Settings("about", n)),
         // 提醒项定位
-        new("提醒与通知 · 久坐提醒", ["久坐", "起身", "sedentary"], (_, n) => new AppRoute.Notifications("sedentary", n)),
-        new("提醒与通知 · 护眼 20-20-20", ["护眼", "远眺", "eye"], (_, n) => new AppRoute.Notifications("eye", n)),
-        new("提醒与通知 · 深夜使用提醒", ["深夜", "熬夜", "late"], (_, n) => new AppRoute.Notifications("late", n)),
+        new("提醒与通知 · 久坐提醒", ["久坐", "起身", "sedentary", "break"], (_, n) => new AppRoute.Notifications("sedentary", n)),
+        new("提醒与通知 · 护眼 20-20-20", ["护眼", "远眺", "eye", "20-20-20"], (_, n) => new AppRoute.Notifications("eye", n)),
+        new("提醒与通知 · 深夜使用提醒", ["深夜", "熬夜", "late", "night"], (_, n) => new AppRoute.Notifications("late", n)),
         new("提醒与通知 · 早安概览", ["早安", "morning"], (_, n) => new AppRoute.Notifications("morning", n)),
         new("提醒与通知 · 收工总结", ["收工", "总结", "wrap"], (_, n) => new AppRoute.Notifications("wrap", n)),
-        new("提醒与通知 · 里程碑达成通知", ["里程碑通知"], (_, n) => new AppRoute.Notifications("milestone", n)),
+        new("提醒与通知 · 里程碑达成通知", ["里程碑通知", "milestone"], (_, n) => new AppRoute.Notifications("milestone", n)),
         new("提醒与通知 · 固定安静时段", ["免打扰", "安静", "勿扰", "dnd", "quiet"], (_, n) => new AppRoute.Notifications("quiet", n)),
         new("提醒与通知 · 应用每日限额", ["限额", "额度", "上限", "limit"], (_, n) => new AppRoute.Notifications("limits", n)),
     ];
@@ -74,6 +81,29 @@ internal sealed class MainShell : Component
     ];
 
     private static readonly string? TitleBarLogoUri = ResolveTitleBarLogoUri();
+    private static readonly IReadOnlyDictionary<string, int> EmptyRefreshEpochs =
+        new Dictionary<string, int>(StringComparer.Ordinal);
+    private const long StaleTabRefreshThresholdMs = 60_000;
+    private const float EntranceOffsetY = 36f;
+    private static readonly TimeSpan EntranceSlideDuration = TimeSpan.FromMilliseconds(220);
+    private const float DrillInStartScale = 0.94f;
+    private static readonly TimeSpan DrillInScaleDuration = TimeSpan.FromMilliseconds(280);
+    private static readonly TimeSpan DrillInOpacityDuration = TimeSpan.FromMilliseconds(110);
+
+    private sealed class TransitionTokenHolder
+    {
+        public int Token;
+        public Action? CancelPending;
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, TransitionTokenHolder> TransitionTokens = new();
+
+    private static void ClearPageReturnSnapshots()
+    {
+        ScreenTimePage.ClearReturnSnapshots();
+        KeyboardPage.ClearReturnSnapshots();
+        ReportsPage.ClearReturnSnapshots();
+        AppDetailPage.ClearReturnSnapshots();
+    }
 
     private static string? ResolveTitleBarLogoUri()
     {
@@ -95,10 +125,12 @@ internal sealed class MainShell : Component
         // 所有 Hooks 严格位于顶部无条件调用
         var nav = UseNavigation<AppRoute>(new AppRoute.Home());
         var (themeMode, setThemeMode) = UseState(AppThemeStore.ThemeMode, threadSafe: true);
+        var (languageMode, setLanguageMode) = UseState(AppLanguageStore.LanguageMode, threadSafe: true);
         var (dataVersion, setDataVersion) = UseState(0, threadSafe: true);
         var (paneOpen, setPaneOpen) = UseState(true);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (highlightNonce, setHighlightNonce) = UseState(0);
+        var (inPageAnchor, setInPageAnchor) = UseState<(string NavTag, string Section, int Nonce)?>(null);
         var (knownApps, setKnownApps) = UseState<IReadOnlyList<KnownAppDto>>(Array.Empty<KnownAppDto>(), threadSafe: true);
         var (daemonStatus, setDaemonStatus) = UseState<DaemonStatusDto?>(null, threadSafe: true);
         var (daemonBusy, setDaemonBusy) = UseState(false, threadSafe: true);
@@ -107,11 +139,22 @@ internal sealed class MainShell : Component
         var (pendingCelebrations, setPendingCelebrations) = UseState<IReadOnlyList<AchievementItemDto>>(Array.Empty<AchievementItemDto>(), threadSafe: true);
         var (activeToast, setActiveToast) = UseState<ToastMessage?>(ToastStore.Current, threadSafe: true);
         var (toastActionBusy, setToastActionBusy) = UseState(false, threadSafe: true);
+        var initialShowSplash = !StartupSplashOverlay.IsSkippedByEnvironment() && !PageChrome.ShouldReduceMotion(false);
+        var (splashVisible, setSplashVisible) = UseState(initialShowSplash, threadSafe: true);
+        var (shellMounted, setShellMounted) = UseState(!initialShowSplash, threadSafe: true);
+        var (staleRefreshEpochs, setStaleRefreshEpochs) = UseState(EmptyRefreshEpochs, threadSafe: true);
+        var staleRefreshEpochsRef = UseRef(EmptyRefreshEpochs);
+        staleRefreshEpochsRef.Current = staleRefreshEpochs;
 
         var daemonBtnRef = UseRef<DropDownButton?>(null);
         var searchBoxRef = UseRef<AutoSuggestBox?>(null);
         var toastHoveredRef = UseRef(false);
         var toastFocusedRef = UseRef(false);
+        var mountedTopTagsRef = UseRef(new List<string>(7));
+        var lastRouteByTagRef = UseRef(new Dictionary<string, AppRoute>(StringComparer.Ordinal));
+        var routeNonceByTagRef = UseRef(new Dictionary<string, int>(StringComparer.Ordinal));
+        var lastActiveTickByTagRef = UseRef(new Dictionary<string, long>(StringComparer.Ordinal));
+        var lastTransitionSlotKeyRef = UseRef<string?>(null);
         var announce = UseAnnounce();
         var systemIsDark = UseIsDarkTheme();
         var isHighContrast = UseHighContrast();
@@ -121,6 +164,59 @@ internal sealed class MainShell : Component
 
         var currentRoute = nav.CurrentRoute;
         var activeNavTag = currentRoute.ResolveNavTag();
+        var activeTopTag = currentRoute.IsTopLevel ? activeNavTag : string.Empty;
+
+        if (currentRoute.IsTopLevel)
+        {
+            if (!mountedTopTagsRef.Current.Contains(activeNavTag))
+            {
+                mountedTopTagsRef.Current.Add(activeNavTag);
+            }
+            lastRouteByTagRef.Current[activeNavTag] = currentRoute;
+        }
+
+        // 0. 切回已保活但久未访问（>=60s）的顶层统计页时，待切页帧完全稳定后再静默刷新一次（主页已有 10s 定时刷新）
+        UseEffect(() =>
+        {
+            if (string.IsNullOrEmpty(activeTopTag)) return () => { };
+
+            var now = Environment.TickCount64;
+            var hasPrev = lastActiveTickByTagRef.Current.TryGetValue(activeTopTag, out var prevTick);
+            lastActiveTickByTagRef.Current[activeTopTag] = now;
+
+            if (!hasPrev
+                || now - prevTick < StaleTabRefreshThresholdMs
+                || string.Equals(activeTopTag, "home", StringComparison.Ordinal)
+                || string.Equals(activeTopTag, "settings", StringComparison.Ordinal))
+            {
+                return () => { };
+            }
+
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            var targetTag = activeTopTag;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(300, ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested) return;
+
+                    var next = new Dictionary<string, int>(staleRefreshEpochsRef.Current, StringComparer.Ordinal);
+                    next[targetTag] = next.TryGetValue(targetTag, out var cur) ? cur + 1 : 1;
+                    staleRefreshEpochsRef.Current = next;
+                    setStaleRefreshEpochs(next);
+                }
+                catch (OperationCanceledException) { }
+            }, ct);
+
+            return () =>
+            {
+                cts.Cancel();
+                cts.Dispose();
+            };
+        }, activeTopTag);
 
         // 1. 绑定全局鼠标侧键、Alt+←/→ 返回/前进 与 Ctrl+F 聚焦搜索框
         UseEffect(() =>
@@ -135,16 +231,25 @@ internal sealed class MainShell : Component
             return () => binding.Dispose();
         });
 
-        // 2. 订阅主题热切换与全局底部 Toast
+        // 2. 订阅主题热切换、语言热切换与全局底部 Toast
         UseEffect(() =>
         {
             void OnThemeChanged(string mode) => setThemeMode(mode);
+            void OnLanguageChanged(string lang)
+            {
+                PageDataCache.ClearAll();
+                ClearPageReturnSnapshots();
+                setLanguageMode(lang);
+                setDataVersion(Interlocked.Increment(ref _dataVersionCounter));
+            }
             void OnToastChanged(ToastMessage? next) => setActiveToast(next);
             AppThemeStore.ThemeModeChanged += OnThemeChanged;
+            AppLanguageStore.LanguageChanged += OnLanguageChanged;
             ToastStore.ToastChanged += OnToastChanged;
             return () =>
             {
                 AppThemeStore.ThemeModeChanged -= OnThemeChanged;
+                AppLanguageStore.LanguageChanged -= OnLanguageChanged;
                 ToastStore.ToastChanged -= OnToastChanged;
             };
         });
@@ -165,7 +270,7 @@ internal sealed class MainShell : Component
             {
                 var spoken = string.IsNullOrWhiteSpace(toast.ActionLabel)
                     ? toast.Message
-                    : $"{toast.Message}，可执行{toast.ActionLabel}";
+                    : L10n.F("{0}，可执行{1}", toast.Message, toast.ActionLabel);
                 announce.Announce(spoken);
             }
             catch { }
@@ -210,6 +315,7 @@ internal sealed class MainShell : Component
                 var notifRes = await CoreBridge.GetNotificationsAsync(ct).ConfigureAwait(false);
                 if (!ct.IsCancellationRequested && notifRes.IsOk && notifRes.Data is not null)
                 {
+                    PageDataCache.SetNotifications(NotificationsPage.CloneOverview(notifRes.Data));
                     var count = notifRes.Data.AppLimits.Count(l =>
                         l.Enabled && l.MinutesPerDay > 0 && l.UsedSecs >= l.MinutesPerDay * 60.0 * 0.8);
                     setApproachingLimitCount(count);
@@ -218,7 +324,38 @@ internal sealed class MainShell : Component
                 var achRes = await CoreBridge.GetAchievementsAsync(ct).ConfigureAwait(false);
                 if (!ct.IsCancellationRequested && achRes.IsOk && achRes.Data is not null)
                 {
+                    PageDataCache.SetAchievements(achRes.Data);
                     setPendingCelebrations(achRes.Data.PendingCelebrations);
+                }
+            }
+
+            async Task WarmTopLevelSnapshotsAsync()
+            {
+                if (!ct.IsCancellationRequested && PageDataCache.TryGetScreenPeriod("day", null) is null)
+                {
+                    var screenRes = await CoreBridge.GetScreenPeriodAsync("day", null, ct).ConfigureAwait(false);
+                    if (!ct.IsCancellationRequested && screenRes.IsOk && screenRes.Data is not null)
+                    {
+                        PageDataCache.SetScreenPeriod("day", null, screenRes.Data);
+                    }
+                }
+
+                if (!ct.IsCancellationRequested && PageDataCache.TryGetKeyboardPeriod("day", null) is null)
+                {
+                    var kbRes = await CoreBridge.GetKeyboardPeriodAsync("day", null, ct).ConfigureAwait(false);
+                    if (!ct.IsCancellationRequested && kbRes.IsOk && kbRes.Data is not null)
+                    {
+                        PageDataCache.SetKeyboardPeriod("day", null, kbRes.Data);
+                    }
+                }
+
+                if (!ct.IsCancellationRequested && PageDataCache.TryGetReport("week", null) is null)
+                {
+                    var repRes = await CoreBridge.GetReportAsync("week", null, ct).ConfigureAwait(false);
+                    if (!ct.IsCancellationRequested && repRes.IsOk && repRes.Data is not null)
+                    {
+                        PageDataCache.SetReport("week", null, repRes.Data);
+                    }
                 }
             }
 
@@ -226,15 +363,33 @@ internal sealed class MainShell : Component
             {
                 try
                 {
-                    var res = await CoreBridge.GetSettingsAsync(ct).ConfigureAwait(false);
+                    var settingsTask = CoreBridge.GetSettingsAsync(ct);
+                    Task<CoreResult<HomeSummaryDto>>? homeTask = PageDataCache.GetHomeSummary() is null
+                        ? CoreBridge.GetHomeSummaryAsync(null, ct)
+                        : null;
+
+                    if (homeTask is not null)
+                    {
+                        await Task.WhenAll(settingsTask, homeTask).ConfigureAwait(false);
+                        var homeRes = homeTask.Result;
+                        if (!ct.IsCancellationRequested && homeRes.IsOk && homeRes.Data is not null)
+                        {
+                            PageDataCache.SetHomeSummary(homeRes.Data);
+                        }
+                    }
+
+                    var res = await settingsTask.ConfigureAwait(false);
                     if (!ct.IsCancellationRequested && res.IsOk && res.Data is not null)
                     {
+                        PageDataCache.SetSettings(SettingsPage.CloneSettings(res.Data));
                         AppThemeStore.SetThemeMode(res.Data.Theme);
+                        AppLanguageStore.SetLanguageMode(res.Data.Language);
                         setKnownApps(res.Data.KnownApps);
                         setDaemonStatus(res.Data.Daemon);
                     }
 
                     await RefreshSecondaryBadgesAsync().ConfigureAwait(false);
+                    await WarmTopLevelSnapshotsAsync().ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
                 catch { }
@@ -290,23 +445,24 @@ internal sealed class MainShell : Component
                     "settings" => new AppRoute.Settings(),
                     _ => new AppRoute.Home()
                 };
+                ClearPageReturnSnapshots();
                 nav.Reset(target);
             });
 
             return () => SingleInstanceGuard.SetPageRouteHandler(null);
         });
 
-        // 5. 静态侧边栏结构（单色图标与 InfoBadge 由 NavIconDecorator 托管）
+        // 5. 静态侧边栏结构（随界面语言同步更新，单色图标与 InfoBadge 由 NavIconDecorator 托管）
         var navMenuItems = UseMemo<NavigationViewItemData[]>(() =>
         [
-            NavItem("主页", tag: "home"),
-            NavItemHeader("统计与洞察"),
-            NavItem("屏幕使用", tag: "screen"),
-            NavItem("键盘与鼠标", tag: "keyboard"),
-            NavItem("周期报告", tag: "reports"),
-            NavItem("里程碑", tag: "achievements"),
-            NavItem("提醒与通知", tag: "notifications"),
-        ]);
+            NavItem(L10n.T("主页"), tag: "home"),
+            NavItemHeader(L10n.T("统计与洞察")),
+            NavItem(L10n.T("屏幕使用"), tag: "screen"),
+            NavItem(L10n.T("键盘与鼠标"), tag: "keyboard"),
+            NavItem(L10n.T("周期报告"), tag: "reports"),
+            NavItem(L10n.T("里程碑"), tag: "achievements"),
+            NavItem(L10n.T("提醒与通知"), tag: "notifications"),
+        ], languageMode);
 
         // 6. 顶部全局搜索框联想候选（页面 + 具体设置/提醒项 + 已知应用，最多 8 条）
         var suggestions = UseMemo(() =>
@@ -321,18 +477,20 @@ internal sealed class MainShell : Component
             foreach (var entry in PageSearchEntries)
             {
                 if (list.Count >= 8) break;
-                if (MatchesEntry(entry, q))
+                var display = L10n.T(entry.Display);
+                if (MatchesEntry(entry, display, q))
                 {
-                    list.Add(entry.Display);
+                    list.Add(display);
                 }
             }
 
             foreach (var entry in AnchorSearchEntries)
             {
                 if (list.Count >= 8) break;
-                if (MatchesEntry(entry, q) && !list.Contains(entry.Display, StringComparer.OrdinalIgnoreCase))
+                var display = L10n.T(entry.Display);
+                if (MatchesEntry(entry, display, q) && !list.Contains(display, StringComparer.OrdinalIgnoreCase))
                 {
-                    list.Add(entry.Display);
+                    list.Add(display);
                 }
             }
 
@@ -350,7 +508,7 @@ internal sealed class MainShell : Component
             }
 
             return list.ToArray();
-        }, searchText, knownApps);
+        }, searchText, knownApps, languageMode);
 
         var requestedTheme = themeMode switch
         {
@@ -370,13 +528,44 @@ internal sealed class MainShell : Component
 
         void ResetToTopLevel(AppRoute target)
         {
+            if (inPageAnchor is not null) setInPageAnchor(null);
             if (Equals(nav.CurrentRoute, target) && !nav.CanGoBack && !nav.CanGoForward) return;
+            ClearPageReturnSnapshots();
             nav.Reset(target);
+        }
+
+        void NavigateToAnchor(AppRoute targetRoute, int nonce)
+        {
+            var section = targetRoute switch
+            {
+                AppRoute.Settings { TargetSection: { Length: > 0 } s } => s,
+                AppRoute.Notifications { TargetSection: { Length: > 0 } n } => n,
+                _ => null
+            };
+
+            if (!string.IsNullOrEmpty(section) && AppRoute.IsSameTopLevel(nav.CurrentRoute, targetRoute))
+            {
+                setInPageAnchor((nav.CurrentRoute.ResolveNavTag(), section, nonce));
+                return;
+            }
+
+            if (inPageAnchor is not null) setInPageAnchor(null);
+            nav.Navigate(targetRoute);
         }
 
         void NavigateIfChanged(AppRoute target)
         {
             if (Equals(nav.CurrentRoute, target)) return;
+            nav.Navigate(target);
+        }
+
+        void NavigateParameterized(AppRoute target)
+        {
+            if (target.IsTopLevel)
+            {
+                var tag = target.ResolveNavTag();
+                routeNonceByTagRef.Current[tag] = routeNonceByTagRef.Current.TryGetValue(tag, out var cur) ? cur + 1 : 1;
+            }
             nav.Navigate(target);
         }
 
@@ -414,40 +603,52 @@ internal sealed class MainShell : Component
 
             // 1. 优先精确命中下拉候选（具体设置项 / 提醒项 / 页面）
             var exactAnchor = AnchorSearchEntries.FirstOrDefault(e =>
-                e.Display.Equals(q, StringComparison.OrdinalIgnoreCase));
+                L10n.T(e.Display).Equals(q, StringComparison.OrdinalIgnoreCase)
+                || e.Display.Equals(q, StringComparison.OrdinalIgnoreCase));
             if (exactAnchor is not null)
             {
                 setHighlightNonce(nextNonce);
                 setSearchText(string.Empty);
-                nav.Navigate(exactAnchor.BuildRoute(q, nextNonce));
+                NavigateToAnchor(exactAnchor.BuildRoute(q, nextNonce), nextNonce);
                 return;
             }
 
             var exactPage = PageSearchEntries.FirstOrDefault(e =>
-                e.Display.Equals(q, StringComparison.OrdinalIgnoreCase));
+                L10n.T(e.Display).Equals(q, StringComparison.OrdinalIgnoreCase)
+                || e.Display.Equals(q, StringComparison.OrdinalIgnoreCase));
             if (exactPage is not null)
             {
                 setSearchText(string.Empty);
-                ResetToTopLevel(exactPage.BuildRoute(q, nextNonce));
+                var pageRoute = exactPage.BuildRoute(q, nextNonce);
+                if (pageRoute is AppRoute.Reports)
+                {
+                    routeNonceByTagRef.Current["reports"] = routeNonceByTagRef.Current.TryGetValue("reports", out var cur) ? cur + 1 : 1;
+                }
+                ResetToTopLevel(pageRoute);
                 return;
             }
 
             // 2. 关键词命中具体设置项 / 提醒项（直达并滚动高亮）
-            var keywordAnchor = AnchorSearchEntries.FirstOrDefault(e => MatchesEntry(e, q));
+            var keywordAnchor = AnchorSearchEntries.FirstOrDefault(e => MatchesEntry(e, L10n.T(e.Display), q));
             if (keywordAnchor is not null)
             {
                 setHighlightNonce(nextNonce);
                 setSearchText(string.Empty);
-                nav.Navigate(keywordAnchor.BuildRoute(q, nextNonce));
+                NavigateToAnchor(keywordAnchor.BuildRoute(q, nextNonce), nextNonce);
                 return;
             }
 
             // 3. 关键词命中页面
-            var keywordPage = PageSearchEntries.FirstOrDefault(e => MatchesEntry(e, q));
+            var keywordPage = PageSearchEntries.FirstOrDefault(e => MatchesEntry(e, L10n.T(e.Display), q));
             if (keywordPage is not null)
             {
                 setSearchText(string.Empty);
-                ResetToTopLevel(keywordPage.BuildRoute(q, nextNonce));
+                var pageRoute = keywordPage.BuildRoute(q, nextNonce);
+                if (pageRoute is AppRoute.Reports)
+                {
+                    routeNonceByTagRef.Current["reports"] = routeNonceByTagRef.Current.TryGetValue("reports", out var cur) ? cur + 1 : 1;
+                }
+                ResetToTopLevel(pageRoute);
                 return;
             }
 
@@ -459,274 +660,403 @@ internal sealed class MainShell : Component
             if (exactApp is not null)
             {
                 setSearchText(string.Empty);
+                var canonicalSource = currentRoute.ResolveNavTag() switch
+                {
+                    "home" => "主页",
+                    "keyboard" => "键盘与鼠标",
+                    "reports" => "周期报告",
+                    "notifications" => "提醒与通知",
+                    _ => "屏幕使用",
+                };
                 nav.Navigate(new AppRoute.AppDetail(
                     exactApp.AppId,
                     Mode: "day",
                     Anchor: null,
-                    SourceLabel: currentRoute.DisplayTitle));
+                    SourceLabel: canonicalSource));
                 return;
             }
 
             setSearchText(q);
-            nav.Navigate(new AppRoute.Screen(Mode: "day", Anchor: null, SearchQuery: q));
+            NavigateParameterized(new AppRoute.Screen(Mode: "day", Anchor: null, SearchQuery: q));
         }
 
-        // ── 顶部 48px Tall TitleBar（胶囊搜索宽度自适应且上限 480px，窄窗下不重叠且保留拖动区） ──
-        var searchWidth = isWideTitle ? 460.0 : (isMediumTitle ? 300.0 : 196.0);
-
-        var searchBox = (AutoSuggestBox(
-            text: searchText,
-            onTextChanged: setSearchText,
-            onQuerySubmitted: HandleSearchSubmit) with
+        var showSplash = splashVisible && !PageChrome.ShouldReduceMotion(reducedMotion);
+        var mountShell = shellMounted || !showSplash;
+        var reduceMotion = PageChrome.ShouldReduceMotion(reducedMotion);
+        var activeSlotKey = currentRoute is AppRoute.AppDetail activeDetail
+            ? $"detail:{activeDetail.AppId}:{activeDetail.Mode}:{activeDetail.Anchor}"
+            : $"top:{activeNavTag}";
+        var shouldAnimateTransition = mountShell
+            && lastTransitionSlotKeyRef.Current is not null
+            && !string.Equals(lastTransitionSlotKeyRef.Current, activeSlotKey, StringComparison.Ordinal);
+        if (mountShell)
         {
-            Suggestions = suggestions
-        })
-        .PlaceholderText("搜索应用、页面或设置...")
-        .QueryIcon(FluentSystemIcons.IconData(FluentSystemIcons.Search, size: 16))
-        .SuggestionChosen(HandleSearchSubmit)
-        .CornerRadius(16)
-        .Width(searchWidth)
-        .MaxWidth(480)
-        .HAlign(HorizontalAlignment.Center)
-        .VAlign(VerticalAlignment.Center)
-        .AutomationName("搜索应用、页面或设置")
-        .Set(a =>
-        {
-            searchBoxRef.Current = a;
-            AutoSuggestBoxHelper.SetKeepInteriorCornersSquare(a, false);
-        });
+            lastTransitionSlotKeyRef.Current = activeSlotKey;
+        }
 
-        var daemonBadge = BuildDaemonStatusFlyoutButton(
-            daemonStatus,
-            daemonBusy,
-            showDaemonDetails,
-            setShowDaemonDetails,
-            compactLabel: !isMediumTitle,
-            daemonBtnRef,
-            onPauseMinutes: mins => ExecuteDaemonAction(() => CoreBridge.PauseDaemonAsync(minutes: mins)),
-            onPauseUntilTomorrow: () => ExecuteDaemonAction(() => CoreBridge.PauseDaemonAsync(null, untilTomorrow: true)),
-            onResume: () => ExecuteDaemonAction(() => CoreBridge.ResumeDaemonAsync()),
-            onLaunch: () => ExecuteDaemonAction(() => CoreBridge.LaunchDaemonAsync()),
-            onOpenSettings: () =>
+        Element shellContent = Empty();
+        if (mountShell)
+        {
+            // ── 顶部 48px Tall TitleBar（胶囊搜索宽度自适应且上限 480px，窄窗下不重叠且保留拖动区） ──
+            var searchWidth = isWideTitle ? 460.0 : (isMediumTitle ? 300.0 : 196.0);
+
+            var searchBox = (AutoSuggestBox(
+                text: searchText,
+                onTextChanged: setSearchText,
+                onQuerySubmitted: HandleSearchSubmit) with
             {
-                try { daemonBtnRef.Current?.Flyout?.Hide(); } catch { }
-                ResetToTopLevel(new AppRoute.Settings());
+                Suggestions = suggestions
+            })
+            .PlaceholderText(L10n.T("搜索应用、页面或设置..."))
+            .QueryIcon(FluentSystemIcons.IconData(FluentSystemIcons.Search, size: 16))
+            .SuggestionChosen(HandleSearchSubmit)
+            .CornerRadius(16)
+            .Width(searchWidth)
+            .MaxWidth(480)
+            .HAlign(HorizontalAlignment.Center)
+            .VAlign(VerticalAlignment.Center)
+            .AutomationName(L10n.T("搜索应用、页面或设置"))
+            .Set(a =>
+            {
+                searchBoxRef.Current = a;
+                AutoSuggestBoxHelper.SetKeepInteriorCornersSquare(a, false);
             });
 
-        var titleBar = (TitleBar("FluentTime") with
-        {
-            Subtitle = AppDataPaths.IsIsolated && isMediumTitle ? "预览模式" : null,
-            Content = searchBox,
-            RightHeader = daemonBadge
-        })
-        .Tall()
-        .AutoRefreshDragRegions(true)
-        .PreferredTheme(titleBarTheme)
-        .BackButtonVisible(nav.CanGoBack)
-        .BackButtonEnabled(nav.CanGoBack)
-        .BackRequested(() => nav.GoBack())
-        .PaneToggleButtonVisible(true)
-        .PaneToggleRequested(() => setPaneOpen(!paneOpen))
-        .Flex(shrink: 0);
+            var daemonBadge = BuildDaemonStatusFlyoutButton(
+                daemonStatus,
+                daemonBusy,
+                showDaemonDetails,
+                setShowDaemonDetails,
+                compactLabel: !isMediumTitle,
+                daemonBtnRef,
+                onPauseMinutes: mins => ExecuteDaemonAction(() => CoreBridge.PauseDaemonAsync(minutes: mins)),
+                onPauseUntilTomorrow: () => ExecuteDaemonAction(() => CoreBridge.PauseDaemonAsync(null, untilTomorrow: true)),
+                onResume: () => ExecuteDaemonAction(() => CoreBridge.ResumeDaemonAsync()),
+                onLaunch: () => ExecuteDaemonAction(() => CoreBridge.LaunchDaemonAsync()),
+                onOpenSettings: () =>
+                {
+                    try { daemonBtnRef.Current?.Flyout?.Hide(); } catch { }
+                    ResetToTopLevel(new AppRoute.Settings());
+                });
 
-        if (!string.IsNullOrEmpty(TitleBarLogoUri))
-        {
-            titleBar = titleBar.Icon(TitleBarLogoUri);
-        }
-
-        // ── 统一强类型路由宿主 ──
-        var pageHost = (NavigationHost(nav, route => route switch
-        {
-            AppRoute.Home => Component<HomePage, HomePageProps>(
-                new HomePageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    OnOpenScreen: (mode, day) => nav.Navigate(new AppRoute.Screen(mode ?? "day", day)),
-                    OnOpenAppDetail: (appId, day) => nav.Navigate(new AppRoute.AppDetail(appId, "day", day, "主页")),
-                    OnOpenKeyboard: () => NavigateIfChanged(new AppRoute.Keyboard()),
-                    OnOpenReports: () => NavigateIfChanged(new AppRoute.Reports("week")),
-                    OnOpenNotifications: () => NavigateIfChanged(new AppRoute.Notifications()),
-                    OnOpenSettings: () => NavigateIfChanged(new AppRoute.Settings()),
-                    OnDataMutated: NotifyDataMutated)),
-
-            AppRoute.Screen s => Component<ScreenTimePage, ScreenTimePageProps>(
-                new ScreenTimePageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    Mode: s.Mode,
-                    Anchor: s.Anchor,
-                    SearchQuery: s.SearchQuery,
-                    OnRouteStateChanged: (nextMode, nextAnchor, nextQuery) =>
-                        nav.Replace(new AppRoute.Screen(nextMode, nextAnchor, nextQuery)),
-                    OnOpenAppDetail: (appId, mode, anchor) =>
-                        nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用")),
-                    OnOpenReports: (kind, anchor) =>
-                        nav.Navigate(new AppRoute.Reports(kind, anchor)))),
-
-            AppRoute.AppDetail d => Component<AppDetailPage, AppDetailPageProps>(
-                new AppDetailPageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    AppId: d.AppId,
-                    Mode: d.Mode,
-                    Anchor: d.Anchor,
-                    SourceLabel: d.SourceLabel,
-                    OnGoBack: () =>
-                    {
-                        if (nav.CanGoBack) nav.GoBack();
-                        else nav.Reset(new AppRoute.Screen(d.Mode, d.Anchor));
-                    },
-                    OnRouteStateChanged: (nextMode, nextAnchor) =>
-                        nav.Replace(d with { Mode = nextMode, Anchor = nextAnchor }),
-                    OnJumpToDay: dayKey => nav.Navigate(new AppRoute.Screen("day", dayKey)),
-                    OnDataMutated: NotifyDataMutated)),
-
-            AppRoute.Keyboard kb => Component<KeyboardPage, KeyboardPageProps>(
-                new KeyboardPageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    Mode: kb.Mode,
-                    Anchor: kb.Anchor,
-                    OnRouteStateChanged: (nextMode, nextAnchor) =>
-                        nav.Replace(new AppRoute.Keyboard(nextMode, nextAnchor)),
-                    OnOpenAppDetail: (appId, mode, anchor) =>
-                        nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "键盘与鼠标")))),
-
-            AppRoute.Reports rep => Component<ReportsPage, ReportsPageProps>(
-                new ReportsPageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    Kind: rep.Kind,
-                    Anchor: rep.Anchor,
-                    OnRouteStateChanged: (nextKind, nextAnchor) =>
-                        nav.Replace(new AppRoute.Reports(nextKind, nextAnchor)),
-                    OnOpenAppDetail: (appId, mode, anchor) =>
-                        nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "周期报告")),
-                    OnOpenDay: dayKey => nav.Navigate(new AppRoute.Screen("day", dayKey)))),
-
-            AppRoute.Achievements => Component<AchievementsPage, AchievementsPageProps>(
-                new AchievementsPageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    OnCelebrationsCleared: () => setPendingCelebrations(Array.Empty<AchievementItemDto>()))),
-
-            AppRoute.Notifications notif => Component<NotificationsPage, NotificationsPageProps>(
-                new NotificationsPageProps(
-                    DataVersion: dataVersion,
-                    IsDark: isDark,
-                    OnDataMutated: NotifyDataMutated,
-                    OnOpenSettings: () => NavigateIfChanged(new AppRoute.Settings()),
-                    OnOpenAppDetail: appId => nav.Navigate(new AppRoute.AppDetail(appId, "day", null, "提醒与通知")),
-                    TargetSection: notif.TargetSection,
-                    HighlightNonce: notif.HighlightNonce)),
-
-            AppRoute.Settings st => Component<SettingsPage, SettingsPageProps>(
-                new SettingsPageProps(
-                    DataVersion: dataVersion,
-                    OnDataMutated: NotifyDataMutated,
-                    TargetSection: st.TargetSection,
-                    HighlightNonce: st.HighlightNonce)),
-
-            _ => Empty()
-        }) with
-        {
-            CacheMode = NavigationCacheMode.Disabled,
-            Transition = NavigationTransition.None
-        })
-        .Flex(grow: 1, basis: 0);
-
-        Element contentInner;
-        if (pendingCelebrations.Count > 0 && currentRoute is not AppRoute.Achievements)
-        {
-            var first = pendingCelebrations[0];
-            var msg = pendingCelebrations.Count == 1
-                ? $"{first.Name} — {first.Description}"
-                : $"已新达成「{first.Name}」等 {pendingCelebrations.Count} 项里程碑";
-
-            var banner = (InfoBar("新达成里程碑", msg) with
+            var titleBar = (TitleBar("FluentTime") with
             {
-                IsOpen = true,
-                IsClosable = true,
-                Severity = InfoBarSeverity.Success,
-                ActionButtonContent = "查看里程碑",
-                OnActionButtonClick = () =>
-                {
-                    setPendingCelebrations(Array.Empty<AchievementItemDto>());
-                    _ = CoreBridge.ClearAchievementCelebrationsAsync();
-                    ResetToTopLevel(new AppRoute.Achievements());
-                },
-                OnClosed = () =>
-                {
-                    setPendingCelebrations(Array.Empty<AchievementItemDto>());
-                    _ = CoreBridge.ClearAchievementCelebrationsAsync();
-                }
+                Subtitle = AppDataPaths.IsIsolated && isMediumTitle ? L10n.T("预览模式") : null,
+                Content = searchBox,
+                RightHeader = daemonBadge
             })
-            .Margin(24, 12, 24, 0)
+            .Tall()
+            .AutoRefreshDragRegions(true)
+            .PreferredTheme(titleBarTheme)
+            .BackButtonVisible(nav.CanGoBack)
+            .BackButtonEnabled(nav.CanGoBack)
+            .BackRequested(() => nav.GoBack())
+            .PaneToggleButtonVisible(true)
+            .PaneToggleRequested(() => setPaneOpen(!paneOpen))
             .Flex(shrink: 0);
 
-            contentInner = FlexColumn(banner, pageHost);
-        }
-        else
-        {
-            contentInner = pageHost;
-        }
-
-        var contentSurface = Border(contentInner)
-            .HAlign(HorizontalAlignment.Stretch)
-            .VAlign(VerticalAlignment.Stretch);
-
-        // ── 左侧 NavigationView（单色官方矢量图标 + 动态 InfoBadge + 原生设置齿轮） ──
-        var navView = (NavigationView(navMenuItems, contentSurface) with
-        {
-            SelectedTag = currentRoute is AppRoute.Settings ? NavigationViewElement.SettingsTag : activeNavTag,
-            IsSettingsVisible = true,
-            IsPaneToggleButtonVisible = false,
-            IsTitleBarAutoPaddingEnabled = false,
-            PaneDisplayMode = NavigationViewPaneDisplayMode.Auto,
-            CompactModeThresholdWidth = 641,
-            ExpandedModeThresholdWidth = 1008,
-            CompactPaneLength = 48,
-            OpenPaneLength = 236
-        })
-        .Resources(r => r
-            .Set("NavigationViewContentBackground", FluentThemeResources.NavContentBackground)
-            .Set("NavigationViewContentGridBorderBrush", FluentThemeResources.NavContentBorder)
-            .Set("NavigationViewContentGridBorderThickness", new Thickness(0))
-            .Set("NavigationViewItemContentPresenterMargin", new Thickness(4, -2, 8, 0)))
-        .BackButtonVisible(NavigationViewBackButtonVisible.Collapsed)
-        .IsPaneOpen(paneOpen, setPaneOpen)
-        .SelectedTagChanged(tag =>
-        {
-            if (string.IsNullOrEmpty(tag)) return;
-            if (string.Equals(nav.CurrentRoute.ResolveNavTag(), tag, StringComparison.Ordinal)) return;
-            nav.Reset(AppRoute.FromNavTag(tag));
-        })
-        .SettingsSelected(() =>
-        {
-            if (nav.CurrentRoute is not AppRoute.Settings)
+            if (!string.IsNullOrEmpty(TitleBarLogoUri))
             {
-                nav.Reset(new AppRoute.Settings());
-            }
-        })
-        .ItemInvoked(tag =>
-        {
-            if (string.IsNullOrEmpty(tag)) return;
-            if (string.Equals(tag, NavigationViewElement.SettingsTag, StringComparison.Ordinal))
-            {
-                ResetToTopLevel(new AppRoute.Settings());
-                return;
+                titleBar = titleBar.Icon(TitleBarLogoUri);
             }
 
-            ResetToTopLevel(AppRoute.FromNavTag(tag));
-        })
-        .Set(nv => NavIconDecorator.Sync(
-            nv,
-            activeNavTag,
-            isDark,
-            isHighContrast,
-            approachingLimitCount,
-            pendingCelebrations.Count))
-        .Flex(grow: 1, basis: 0);
+            // ── 统一强类型路由宿主：7 个顶层页按首次访问懒挂载并以原生 Visibility 保活（切页零 COM 重建、零模板重算，非激活页 ShouldUpdate 0ms 短路）；子钻取页 AppDetail 随用随毁 ──
+            var mountedTags = mountedTopTagsRef.Current;
+            var slotElements = new List<Element>(mountedTags.Count + 1);
+
+            foreach (var tag in mountedTags)
+            {
+                var isSlotActive = currentRoute.IsTopLevel && string.Equals(activeNavTag, tag, StringComparison.Ordinal);
+                var slotRoute = lastRouteByTagRef.Current.TryGetValue(tag, out var savedRoute)
+                    ? savedRoute
+                    : AppRoute.FromNavTag(tag);
+                var routeNonce = routeNonceByTagRef.Current.TryGetValue(tag, out var rn) ? rn : 0;
+                var refreshEpoch = staleRefreshEpochs.TryGetValue(tag, out var ep) ? ep : 0;
+
+                Element slotPage = tag switch
+                {
+                    "home" => Component<HomePage, HomePageProps>(
+                        new HomePageProps(
+                            DataVersion: dataVersion,
+                            IsDark: isDark,
+                            OnOpenScreen: (mode, day) => NavigateParameterized(new AppRoute.Screen(mode ?? "day", day)),
+                            OnOpenAppDetail: (appId, day) => nav.Navigate(new AppRoute.AppDetail(appId, "day", day, "主页")),
+                            OnOpenKeyboard: () => NavigateIfChanged(new AppRoute.Keyboard()),
+                            OnOpenReports: () => NavigateIfChanged(new AppRoute.Reports("week")),
+                            OnOpenNotifications: () => NavigateIfChanged(new AppRoute.Notifications()),
+                            OnOpenSettings: () => NavigateIfChanged(new AppRoute.Settings()),
+                            OnDataMutated: NotifyDataMutated,
+                            IsActive: isSlotActive,
+                            RefreshEpoch: refreshEpoch)),
+
+                    "screen" => BuildScreenPage(slotRoute as AppRoute.Screen ?? new AppRoute.Screen(), isSlotActive, routeNonce, refreshEpoch),
+
+                    "keyboard" => BuildKeyboardPage(slotRoute as AppRoute.Keyboard ?? new AppRoute.Keyboard(), isSlotActive, routeNonce, refreshEpoch),
+
+                    "reports" => BuildReportsPage(slotRoute as AppRoute.Reports ?? new AppRoute.Reports(), isSlotActive, routeNonce, refreshEpoch),
+
+                    "achievements" => Component<AchievementsPage, AchievementsPageProps>(
+                        new AchievementsPageProps(
+                            DataVersion: dataVersion,
+                            IsDark: isDark,
+                            OnCelebrationsCleared: () => setPendingCelebrations(Array.Empty<AchievementItemDto>()),
+                            IsActive: isSlotActive,
+                            PendingCelebrationCount: pendingCelebrations.Count,
+                            RefreshEpoch: refreshEpoch)),
+
+                    "notifications" => BuildNotificationsPage(slotRoute as AppRoute.Notifications ?? new AppRoute.Notifications(), isSlotActive, refreshEpoch),
+
+                    "settings" => BuildSettingsPage(slotRoute as AppRoute.Settings ?? new AppRoute.Settings(), isSlotActive),
+
+                    _ => Empty()
+                };
+
+                var animateEnter = isSlotActive && shouldAnimateTransition;
+                var slotVisible = isSlotActive;
+                var skipMotion = reduceMotion;
+
+                slotElements.Add(
+                    Border(slotPage)
+                        .HAlign(HorizontalAlignment.Stretch)
+                        .VAlign(VerticalAlignment.Stretch)
+                        .IsVisible(slotVisible)
+                        .Set(b =>
+                        {
+                            if (!slotVisible || skipMotion)
+                            {
+                                ResetTransitionVisual(b);
+                            }
+                            else if (animateEnter)
+                            {
+                                StartTopEntranceAnimation(b);
+                            }
+                        })
+                        .OnUnmount(ResetTransitionVisual)
+                        .WithKey($"page-slot-{tag}"));
+            }
+
+            if (currentRoute is AppRoute.AppDetail detail)
+            {
+                var animateDetail = shouldAnimateTransition;
+                var skipMotion = reduceMotion;
+
+                slotElements.Add(
+                    Border(
+                        Component<AppDetailPage, AppDetailPageProps>(
+                            new AppDetailPageProps(
+                                DataVersion: dataVersion,
+                                IsDark: isDark,
+                                AppId: detail.AppId,
+                                Mode: detail.Mode,
+                                Anchor: detail.Anchor,
+                                SourceLabel: detail.SourceLabel,
+                                OnGoBack: () =>
+                                {
+                                    if (nav.CanGoBack) nav.GoBack();
+                                    else
+                                    {
+                                        ClearPageReturnSnapshots();
+                                        nav.Reset(new AppRoute.Screen(detail.Mode, detail.Anchor));
+                                    }
+                                },
+                                OnJumpToDay: dayKey => NavigateParameterized(new AppRoute.Screen("day", dayKey)),
+                                OnDataMutated: NotifyDataMutated)))
+                        .HAlign(HorizontalAlignment.Stretch)
+                        .VAlign(VerticalAlignment.Stretch)
+                        .Set(b =>
+                        {
+                            if (skipMotion)
+                            {
+                                ResetTransitionVisual(b);
+                            }
+                            else if (animateDetail)
+                            {
+                                StartDrillInAnimation(b);
+                            }
+                        })
+                        .OnUnmount(ResetTransitionVisual)
+                        .WithKey($"page-slot-detail-{detail.AppId}-{detail.Mode}-{detail.Anchor}"));
+            }
+
+            Element BuildScreenPage(AppRoute.Screen s, bool isSlotActive, int routeNonce, int refreshEpoch) =>
+                Component<ScreenTimePage, ScreenTimePageProps>(
+                    new ScreenTimePageProps(
+                        DataVersion: dataVersion,
+                        IsDark: isDark,
+                        Mode: s.Mode,
+                        Anchor: s.Anchor,
+                        SearchQuery: s.SearchQuery,
+                        OnOpenAppDetail: (appId, mode, anchor) =>
+                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用")),
+                        OnOpenReports: (kind, anchor) =>
+                            NavigateParameterized(new AppRoute.Reports(kind, anchor)),
+                        IsActive: isSlotActive,
+                        RouteNonce: routeNonce,
+                        RefreshEpoch: refreshEpoch));
+
+            Element BuildKeyboardPage(AppRoute.Keyboard kb, bool isSlotActive, int routeNonce, int refreshEpoch) =>
+                Component<KeyboardPage, KeyboardPageProps>(
+                    new KeyboardPageProps(
+                        DataVersion: dataVersion,
+                        IsDark: isDark,
+                        Mode: kb.Mode,
+                        Anchor: kb.Anchor,
+                        OnOpenAppDetail: (appId, mode, anchor) =>
+                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "键盘与鼠标")),
+                        IsActive: isSlotActive,
+                        RouteNonce: routeNonce,
+                        RefreshEpoch: refreshEpoch));
+
+            Element BuildReportsPage(AppRoute.Reports rep, bool isSlotActive, int routeNonce, int refreshEpoch) =>
+                Component<ReportsPage, ReportsPageProps>(
+                    new ReportsPageProps(
+                        DataVersion: dataVersion,
+                        IsDark: isDark,
+                        Kind: rep.Kind,
+                        Anchor: rep.Anchor,
+                        OnOpenAppDetail: (appId, mode, anchor) =>
+                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "周期报告")),
+                        OnOpenDay: dayKey => NavigateParameterized(new AppRoute.Screen("day", dayKey)),
+                        IsActive: isSlotActive,
+                        RouteNonce: routeNonce,
+                        RefreshEpoch: refreshEpoch));
+
+            Element BuildNotificationsPage(AppRoute.Notifications notif, bool isSlotActive, int refreshEpoch) =>
+                Component<NotificationsPage, NotificationsPageProps>(
+                    new NotificationsPageProps(
+                        DataVersion: dataVersion,
+                        IsDark: isDark,
+                        OnDataMutated: NotifyDataMutated,
+                        OnOpenSettings: () => NavigateIfChanged(new AppRoute.Settings()),
+                        OnOpenAppDetail: appId => nav.Navigate(new AppRoute.AppDetail(appId, "day", null, "提醒与通知")),
+                        TargetSection: inPageAnchor is { NavTag: "notifications" } notifIpa && notifIpa.Nonce >= notif.HighlightNonce
+                            ? notifIpa.Section
+                            : notif.TargetSection,
+                        HighlightNonce: inPageAnchor is { NavTag: "notifications" } notifIpa2 && notifIpa2.Nonce >= notif.HighlightNonce
+                            ? notifIpa2.Nonce
+                            : notif.HighlightNonce,
+                        FallbackDaemon: daemonStatus,
+                        IsActive: isSlotActive,
+                        RefreshEpoch: refreshEpoch));
+
+            Element BuildSettingsPage(AppRoute.Settings st, bool isSlotActive) =>
+                Component<SettingsPage, SettingsPageProps>(
+                    new SettingsPageProps(
+                        DataVersion: dataVersion,
+                        OnDataMutated: NotifyDataMutated,
+                        TargetSection: inPageAnchor is { NavTag: "settings" } stIpa && stIpa.Nonce >= st.HighlightNonce
+                            ? stIpa.Section
+                            : st.TargetSection,
+                        HighlightNonce: inPageAnchor is { NavTag: "settings" } stIpa2 && stIpa2.Nonce >= st.HighlightNonce
+                            ? stIpa2.Nonce
+                            : st.HighlightNonce,
+                        IsDark: isDark,
+                        IsActive: isSlotActive));
+
+            var pageHost = Grid(
+                    columns: [GridSize.Star()],
+                    rows: [GridSize.Star()],
+                    slotElements.ToArray())
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch)
+                .Flex(grow: 1, basis: 0);
+
+            Element celebrationBanner = Empty();
+            if (pendingCelebrations.Count > 0 && currentRoute is not AppRoute.Achievements)
+            {
+                var first = pendingCelebrations[0];
+                var msg = pendingCelebrations.Count == 1
+                    ? $"{first.Name} — {first.Description}"
+                    : L10n.F("已新达成「{0}」等 {1} 项里程碑", first.Name, pendingCelebrations.Count);
+
+                celebrationBanner = (InfoBar(L10n.T("新达成里程碑"), msg) with
+                {
+                    IsOpen = true,
+                    IsClosable = true,
+                    Severity = InfoBarSeverity.Success,
+                    ActionButtonContent = L10n.T("查看里程碑"),
+                    OnActionButtonClick = () =>
+                    {
+                        setPendingCelebrations(Array.Empty<AchievementItemDto>());
+                        PageDataCache.ClearAchievementCelebrations();
+                        _ = CoreBridge.ClearAchievementCelebrationsAsync();
+                        ResetToTopLevel(new AppRoute.Achievements());
+                    },
+                    OnClosed = () =>
+                    {
+                        setPendingCelebrations(Array.Empty<AchievementItemDto>());
+                        PageDataCache.ClearAchievementCelebrations();
+                        _ = CoreBridge.ClearAchievementCelebrationsAsync();
+                    }
+                })
+                .Margin(24, 12, 24, 0)
+                .Flex(shrink: 0)
+                .WithKey("shell-celebration-banner");
+            }
+
+            var contentInner = FlexColumn(celebrationBanner, pageHost.WithKey("shell-page-host"));
+
+            var contentSurface = Border(contentInner)
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch);
+
+            // ── 左侧 NavigationView（单色官方矢量图标 + 动态 InfoBadge + 原生设置齿轮） ──
+            var navView = (NavigationView(navMenuItems, contentSurface) with
+            {
+                SelectedTag = currentRoute is AppRoute.Settings ? NavigationViewElement.SettingsTag : activeNavTag,
+                IsSettingsVisible = true,
+                IsPaneToggleButtonVisible = false,
+                IsTitleBarAutoPaddingEnabled = false,
+                PaneDisplayMode = NavigationViewPaneDisplayMode.Auto,
+                CompactModeThresholdWidth = 641,
+                ExpandedModeThresholdWidth = 1008,
+                CompactPaneLength = 48,
+                OpenPaneLength = 236
+            })
+            .Resources(r => r
+                .Set("NavigationViewContentBackground", FluentThemeResources.NavContentBackground)
+                .Set("NavigationViewContentGridBorderBrush", FluentThemeResources.NavContentBorder)
+                .Set("NavigationViewContentGridBorderThickness", new Thickness(0))
+                .Set("NavigationViewItemContentPresenterMargin", new Thickness(4, -2, 8, 0)))
+            .BackButtonVisible(NavigationViewBackButtonVisible.Collapsed)
+            .IsPaneOpen(paneOpen, setPaneOpen)
+            .SelectedTagChanged(tag =>
+            {
+                if (string.IsNullOrEmpty(tag)) return;
+                if (string.Equals(nav.CurrentRoute.ResolveNavTag(), tag, StringComparison.Ordinal)) return;
+                ClearPageReturnSnapshots();
+                nav.Reset(AppRoute.FromNavTag(tag));
+            })
+            .SettingsSelected(() =>
+            {
+                if (nav.CurrentRoute is not AppRoute.Settings)
+                {
+                    ClearPageReturnSnapshots();
+                    nav.Reset(new AppRoute.Settings());
+                }
+            })
+            .ItemInvoked(tag =>
+            {
+                if (string.IsNullOrEmpty(tag)) return;
+                if (string.Equals(tag, NavigationViewElement.SettingsTag, StringComparison.Ordinal))
+                {
+                    ResetToTopLevel(new AppRoute.Settings());
+                    return;
+                }
+
+                ResetToTopLevel(AppRoute.FromNavTag(tag));
+            })
+            .Set(nv => NavIconDecorator.Sync(
+                nv,
+                activeNavTag,
+                isDark,
+                isHighContrast,
+                approachingLimitCount,
+                pendingCelebrations.Count))
+            .Flex(grow: 1, basis: 0);
+
+            shellContent = FlexColumn(titleBar, navView).WithKey("main-shell-content");
+        }
 
         Element toastOverlay = Empty();
         if (activeToast is { } toast)
@@ -766,7 +1096,7 @@ internal sealed class MainShell : Component
                             }
                             catch (Exception ex)
                             {
-                                ToastStore.Show($"操作失败：{ex.Message}", kind: ToastKind.Warning);
+                                ToastStore.Show(L10n.F("操作失败：{0}", ex.Message), kind: ToastKind.Warning);
                             }
                             finally
                             {
@@ -803,7 +1133,7 @@ internal sealed class MainShell : Component
                     b.BackgroundSizing = BackgroundSizing.InnerBorderEdge;
                     b.Shadow ??= new Microsoft.UI.Xaml.Media.ThemeShadow();
                     b.Translation = new System.Numerics.Vector3(0, 0, 32);
-                    if (reducedMotion)
+                    if (PageChrome.ShouldReduceMotion(reducedMotion))
                     {
                         b.Transitions = null;
                     }
@@ -811,17 +1141,215 @@ internal sealed class MainShell : Component
                 .WithKey($"toast-{toast.Id}");
         }
 
+        Element splashOverlay = showSplash
+            ? Component<StartupSplashOverlay, StartupSplashProps>(
+                new StartupSplashProps(
+                    IsDark: isDark,
+                    IsHighContrast: isHighContrast,
+                    IsShellMounted: mountShell,
+                    OnPrepareShell: () => setShellMounted(true),
+                    OnCompleted: () => setSplashVisible(false)))
+                .WithKey("startup-splash-overlay")
+            : Empty();
+
+        var shellHost = Border(shellContent)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch)
+            .WithKey("main-shell-host");
+
         return Grid(
                 columns: [GridSize.Star()],
                 rows: [GridSize.Star()],
-                FlexColumn(titleBar, navView),
+                shellHost,
                 toastOverlay,
+                splashOverlay,
                 Border(announce.Region).IsHitTestVisible(false))
             .RequestedTheme(requestedTheme);
     }
 
-    private static bool MatchesEntry(SearchEntry entry, string query)
+    private static void StartTopEntranceAnimation(UIElement element)
     {
+        try
+        {
+            var holder = TransitionTokens.GetOrCreateValue(element);
+            holder.CancelPending?.Invoke();
+            holder.CancelPending = null;
+            var token = ++holder.Token;
+
+            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+
+            visual.StopAnimation("Opacity");
+            visual.StopAnimation("Translation");
+            visual.StopAnimation("Scale");
+            visual.StopAnimation("CenterPoint");
+            visual.Scale = Vector3.One;
+
+            // Reactor ApplySetters 早于 ApplyModifiers.IsVisible：
+            // 先在 Opacity=0（DWM 直接裁剪，零离屏 RenderTarget）下停驻起点，
+            // 等 Visibility=Visible 生效且首次 LayoutUpdated 完成后再一步置 Opacity=1 并播纯 GPU 位移，
+            // 彻底消除布局与动效初段撞车，也不产生全页半透明离屏合成。
+            visual.Opacity = 0f;
+            visual.Properties.InsertVector3("Translation", new Vector3(0f, EntranceOffsetY, 0f));
+
+            Microsoft.UI.Dispatching.DispatcherQueueTimer? fallbackTimer = null;
+
+            void Cleanup()
+            {
+                if (element is FrameworkElement fe)
+                {
+                    fe.LayoutUpdated -= OnLayoutUpdated;
+                }
+                if (fallbackTimer is not null)
+                {
+                    try { fallbackTimer.Stop(); } catch { }
+                    fallbackTimer = null;
+                }
+            }
+
+            void BeginSlide()
+            {
+                Cleanup();
+                holder.CancelPending = null;
+                if (holder.Token != token || element.Visibility != Visibility.Visible) return;
+                try
+                {
+                    var v = ElementCompositionPreview.GetElementVisual(element);
+                    var compositor = v.Compositor;
+
+                    v.Opacity = 1f;
+
+                    var decelerate = compositor.CreateCubicBezierEasingFunction(
+                        new Vector2(0.1f, 0.9f),
+                        new Vector2(0.2f, 1.0f));
+
+                    var translateAnim = compositor.CreateVector3KeyFrameAnimation();
+                    translateAnim.InsertKeyFrame(0f, new Vector3(0f, EntranceOffsetY, 0f));
+                    translateAnim.InsertKeyFrame(1f, Vector3.Zero, decelerate);
+                    translateAnim.Duration = EntranceSlideDuration;
+
+                    v.StartAnimation("Translation", translateAnim);
+                }
+                catch
+                {
+                    ResetTransitionVisual(element);
+                }
+            }
+
+            void OnLayoutUpdated(object? sender, object e)
+            {
+                if (holder.Token != token)
+                {
+                    Cleanup();
+                    return;
+                }
+                if (element.Visibility == Visibility.Visible)
+                {
+                    BeginSlide();
+                }
+            }
+
+            holder.CancelPending = Cleanup;
+            if (element is FrameworkElement feHook)
+            {
+                feHook.LayoutUpdated += OnLayoutUpdated;
+            }
+
+            if (element.DispatcherQueue is { } dq)
+            {
+                fallbackTimer = dq.CreateTimer();
+                fallbackTimer.Interval = TimeSpan.FromMilliseconds(120);
+                fallbackTimer.IsRepeating = false;
+                fallbackTimer.Tick += (_, _) => BeginSlide();
+                fallbackTimer.Start();
+            }
+            else
+            {
+                BeginSlide();
+            }
+        }
+        catch
+        {
+            ResetTransitionVisual(element);
+        }
+    }
+
+    private static void StartDrillInAnimation(UIElement element)
+    {
+        try
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var compositor = visual.Compositor;
+
+            visual.StopAnimation("Opacity");
+            visual.StopAnimation("Translation");
+            visual.StopAnimation("Scale");
+            visual.StopAnimation("CenterPoint");
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+
+            var centerExpr = compositor.CreateExpressionAnimation("Vector3(target.Size.X / 2, target.Size.Y / 2, 0)");
+            centerExpr.SetReferenceParameter("target", visual);
+            visual.StartAnimation("CenterPoint", centerExpr);
+
+            var scaleEasing = compositor.CreateCubicBezierEasingFunction(
+                new Vector2(0.1f, 0.9f),
+                new Vector2(0.2f, 1.0f));
+            var opacityEasing = compositor.CreateCubicBezierEasingFunction(
+                new Vector2(0.17f, 0.17f),
+                new Vector2(0.0f, 1.0f));
+
+            var startScale = new Vector3(DrillInStartScale, DrillInStartScale, 1f);
+            visual.Scale = startScale;
+            visual.Opacity = 0f;
+
+            var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+            scaleAnim.InsertKeyFrame(0f, startScale);
+            scaleAnim.InsertKeyFrame(1f, Vector3.One, scaleEasing);
+            scaleAnim.Duration = DrillInScaleDuration;
+
+            var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+            opacityAnim.InsertKeyFrame(0f, 0f);
+            opacityAnim.InsertKeyFrame(1f, 1f, opacityEasing);
+            opacityAnim.Duration = DrillInOpacityDuration;
+
+            visual.StartAnimation("Scale", scaleAnim);
+            visual.StartAnimation("Opacity", opacityAnim);
+        }
+        catch
+        {
+            ResetTransitionVisual(element);
+        }
+    }
+
+    private static void ResetTransitionVisual(UIElement element)
+    {
+        try
+        {
+            if (TransitionTokens.TryGetValue(element, out var holder))
+            {
+                holder.Token++;
+                holder.CancelPending?.Invoke();
+                holder.CancelPending = null;
+            }
+            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            visual.StopAnimation("Opacity");
+            visual.StopAnimation("Translation");
+            visual.StopAnimation("Scale");
+            visual.StopAnimation("CenterPoint");
+            visual.Opacity = 1f;
+            visual.Scale = Vector3.One;
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool MatchesEntry(SearchEntry entry, string localizedDisplay, string query)
+    {
+        if (localizedDisplay.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
         if (entry.Display.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
         foreach (var kw in entry.Keywords)
         {
@@ -856,36 +1384,36 @@ internal sealed class MainShell : Component
         if (status is null)
         {
             dotColor = Theme.SystemNeutral;
-            label = "检测中";
-            headline = "正在检测后台记录";
-            summaryLine = "等待后台响应…";
+            label = L10n.T("检测中");
+            headline = L10n.T("正在检测后台记录");
+            summaryLine = L10n.T("等待后台响应…");
         }
         else if (!status.Running)
         {
             dotColor = Theme.SystemNeutral;
-            label = "未记录";
-            headline = "后台记录未运行";
-            summaryLine = "启动后台记录后自动统计本机活跃时长";
+            label = L10n.T("未记录");
+            headline = L10n.T("后台记录未运行");
+            summaryLine = L10n.T("启动后台记录后自动统计本机活跃时长");
         }
         else if (status.Paused)
         {
             dotColor = Theme.SystemCaution;
-            label = "已暂停";
-            headline = "后台记录已暂停";
+            label = L10n.T("已暂停");
+            headline = L10n.T("后台记录已暂停");
             summaryLine = string.IsNullOrWhiteSpace(status.PauseStatusText)
-                ? "暂停期间不记录活跃时长与提醒"
+                ? L10n.T("暂停期间不记录活跃时长与提醒")
                 : status.PauseStatusText;
-            var flushText = string.IsNullOrWhiteSpace(status.LastFlushLabel) ? "刚刚" : status.LastFlushLabel;
-            techDetail = $"PID {status.Pid} · 上次落盘：{flushText}";
+            var flushText = string.IsNullOrWhiteSpace(status.LastFlushLabel) ? L10n.T("刚刚") : status.LastFlushLabel;
+            techDetail = L10n.F("PID {0} · 上次落盘：{1}", status.Pid, flushText);
         }
         else
         {
             dotColor = Theme.SystemSuccess;
-            label = "记录中";
-            headline = "后台记录运行中";
-            summaryLine = "仅计数与时长，数据保存在本机";
-            var flushText = string.IsNullOrWhiteSpace(status.LastFlushLabel) ? "刚刚" : status.LastFlushLabel;
-            techDetail = $"PID {status.Pid} · 上次落盘：{flushText}";
+            label = L10n.T("记录中");
+            headline = L10n.T("后台记录运行中");
+            summaryLine = L10n.T("仅计数与时长，数据保存在本机");
+            var flushText = string.IsNullOrWhiteSpace(status.LastFlushLabel) ? L10n.T("刚刚") : status.LastFlushLabel;
+            techDetail = L10n.F("PID {0} · 上次落盘：{1}", status.Pid, flushText);
         }
 
         var flyoutItems = new List<Element>
@@ -909,18 +1437,19 @@ internal sealed class MainShell : Component
         {
             flyoutItems.Add(
                 VStack(4,
-                    Button(
-                        HStack(4,
-                            Caption(showDetails ? "收起详情" : "查看详情").Foreground(Theme.SecondaryText),
-                            FluentSystemIcons.Glyph(
-                                showDetails ? FluentSystemIcons.ChevronUp : FluentSystemIcons.ChevronDown,
-                                size: 12,
-                                foreground: Theme.TertiaryText)),
-                        () => setShowDetails(!showDetails))
+                    PageChrome.GlyphTextButton(
+                        showDetails ? FluentSystemIcons.ChevronUp : FluentSystemIcons.ChevronDown,
+                        showDetails ? L10n.T("收起详情") : L10n.T("查看详情"),
+                        () => setShowDetails(!showDetails),
+                        iconSize: 12,
+                        fontSize: 12,
+                        spacing: 4,
+                        trailingGlyph: true)
                         .SubtleButton()
+                        .Foreground(Theme.SecondaryText)
                         .Padding(6, 2, 6, 2)
                         .HAlign(HorizontalAlignment.Left)
-                        .AutomationName(showDetails ? "收起后台记录详情" : "查看后台记录详情"),
+                        .AutomationName(showDetails ? L10n.T("收起后台记录详情") : L10n.T("查看后台记录详情")),
                     showDetails
                         ? Caption(techDetail)
                             .Foreground(Theme.TertiaryText)
@@ -938,37 +1467,41 @@ internal sealed class MainShell : Component
         if (status is null || !status.Running)
         {
             flyoutItems.Add(
-                Button(
-                    HStack(8,
-                        FluentSystemIcons.Glyph(FluentSystemIcons.Play, size: 14),
-                        Body(busy ? "正在启动…" : "立即启动后台记录")),
-                    onLaunch)
+                PageChrome.GlyphTextButton(
+                    FluentSystemIcons.Play,
+                    busy ? L10n.T("正在启动…") : L10n.T("立即启动后台记录"),
+                    onLaunch,
+                    iconSize: 14,
+                    fontSize: 14,
+                    spacing: 8)
                 .AccentButton()
                 .IsEnabled(!busy)
                 .HAlign(HorizontalAlignment.Stretch)
                 .HorizontalContentAlignment(HorizontalAlignment.Center)
-                .AutomationName("立即启动后台记录")
+                .AutomationName(L10n.T("立即启动后台记录"))
                 .WithKey("fly-launch"));
         }
         else if (status.Paused)
         {
             flyoutItems.Add(
-                Button(
-                    HStack(8,
-                        FluentSystemIcons.Glyph(FluentSystemIcons.Play, size: 14),
-                        Body(busy ? "正在恢复…" : "立即恢复记录")),
-                    onResume)
+                PageChrome.GlyphTextButton(
+                    FluentSystemIcons.Play,
+                    busy ? L10n.T("正在恢复…") : L10n.T("立即恢复记录"),
+                    onResume,
+                    iconSize: 14,
+                    fontSize: 14,
+                    spacing: 8)
                 .AccentButton()
                 .IsEnabled(!busy)
                 .HAlign(HorizontalAlignment.Stretch)
                 .HorizontalContentAlignment(HorizontalAlignment.Center)
-                .AutomationName("立即恢复后台记录")
+                .AutomationName(L10n.T("立即恢复后台记录"))
                 .WithKey("fly-resume"));
         }
         else
         {
             flyoutItems.Add(
-                Caption("快速暂停记录")
+                Caption(L10n.T("快速暂停记录"))
                     .Foreground(Theme.SecondaryText)
                     .WithKey("fly-pause-lbl"));
 
@@ -976,20 +1509,20 @@ internal sealed class MainShell : Component
                 (Grid(
                     columns: [GridSize.Star(), GridSize.Star(), GridSize.Star()],
                     rows: [GridSize.Auto],
-                    Button("30 分钟", () => onPauseMinutes(30))
+                    Button(L10n.T("30 分钟"), () => onPauseMinutes(30))
                         .IsEnabled(!busy)
                         .HAlign(HorizontalAlignment.Stretch)
-                        .AutomationName("暂停后台记录 30 分钟")
+                        .AutomationName(L10n.T("暂停后台记录 30 分钟"))
                         .Grid(column: 0),
-                    Button("1 小时", () => onPauseMinutes(60))
+                    Button(L10n.T("1 小时"), () => onPauseMinutes(60))
                         .IsEnabled(!busy)
                         .HAlign(HorizontalAlignment.Stretch)
-                        .AutomationName("暂停后台记录 1 小时")
+                        .AutomationName(L10n.T("暂停后台记录 1 小时"))
                         .Grid(column: 1),
-                    Button("至明天", onPauseUntilTomorrow)
+                    Button(L10n.T("至明天"), onPauseUntilTomorrow)
                         .IsEnabled(!busy)
                         .HAlign(HorizontalAlignment.Stretch)
-                        .AutomationName("暂停后台记录至明天")
+                        .AutomationName(L10n.T("暂停后台记录至明天"))
                         .Grid(column: 2)) with
                 {
                     ColumnSpacing = 8
@@ -1005,26 +1538,28 @@ internal sealed class MainShell : Component
 
         flyoutItems.Add(
             Button(
-                Grid(
+                (Grid(
                     columns: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
                     rows: [GridSize.Auto],
                     FluentSystemIcons.Glyph(FluentSystemIcons.Settings, size: 16, foreground: Theme.SecondaryText)
-                        .Margin(0, 0, 8, 0)
                         .VAlign(VerticalAlignment.Center)
                         .Grid(column: 0),
-                    Body("管理后台记录与隐私设置")
+                    Body(L10n.T("管理后台记录与隐私设置"))
                         .Foreground(Theme.PrimaryText)
                         .VAlign(VerticalAlignment.Center)
                         .Grid(column: 1),
                     FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 12, foreground: Theme.TertiaryText)
                         .VAlign(VerticalAlignment.Center)
-                        .Grid(column: 2)),
+                        .Grid(column: 2)) with
+                {
+                    ColumnSpacing = 8
+                }),
                 onOpenSettings)
             .SubtleButton()
             .HAlign(HorizontalAlignment.Stretch)
             .HorizontalContentAlignment(HorizontalAlignment.Stretch)
             .Padding(8, 6, 8, 6)
-            .AutomationName("管理后台记录与隐私设置")
+            .AutomationName(L10n.T("管理后台记录与隐私设置"))
             .WithKey("fly-settings"));
 
         var flyoutBody = VStack(8, flyoutItems.ToArray())
@@ -1046,9 +1581,8 @@ internal sealed class MainShell : Component
                     .VAlign(VerticalAlignment.Center)
             ).VAlign(VerticalAlignment.Center);
 
-        return DropDownButton(
-                badgeContent,
-                ContentFlyout(flyoutBody, FlyoutPlacementMode.BottomEdgeAlignedRight))
+        return DropDownButton(badgeContent)
+            .WithFlyout(ContentFlyout(flyoutBody, FlyoutPlacementMode.BottomEdgeAlignedRight))
             .Set(ddb => btnRef.Current = ddb)
             .Resources(r => r
                 .Set("ButtonBackground", FluentThemeResources.SubtleTransparent)
@@ -1064,7 +1598,7 @@ internal sealed class MainShell : Component
             .CornerRadius(4)
             .Margin(0, 0, 8, 0)
             .VAlign(VerticalAlignment.Center)
-            .ToolTip($"{headline} · 点击展开快捷控制")
-            .AutomationName($"后台记录状态：{label}");
+            .ToolTip(L10n.F("{0} · 点击展开快捷控制", headline))
+            .AutomationName(L10n.F("后台记录状态：{0}", label));
     }
 }

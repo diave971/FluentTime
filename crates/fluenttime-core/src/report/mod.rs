@@ -9,6 +9,7 @@ use crate::config::ClockTime;
 use crate::convert::{self, lines::Period};
 use crate::daytime::{self, DayStart, TimeZone};
 use crate::db::Result;
+use crate::i18n::{Locale, format_date_range, format_year_month};
 use crate::model::{AppId, DayTotal, InputCounts, TimeRange};
 use crate::stats::{self, AppShare, PeriodCompare};
 
@@ -71,16 +72,21 @@ pub struct Report {
 
 /// 生成好的报告标题，例如「12 月 7 日 – 12 月 13 日」「2026 年 12 月」「2026 年度总结」。
 pub fn report_title(r: &Report) -> String {
+    report_title_in(r, Locale::ZhCn)
+}
+
+pub fn report_title_in(r: &Report, locale: Locale) -> String {
     match r.kind {
-        Period::Week => format!(
-            "{} 月 {} 日 – {} 月 {} 日",
-            u8::from(r.first.month()),
-            r.first.day(),
-            u8::from(r.last.month()),
-            r.last.day()
-        ),
-        Period::Month => format!("{} 年 {} 月", r.first.year(), u8::from(r.first.month())),
-        Period::Year => format!("{} 年度总结", r.first.year()),
+        Period::Week => format_date_range(r.first, r.last, locale),
+        Period::Month => format_year_month(r.first.year(), u8::from(r.first.month()), locale),
+        Period::Year => match locale {
+            Locale::ZhCn => format!("{} 年度总结", r.first.year()),
+            Locale::ZhTw => format!("{} 年度總結", r.first.year()),
+            Locale::EnUs => format!("{} Year in Review", r.first.year()),
+            Locale::JaJp => format!("{} 年間まとめ", r.first.year()),
+            Locale::KoKr => format!("{} 연간 요약", r.first.year()),
+            Locale::RuRu => format!("Итоги {} года", r.first.year()),
+        },
     }
 }
 

@@ -2,6 +2,7 @@
 
 use fluenttime_core::config::Config;
 use fluenttime_core::daytime::{self, TimeZone};
+use fluenttime_core::i18n::Locale;
 use fluenttime_core::ipc::{DaemonStatus, PROTOCOL_VERSION, PauseFor, Request, Response};
 use fluenttime_core::model::SysEventKind;
 use fluenttime_core::reminder::ritual::SessionEvent;
@@ -14,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::app::{Daemon, META_PAUSE, TIMER_UWP};
 use crate::appinfo::{self, file_name};
 use crate::foreground::{self, Target};
-use crate::tray::{self, MenuModel, format_duration};
+use crate::tray::{self, MenuModel, format_duration_in};
 use crate::win::{now_unix, sibling_exe};
 
 const UWP_RETRY_MS: u32 = 700;
@@ -228,7 +229,8 @@ impl Daemon {
     }
 
     pub fn sync_app_filter(&self) {
-        if let Err(e) = fluenttime_core::export::sync_excluded(self.db.conn(), &self.config.record) {
+        if let Err(e) = fluenttime_core::export::sync_excluded(self.db.conn(), &self.config.record)
+        {
             fluenttime_core::log_error!("同步应用统计名单失败：{e}");
         }
     }
@@ -286,19 +288,44 @@ impl Daemon {
 
     pub fn menu_model(&self) -> MenuModel {
         let now = now_unix();
+        let locale = self.current_locale();
         let paused = self.paused_until.map(|u| {
             let local = u + self.tz.offset_at(u) as i64;
             let hour = local.rem_euclid(86_400) / 3600;
             let minute = local.rem_euclid(3600) / 60;
             let same_day = daytime::logical_day(u, self.config.day_start(), &self.tz)
                 == daytime::logical_day(now, self.config.day_start(), &self.tz);
-            let day = if same_day { "" } else { "明天 " };
-            format!("已暂停，{day}{hour}:{minute:02} 恢复")
+            match (same_day, locale) {
+                (true, Locale::ZhCn) => format!("已暂停，{hour}:{minute:02} 恢复"),
+                (false, Locale::ZhCn) => format!("已暂停，明天 {hour}:{minute:02} 恢复"),
+                (true, Locale::ZhTw) => format!("已暫停，{hour}:{minute:02} 恢復"),
+                (false, Locale::ZhTw) => format!("已暫停，明天 {hour}:{minute:02} 恢復"),
+                (true, Locale::EnUs) => format!("Paused · resumes at {hour:02}:{minute:02}"),
+                (false, Locale::EnUs) => format!("Paused · resumes tomorrow {hour:02}:{minute:02}"),
+                (true, Locale::JaJp) => format!("一時停止中 · {hour:02}:{minute:02} 再開"),
+                (false, Locale::JaJp) => format!("一時停止中 · 明日 {hour:02}:{minute:02} 再開"),
+                (true, Locale::KoKr) => format!("일시 중지됨 · {hour:02}:{minute:02} 재개"),
+                (false, Locale::KoKr) => format!("일시 중지됨 · 내일 {hour:02}:{minute:02} 재개"),
+                (true, Locale::RuRu) => format!("Пауза · возобновление в {hour:02}:{minute:02}"),
+                (false, Locale::RuRu) => {
+                    format!("Пауза · возобновление завтра в {hour:02}:{minute:02}")
+                }
+            }
         });
+        let dur = format_duration_in(self.today_secs(now), locale);
+        let today = match locale {
+            Locale::ZhCn => format!("今天 {dur}"),
+            Locale::ZhTw => format!("今天 {dur}"),
+            Locale::EnUs => format!("Today {dur}"),
+            Locale::JaJp => format!("今日 {dur}"),
+            Locale::KoKr => format!("오늘 {dur}"),
+            Locale::RuRu => format!("Сегодня {dur}"),
+        };
         MenuModel {
-            today: format!("今天 {}", format_duration(self.today_secs(now))),
+            today,
             paused,
             elevated: crate::security::is_elevated(),
+            allow_elevate: !crate::security::is_packaged(),
         }
     }
 
@@ -359,9 +386,25 @@ impl Daemon {
                 if self.send_test_notification(now) {
                     (Response::Ok, false)
                 } else {
+                    let message = match self.current_locale() {
+                        Locale::ZhCn => "未能发送桌面通知，请检查 Windows 系统通知与专注设置",
+                        Locale::ZhTw => "未能傳送桌面通知，請檢查 Windows 系統通知與專注設定",
+                        Locale::EnUs => {
+                            "Unable to send desktop notification. Check Windows notification and Focus settings."
+                        }
+                        Locale::JaJp => {
+                            "デスクトップ通知を送信できませんでした。Windows の通知と集中モード設定を確認してください。"
+                        }
+                        Locale::KoKr => {
+                            "데스크톱 알림을 보낼 수 없습니다. Windows 알림 및 집중 설정을 확인해 주세요."
+                        }
+                        Locale::RuRu => {
+                            "Не удалось отправить уведомление. Проверьте настройки уведомлений и фокусировки Windows."
+                        }
+                    };
                     (
                         Response::Error {
-                            message: "未能发送桌面通知，请检查 Windows 系统通知与专注设置".into(),
+                            message: message.into(),
                         },
                         false,
                     )

@@ -1,6 +1,6 @@
 # FluentTime 技术架构
 
-> 产品方案见 [PRODUCT.md](PRODUCT.md)，开发路线见 [ROADMAP.md](ROADMAP.md)，设计规范见 [DESIGN.md](DESIGN.md)（指向外层根目录 `DESIGN.md`），技术宪法见外层根目录 `TECH_SPEC.md`。
+> 产品方案见 [PRODUCT.md](PRODUCT.md)，开发路线见 [ROADMAP.md](ROADMAP.md)，手动验收清单见 [TESTING.md](TESTING.md)，隐私说明见 [PRIVACY.md](../PRIVACY.md)。
 
 ---
 
@@ -34,7 +34,7 @@
 
 ### 2.1 界面技术栈
 
-- **框架**：`Microsoft.UI.Reactor`（`0.1.0-preview.18`）+ `Microsoft.WindowsAppSDK`（`2.7.0` 非打包自包含，`WindowsPackageType=None`、`WindowsAppSDKSelfContained=true`）+ `Microsoft.Graphics.Win2D`（`1.4.0`）。
+- **框架**：`Microsoft.UI.Reactor`（`0.1.0-preview.18`）+ `Microsoft.WindowsAppSDK`（`2.7.0`，商店 MSIX 默认采用 Framework-Dependent 依赖 `Microsoft.WindowsAppRuntime.2`，独立安装包采用自包含部署）+ `Microsoft.Graphics.Win2D`（`1.4.0`）。
 - **零 XAML / 零反射 / 零 WebView2**：页面全部用 C# 组件与 Hooks 声明式构建；JSON 序列化统一走 `System.Text.Json` Source Generator（`AppJsonContext.cs`）；Native AOT 运行时投影保活声明于 `ILLink.Descriptors.xml`。
 - **经典原生滚动体系**：统一使用 `ScrollViewer` / `ListView<T>` / `GridView<T>`，禁止使用 WinUI 3 `ScrollView` / `ItemsView`，禁止在 `ScrollViewer` 内嵌套 `ListView` / `GridView`。
 - **主题与视觉**：完全跟随 Windows 11 系统强调色、Mica/MicaAlt 材质与 `Theme.*` 语义画刷；界面图标使用 Microsoft Fluent System Icons 字体（`Assets/Fonts/FluentSystemIcons-{Regular,Filled}.ttf`）。
@@ -58,7 +58,7 @@
 
 ```text
 FluentTime/
-├── Cargo.toml                       # Rust workspace（edition 2024，rust-version 1.95）
+├── Cargo.toml                       # Rust workspace（edition 2024，rust-version 1.101）
 ├── LICENSE                          # GNU GPL-3.0-only
 ├── THIRD-PARTY-NOTICES.txt          # 第三方组件与开源许可声明
 ├── crates/
@@ -89,18 +89,20 @@ FluentTime/
 │   │   └── tz.rs / win.rs                # Win32 动态时区与句柄封装
 │   └── fluenttime-ffi/              # fluenttime_ffi.dll + csbindgen 绑定生成
 │       ├── build.rs                 # 自动生成 src/FluentTime.App/Interop/NativeMethods.g.cs
-│       └── src/                     # ffi.rs / commands.rs / envelope.rs / pipe_client.rs / autostart.rs
+│       └── src/                     # ffi.rs / commands.rs / l10n.rs / envelope.rs / pipe_client.rs / autostart.rs
 ├── src/FluentTime.App/              # FluentTime.exe（.NET 10 Native AOT + Reactor）
 │   ├── FluentTime.App.csproj        # 联动构建 Rust 产物、WinRT Manifest 与 Win2D 拷贝钩子
 │   ├── App.cs / app.manifest / ILLink.Descriptors.xml
 │   ├── Interop/                     # NativeMethods.g.cs / CoreBridge.cs / AppJsonContext.cs / Dtos.cs
+│   ├── Localization/                # AppLanguageStore / L10n / 6 语言零反射静态词典
 │   ├── Navigation/                  # AppRoute.cs / NavigationInputBridge.cs
-│   ├── Platform/                    # AppDataPaths / BackdropPolicy / SingleInstanceGuard
-│   ├── State/                       # AppThemeStore 等全局订阅状态
+│   ├── Platform/                    # AppDataPaths / BackdropPolicy / PackageIdentity / SingleInstanceGuard
+│   ├── State/                       # AppThemeStore / ToastStore 等全局订阅状态
 │   ├── Styling/                     # DataVizPalette / FluentSystemIcons / FluentThemeResources / NavIconDecorator
-│   └── Components/                  # MainShell / Charts / Home / Screen / Keyboard / Reports / Achievements / Notifications / Settings
-├── assets/                          # daemon 嵌入图标资源（app.ico、tray/tray.ico、tray/tray-night.ico）
-├── scripts/                         # Run-Dev.ps1 / demo.ps1 / check.ps1 / package.ps1 / release.ps1
+│   └── Components/                  # MainShell / Common / Charts / Home / Screen / Keyboard / Reports / Achievements / Notifications / Settings
+├── assets/                          # 应用矢量 Logo（logo.svg）与 daemon 嵌入图标（app.ico、tray/*.ico）
+├── packaging/                       # MSIX 清单、商店多缩放图标、6 语言 Resources.resw 与提审指南
+├── scripts/                         # Run-Dev.ps1 / demo.ps1 / check.ps1 / package-msix.ps1 / package.ps1 / release.ps1
 ├── installer/                       # Inno Setup 脚本（fluenttime.iss）与安装清单
 └── docs/                            # 产品方案、架构、路线图、手动验收、性能记录与技术验证
 ```
@@ -110,11 +112,10 @@ FluentTime/
 | Crate | 用途 |
 | --- | --- |
 | `windows-sys` | daemon 与 FFI 管道客户端的 Win32 API 调用 |
-| `windows` | 仅 daemon 用于 WinRT Toast 通知（`UI_Notifications`、`Data_Xml_Dom`） |
+| `windows` | 仅 daemon 用于 WinRT Toast 通知（`UI_Notifications`、`Data_Xml_Dom`）与媒体会话 |
 | `rusqlite`（`bundled`） | 本地 SQLite WAL 数据库（静态链接） |
 | `serde` / `serde_json` / `toml` | 配置、IPC 与 FFI JSON 编解码 |
 | `time` | 逻辑日与时区偏移计算 |
-| `sha2` | 校验计算 |
 | `csbindgen`（build） | 自动生成 C# P/Invoke 绑定代码 |
 
 严禁引入 `tokio`、`reqwest`、`slint` 或 WebView2。

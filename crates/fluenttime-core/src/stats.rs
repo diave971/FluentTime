@@ -68,6 +68,7 @@ pub fn screen_secs(conn: &Connection, range: TimeRange) -> Result<i64> {
 }
 
 /// 把区间列表整理成时间色带：按时间排序，同一应用相邻（间隔 ≤ `merge_gap`）的段合并；离开的时间保持空白。
+#[optimize(speed)]
 pub fn build_timeline(spans: &[FocusSpan], merge_gap: i64) -> Vec<TimelineSegment> {
     let mut sorted: Vec<&FocusSpan> = spans.iter().filter(|s| s.end_ts > s.start_ts).collect();
     sorted.sort_by_key(|s| (s.start_ts, s.end_ts));

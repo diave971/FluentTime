@@ -40,6 +40,7 @@ pub struct AppDetail {
 }
 
 /// 把区间按本地整点切开，累加到 0–23 时。
+#[optimize(speed)]
 pub fn hourly_secs(spans: &[FocusSpan], tz: &dyn TimeZone) -> [i64; 24] {
     let mut out = [0i64; 24];
     for s in spans {

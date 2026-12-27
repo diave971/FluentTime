@@ -11,10 +11,11 @@ using Microsoft.UI.Reactor.Layout;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using FluentTime.App.Components.Charts;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
 
@@ -26,21 +27,51 @@ internal sealed record ScreenTimePageProps(
     string Mode,
     string? Anchor,
     string? SearchQuery,
-    Action<string, string?, string?> OnRouteStateChanged,
     Action<long, string, string?> OnOpenAppDetail,
-    Action<string, string?> OnOpenReports);
+    Action<string, string?> OnOpenReports,
+    bool IsActive = true,
+    int RouteNonce = 0,
+    int RefreshEpoch = 0);
 
 internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 {
-    private readonly record struct ScreenViewCacheKey(string Mode, string Anchor, string SearchQuery);
+    private (int DataVersion, bool IsDark, string Mode, string? Anchor, string? SearchQuery, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
 
-    private static readonly string[] PeriodModeLabels = ["日", "周", "月"];
-    private static readonly string[] GroupModeLabels = ["按应用", "按分类"];
+    protected override bool ShouldUpdate(ScreenTimePageProps? oldProps, ScreenTimePageProps? newProps)
+    {
+        if (newProps is null || !newProps.IsActive) return false;
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Mode, newProps.Anchor, newProps.SearchQuery, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
+    }
+    private readonly record struct ScreenViewCacheKey(string Mode, string Anchor, string SearchQuery);
+    private readonly record struct SavedViewState(string Mode, string? Anchor, string SearchQuery);
+
     private static readonly Dictionary<ScreenViewCacheKey, double> ScrollOffsetCache = new();
     private static readonly Dictionary<ScreenViewCacheKey, bool> GroupModeCache = new();
+    private static readonly Dictionary<ScreenViewCacheKey, SavedViewState> ReturnSnapshotCache = new();
+
+    internal static void ClearReturnSnapshots() => ReturnSnapshotCache.Clear();
 
     private static ScreenViewCacheKey MakeCacheKey(string mode, string? anchor, string? search) =>
         new(mode, anchor ?? string.Empty, (search ?? string.Empty).Trim());
+
+    private static void SaveReturnSnapshot(ScreenViewCacheKey routeKey, SavedViewState state)
+    {
+        if (ReturnSnapshotCache.Count >= 16 && !ReturnSnapshotCache.ContainsKey(routeKey))
+        {
+            ReturnSnapshotCache.Clear();
+        }
+        ReturnSnapshotCache[routeKey] = state;
+    }
+
+    private static bool TryConsumeReturnSnapshot(ScreenViewCacheKey routeKey, out SavedViewState state)
+    {
+        if (ReturnSnapshotCache.TryGetValue(routeKey, out state))
+        {
+            ReturnSnapshotCache.Remove(routeKey);
+            return true;
+        }
+        return false;
+    }
 
     private static void SaveScrollOffset(ScreenViewCacheKey key, double offset)
     {
@@ -62,24 +93,45 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 
     public override Element Render()
     {
-        var initialMode = NormalizeMode(Props.Mode);
-        var initialSearch = Props.SearchQuery ?? string.Empty;
-        var initialKey = MakeCacheKey(initialMode, Props.Anchor, initialSearch);
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Mode, Props.Anchor, Props.SearchQuery, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
+
+        var routeKey = MakeCacheKey(NormalizeMode(Props.Mode), Props.Anchor, Props.SearchQuery);
+        var restoredStateRef = UseRef<SavedViewState?>(null);
+        var restoredCheckedRef = UseRef(false);
+        if (!restoredCheckedRef.Current)
+        {
+            restoredCheckedRef.Current = true;
+            if (TryConsumeReturnSnapshot(routeKey, out var saved))
+            {
+                restoredStateRef.Current = saved;
+            }
+        }
+
+        var initialMode = restoredStateRef.Current?.Mode ?? routeKey.Mode;
+        var initialAnchor = restoredStateRef.Current is { } restored ? restored.Anchor : Props.Anchor;
+        var initialSearch = restoredStateRef.Current?.SearchQuery ?? (Props.SearchQuery ?? string.Empty);
+        var initialKey = MakeCacheKey(initialMode, initialAnchor, initialSearch);
 
         // 所有 Hooks 严格位于顶部无条件调用
         var (mode, setMode) = UseState(initialMode);
-        var (anchor, setAnchor) = UseState(Props.Anchor);
+        var (anchor, setAnchor) = UseState(initialAnchor);
         var (searchText, setSearchText) = UseState(initialSearch);
         var (groupByCategory, setGroupByCategory) = UseState(
             GroupModeCache.TryGetValue(initialKey, out var cachedGroup) && cachedGroup);
-        var (period, setPeriod) = UseState<ScreenPeriodDto?>(null, threadSafe: true);
-        var (periodLoading, setPeriodLoading) = UseState(true, threadSafe: true);
+        var cachedPeriod = PageDataCache.TryGetScreenPeriod(initialMode, initialAnchor, out var cacheFresh);
+        var (period, setPeriod) = UseState<ScreenPeriodDto?>(cachedPeriod, threadSafe: true);
+        var (periodLoading, setPeriodLoading) = UseState(cachedPeriod is null, threadSafe: true);
         var (periodError, setPeriodError) = UseState<string?>(null, threadSafe: true);
         var (refreshTick, setRefreshTick) = UseState(0);
 
         var lastPropModeRef = UseRef(Props.Mode);
         var lastPropAnchorRef = UseRef(Props.Anchor);
         var lastExternalSearch = UseRef(Props.SearchQuery);
+        var lastRouteNonceRef = UseRef(Props.RouteNonce);
+        var hasLoadedOnceRef = UseRef(false);
+        var initialCacheFreshRef = UseRef(cachedPeriod is not null && cacheFresh);
+        var loadedRequestRef = UseRef<(string Mode, string? Anchor)?>(
+            cachedPeriod is not null ? (initialMode, initialAnchor) : null);
         var scrollViewerRef = UseRef<ScrollViewer?>(null);
         var currentViewKeyRef = UseRef(initialKey);
         var pendingRestoreOffsetRef = UseRef<double?>(
@@ -87,8 +139,8 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 ? cachedOffset
                 : null);
         var dataLoadedRef = UseRef(false);
-        var isWide = UseBreakpoint(880);
-        var isMedium = UseBreakpoint(640);
+        var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
+        var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
 
         currentViewKeyRef.Current = MakeCacheKey(mode, anchor, searchText);
         dataLoadedRef.Current = period is not null;
@@ -96,7 +148,13 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         // 外部路由状态同步到本地 state
         UseEffect(() =>
         {
-            if (!string.Equals(Props.Mode, lastPropModeRef.Current, StringComparison.Ordinal))
+            var routeForced = Props.RouteNonce != lastRouteNonceRef.Current;
+            if (routeForced)
+            {
+                lastRouteNonceRef.Current = Props.RouteNonce;
+            }
+
+            if (routeForced || !string.Equals(Props.Mode, lastPropModeRef.Current, StringComparison.Ordinal))
             {
                 lastPropModeRef.Current = Props.Mode;
                 var normalized = NormalizeMode(Props.Mode);
@@ -106,7 +164,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 }
             }
 
-            if (!string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
+            if (routeForced || !string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
             {
                 lastPropAnchorRef.Current = Props.Anchor;
                 if (!string.Equals(Props.Anchor, anchor, StringComparison.Ordinal))
@@ -114,20 +172,28 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     setAnchor(Props.Anchor);
                 }
             }
-        }, Props.Mode, Props.Anchor ?? string.Empty);
 
-        UseEffect(() =>
-        {
-            if (!string.Equals(Props.SearchQuery, lastExternalSearch.Current, StringComparison.Ordinal))
+            if (routeForced || !string.Equals(Props.SearchQuery, lastExternalSearch.Current, StringComparison.Ordinal))
             {
                 lastExternalSearch.Current = Props.SearchQuery;
-                setSearchText(Props.SearchQuery ?? string.Empty);
+                var nextSearch = Props.SearchQuery ?? string.Empty;
+                if (!string.Equals(nextSearch, searchText, StringComparison.Ordinal))
+                {
+                    setSearchText(nextSearch);
+                }
             }
-        }, Props.SearchQuery ?? string.Empty);
+        }, Props.Mode, Props.Anchor ?? string.Empty, Props.SearchQuery ?? string.Empty, Props.RouteNonce);
 
         // 拉取屏幕使用周期数据（日/周/月）
         UseEffect(() =>
         {
+            var isFirstEffect = !hasLoadedOnceRef.Current;
+            hasLoadedOnceRef.Current = true;
+            if (isFirstEffect && initialCacheFreshRef.Current && period is not null)
+            {
+                return () => { };
+            }
+
             var cts = new CancellationTokenSource();
             var disposed = false;
             var dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -153,23 +219,28 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 setPeriodLoading(true);
             }
 
+            var reqMode = mode;
+            var reqAnchor = anchor;
+
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    var res = await CoreBridge.GetScreenPeriodAsync(mode, anchor, cts.Token).ConfigureAwait(false);
+                    var res = await CoreBridge.GetScreenPeriodAsync(reqMode, reqAnchor, cts.Token).ConfigureAwait(false);
                     if (disposed || cts.IsCancellationRequested) return;
 
                     Dispatch(() =>
                     {
                         if (res.IsOk && res.Data is not null)
                         {
+                            PageDataCache.SetScreenPeriod(reqMode, reqAnchor, res.Data);
+                            loadedRequestRef.Current = (reqMode, reqAnchor);
                             setPeriod(res.Data);
                             setPeriodError(null);
                         }
                         else
                         {
-                            setPeriodError(res.ErrorMessage ?? "无法读取屏幕使用统计数据");
+                            setPeriodError(res.ErrorMessage ?? L10n.T("无法读取屏幕使用统计数据"));
                         }
                         setPeriodLoading(false);
                     });
@@ -194,7 +265,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 try { cts.Cancel(); } catch { }
                 cts.Dispose();
             };
-        }, mode, anchor ?? string.Empty, Props.DataVersion, refreshTick);
+        }, mode, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
 
         // 数据加载完成后，从缓存恢复返回时的垂直滚动位置（如从应用详情页后退）
         UseEffect(() =>
@@ -246,11 +317,12 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 .Where(a =>
                     a.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                     a.ExeName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    a.Category.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    a.Category.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    L10n.T(L10n.Category(a.Category)).Contains(q, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-        }, (object?)period ?? string.Empty, searchText);
+        }, (object?)period ?? string.Empty, searchText, (int)L10n.Locale);
 
-        var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
+        var pageInset = PageChrome.PageInset(isWide, isMedium);
         var modeIndex = mode switch
         {
             "week" => 1,
@@ -269,68 +341,70 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
             if (!string.Equals(next, mode, StringComparison.Ordinal))
             {
                 setMode(next);
-                Props.OnRouteStateChanged(next, anchor, string.IsNullOrWhiteSpace(searchText) ? null : searchText);
             }
         }
 
+        var periodMatchesCurrent = period is not null
+            && loadedRequestRef.Current is { } loadedReq
+            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
+            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
+
+        var logicalToday = PageChrome.ResolveLogicalToday(
+            anchor,
+            periodMatchesCurrent ? period?.Anchor : null,
+            period?.DayStartHour,
+            period?.DayStartMinute);
+        var selectedDate = TryParseDayKey(
+            periodMatchesCurrent && !string.IsNullOrWhiteSpace(period?.Anchor)
+                ? period!.Anchor
+                : anchor) ?? logicalToday;
+
         void StepPeriod(int direction)
         {
-            var baseKey = !string.IsNullOrWhiteSpace(period?.Anchor) ? period.Anchor : anchor;
-            var current = TryParseDayKey(baseKey) ?? DateOnly.FromDateTime(DateTime.Today);
             var nextDate = mode switch
             {
-                "week" => current.AddDays(direction * 7),
-                "month" => current.AddMonths(direction),
-                _ => current.AddDays(direction)
+                "week" => selectedDate.AddDays(direction * 7),
+                "month" => selectedDate.AddMonths(direction),
+                _ => selectedDate.AddDays(direction)
             };
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            var nextAnchor = direction > 0 && nextDate >= today
-                ? null
+            var nextAnchor = direction > 0
+                ? PageChrome.NormalizePeriodAnchor(mode, nextDate, logicalToday)
                 : nextDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             setAnchor(nextAnchor);
-            Props.OnRouteStateChanged(mode, nextAnchor, string.IsNullOrWhiteSpace(searchText) ? null : searchText);
+        }
+
+        void SelectDate(DateOnly picked)
+        {
+            setAnchor(PageChrome.NormalizePeriodAnchor(mode, picked, logicalToday));
         }
 
         void JumpToDay(string dayKey)
         {
             setMode("day");
             setAnchor(dayKey);
-            Props.OnRouteStateChanged("day", dayKey, string.IsNullOrWhiteSpace(searchText) ? null : searchText);
         }
 
         void GoToday()
         {
             setAnchor(null);
-            Props.OnRouteStateChanged(mode, null, string.IsNullOrWhiteSpace(searchText) ? null : searchText);
         }
 
         void PersistCurrentViewBeforeNavigate()
         {
-            var normalizedQuery = string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim();
+            var normalizedQuery = string.IsNullOrWhiteSpace(searchText) ? string.Empty : searchText.Trim();
             var key = MakeCacheKey(mode, anchor, normalizedQuery);
             if (scrollViewerRef.Current is { } sv)
             {
                 SaveScrollOffset(key, sv.VerticalOffset);
             }
             SaveGroupMode(key, groupByCategory);
-
-            if (!string.Equals(normalizedQuery, Props.SearchQuery, StringComparison.Ordinal))
-            {
-                lastExternalSearch.Current = normalizedQuery;
-                Props.OnRouteStateChanged(mode, anchor, normalizedQuery);
-            }
+            SaveReturnSnapshot(routeKey, new SavedViewState(mode, anchor, normalizedQuery));
         }
 
         void OpenAppDetail(long appId)
         {
             PersistCurrentViewBeforeNavigate();
             Props.OnOpenAppDetail(appId, mode, anchor);
-        }
-
-        void OpenReports()
-        {
-            PersistCurrentViewBeforeNavigate();
-            Props.OnOpenReports(mode == "month" ? "month" : "week", anchor);
         }
 
         void SwitchGroupMode(bool byCategory)
@@ -341,32 +415,42 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 
         void RefreshNow() => setRefreshTick(refreshTick + 1);
 
-        var rangeLabel = period?.RangeLabel ?? (string.IsNullOrWhiteSpace(anchor) ? "今天" : anchor);
-        var canGoNext = period?.CanGoNext ?? !string.IsNullOrWhiteSpace(anchor);
+        var rangeLabel = periodMatchesCurrent && !string.IsNullOrWhiteSpace(period!.RangeLabel)
+            ? period.RangeLabel
+            : PageChrome.FormatPeriodRangeLabel(mode, anchor);
+        var canGoNext = periodMatchesCurrent
+            ? period!.CanGoNext
+            : !string.IsNullOrWhiteSpace(anchor);
 
-        var headerBar = RenderPeriodHeader(
-            mode,
-            modeIndex,
-            rangeLabel,
-            canGoNext,
-            isWide,
-            SwitchMode,
-            StepPeriod,
-            GoToday,
-            RefreshNow,
-            OpenReports);
+        var headerBar = PageChrome.PageHeader(
+            L10n.T("屏幕使用"),
+            subtitle: null,
+            trailing: PageChrome.PeriodToolbar(
+                mode,
+                modeIndex,
+                rangeLabel,
+                canGoNext,
+                SwitchMode,
+                StepPeriod,
+                GoToday,
+                RefreshNow,
+                keyPrefix: "scr-mode",
+                selectedDate: selectedDate,
+                maxDate: logicalToday,
+                onSelectDate: SelectDate),
+            isWide: isWide);
 
-        var bodyChildren = new List<Element> { headerBar.WithKey("screen-header") };
+        var bodyChildren = new List<Element>();
 
         if (!string.IsNullOrWhiteSpace(periodError))
         {
             bodyChildren.Add(
-                (InfoBar("加载屏幕使用数据失败", periodError) with
+                (InfoBar(L10n.T("加载屏幕使用数据失败"), periodError) with
                 {
                     IsOpen = true,
                     IsClosable = true,
                     Severity = InfoBarSeverity.Warning,
-                    ActionButtonContent = "重试",
+                    ActionButtonContent = L10n.T("重试"),
                     OnActionButtonClick = RefreshNow,
                     OnClosed = () => setPeriodError(null)
                 })
@@ -376,13 +460,8 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         if (periodLoading && period is null)
         {
             bodyChildren.Add(
-                VStack(12,
-                    ProgressRing().Size(32, 32).HAlign(HorizontalAlignment.Center),
-                    Body("正在统计屏幕使用数据…").Foreground(Theme.SecondaryText).HAlign(HorizontalAlignment.Center)
-                )
-                .HAlign(HorizontalAlignment.Center)
-                .Margin(0, 72, 0, 0)
-                .WithKey("screen-loading"));
+                PageChrome.PageLoadingState(L10n.T("正在统计屏幕使用数据…"))
+                    .WithKey("screen-loading"));
         }
         else if (period is not null)
         {
@@ -411,8 +490,12 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         }
 
         return ScrollViewer(
-            (FlexColumn(bodyChildren.ToArray()) with { RowGap = 16 })
-                .FlexPadding(pageInset, 24, pageInset, 36)
+            PageChrome.PageLayout(
+                pageInset,
+                headerBar,
+                isReady: period is not null || !string.IsNullOrWhiteSpace(periodError),
+                bodyChildren,
+                skipEntrance: pendingRestoreOffsetRef.Current is > 0.5)
         )
         .Landmark(AutomationLandmarkType.Main)
         .ViewChanged(_ =>
@@ -426,124 +509,31 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         .Set(sv =>
         {
             scrollViewerRef.Current = sv;
-            ConfigureVerticalScroll(sv);
+            PageChrome.ConfigureVerticalScroll(sv);
         });
-    }
-
-    private static Element RenderPeriodHeader(
-        string mode,
-        int modeIndex,
-        string rangeLabel,
-        bool canGoNext,
-        bool isWide,
-        Action<int> onModeChanged,
-        Action<int> onStep,
-        Action onToday,
-        Action onRefresh,
-        Action onOpenReport)
-    {
-        var reportLabel = mode == "month" ? "查看月报" : "查看周报";
-        var titleBlock = VStack(4,
-            Title("屏幕使用")
-                .HeadingLevel(AutomationHeadingLevel.Level1),
-            Caption(rangeLabel)
-                .Set(SetTabularNumerals)
-                .Foreground(Theme.SecondaryText));
-
-        var modeSwitch = UsageCharts.SegmentedSwitch(
-            PeriodModeLabels,
-            modeIndex,
-            onModeChanged,
-            keyPrefix: "scr-mode");
-
-        var periodTools = HStack(8,
-            HStack(4,
-                Button(
-                    FluentSystemIcons.Glyph(FluentSystemIcons.ChevronLeft, size: 14),
-                    () => onStep(-1))
-                    .SubtleButton()
-                    .Size(32, 32)
-                    .Padding(0)
-                    .ToolTip("上一周期")
-                    .AutomationName("上一周期"),
-                Button(
-                    FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 14),
-                    () => onStep(1))
-                    .SubtleButton()
-                    .Size(32, 32)
-                    .Padding(0)
-                    .IsEnabled(canGoNext)
-                    .ToolTip("下一周期")
-                    .AutomationName("下一周期"),
-                Button("今天", onToday)
-                    .MinHeight(32)
-                    .Padding(12, 4, 12, 4)
-                    .IsEnabled(canGoNext)
-                    .AutomationName("回到今天")
-            ).VAlign(VerticalAlignment.Center),
-            Button(
-                FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 14),
-                onRefresh)
-                .SubtleButton()
-                .Size(32, 32)
-                .Padding(0)
-                .ToolTip("刷新当前视图")
-                .AutomationName("刷新当前视图"),
-            Button(
-                HStack(6,
-                    FluentSystemIcons.Glyph(FluentSystemIcons.DataBarVertical, size: 14, foreground: Theme.AccentText),
-                    Body(reportLabel).Foreground(Theme.PrimaryText).VAlign(VerticalAlignment.Center)),
-                onOpenReport)
-                .MinHeight(32)
-                .Padding(12, 4, 12, 4)
-                .VAlign(VerticalAlignment.Center)
-                .AutomationName(reportLabel)
-        ).VAlign(VerticalAlignment.Center);
-
-        var rightTools = (FlexRow(modeSwitch, periodTools) with
-        {
-            Wrap = FlexWrap.Wrap,
-            ColumnGap = 12,
-            RowGap = 8,
-            AlignItems = FlexAlign.Center
-        });
-
-        if (isWide)
-        {
-            return (Grid(
-                columns: [GridSize.Star(), GridSize.Auto],
-                rows: [GridSize.Auto],
-                titleBlock.Grid(column: 0).VAlign(VerticalAlignment.Bottom),
-                rightTools.Grid(column: 1).HAlign(HorizontalAlignment.Right).VAlign(VerticalAlignment.Bottom)) with
-            {
-                ColumnSpacing = 16
-            });
-        }
-
-        return VStack(12, titleBlock, rightTools);
     }
 
     private static Element RenderPeriodSummaryCards(ScreenPeriodDto period, bool isMedium)
     {
         var totalSub = period.Mode == "day"
-            ? $"当日活跃应用 {period.Apps.Count} 个"
-            : $"{period.FirstDay} 至 {period.LastDay}";
+            ? L10n.F("当日活跃应用 {0} 个", period.Apps.Count)
+            : L10n.F("{0} 至 {1}", period.FirstDay, period.LastDay);
 
-        var avgTitle = period.Mode == "day" ? "当日活跃应用" : "日均时长";
+        var avgTitle = period.Mode == "day" ? L10n.T("当日活跃应用") : L10n.T("日均时长");
         var avgValue = period.Mode == "day"
-            ? $"{period.Apps.Count} 个"
+            ? L10n.F("{0} 个", period.Apps.Count)
             : period.DailyAvgText;
         var avgSub = period.Mode == "day"
-            ? (period.Apps.Count > 0 ? $"首位：{period.Apps[0].Name}" : "尚无活跃应用")
-            : "区间内已过天数平均";
+            ? (period.Apps.Count > 0 ? L10n.F("首位：{0}", period.Apps[0].Name) : L10n.T("尚无活跃应用"))
+            : L10n.T("区间内已过天数平均");
 
         var deltaValue = !string.IsNullOrWhiteSpace(period.DeltaText)
             ? period.DeltaText
-            : "暂无对比基准";
+            : L10n.T("暂无对比基准");
         var deltaSub = period.PrevSecs > 0
-            ? $"上一周期：{FormatDurationZh(period.PrevSecs)}"
-            : "上一周期无记录";
-        var deltaTag = period.Mode == "day" ? "日环比" : period.Mode == "week" ? "周环比" : "月环比";
+            ? L10n.F("上一周期：{0}", FormatDurationZh(period.PrevSecs))
+            : L10n.T("上一周期无记录");
+        var deltaTag = period.Mode == "day" ? L10n.T("日环比") : period.Mode == "week" ? L10n.T("周环比") : L10n.T("月环比");
 
         Element BuildSwissSummaryTile(
             string iconGlyph,
@@ -586,7 +576,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                             .FontSize(valueFontSize)
                             .SemiBold()
                             .TextTrimming(TextTrimming.CharacterEllipsis)
-                            .Set(SetTabularNumerals)
+                            .Set(PageChrome.SetTabularNumerals)
                             .Foreground(Theme.PrimaryText)
                             .VAlign(VerticalAlignment.Center)
                             .ToolTip(value)
@@ -607,7 +597,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 FluentSystemIcons.ClockFilled,
                 filledIcon: true,
                 Theme.AccentText,
-                "区间总时长",
+                L10n.T("区间总时长"),
                 period.TotalDurationText,
                 totalSub,
                 "metric-total"),
@@ -623,7 +613,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 FluentSystemIcons.DataUsage,
                 filledIcon: false,
                 Theme.PrimaryText,
-                "周期对比",
+                L10n.T("周期对比"),
                 deltaValue,
                 deltaSub,
                 "metric-delta",
@@ -654,8 +644,8 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         if (period.Mode == "week")
         {
             var header = UsageCharts.SwissSectionHeader(
-                "本周每日应用堆叠",
-                "按前 5 名常用应用与其他构成展示，点击任意一天查看当日明细");
+                L10n.T("本周每日应用堆叠"),
+                L10n.T("按前 5 名常用应用与其他构成展示，点击任意一天查看当日明细"));
 
             var chart = UsageCharts.StackedWeekChart(
                 period.StackedDays,
@@ -683,7 +673,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                         () => onSelectApp(capturedId))
                     .SubtleButton()
                     .Padding(6, 4, 6, 4)
-                    .AutomationName($"查看 {app.Name} 详情")
+                    .AutomationName(L10n.F("查看 {0} 详情", app.Name))
                     .WithKey($"wk-leg-{app.AppId}"));
             }
 
@@ -696,7 +686,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                             .CornerRadius(4)
                             .Background(new SolidColorBrush(DataVizPalette.OtherColor))
                             .VAlign(VerticalAlignment.Center),
-                        Caption("其他应用").Foreground(Theme.SecondaryText)
+                        Caption(L10n.T("其他应用")).Foreground(Theme.SecondaryText)
                     )
                     .Padding(6, 4, 6, 4)
                     .WithKey("wk-leg-other"));
@@ -714,18 +704,18 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         if (period.Mode == "month")
         {
             var heatLegend = HStack(4,
-                Caption("少").Foreground(Theme.TertiaryText).Margin(0, 0, 4, 0).VAlign(VerticalAlignment.Center),
+                Caption(L10n.T("少")).Foreground(Theme.TertiaryText).Margin(0, 0, 4, 0).VAlign(VerticalAlignment.Center),
                 Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(0, Props.IsDark))),
                 Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(1, Props.IsDark))),
                 Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(2, Props.IsDark))),
                 Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(3, Props.IsDark))),
                 Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(4, Props.IsDark))),
-                Caption("多").Foreground(Theme.TertiaryText).Margin(4, 0, 0, 0).VAlign(VerticalAlignment.Center)
+                Caption(L10n.T("多")).Foreground(Theme.TertiaryText).Margin(4, 0, 0, 0).VAlign(VerticalAlignment.Center)
             ).VAlign(VerticalAlignment.Center);
 
             var header = UsageCharts.SwissSectionHeader(
-                "本月每日活跃热力图",
-                "颜色深浅随每日活跃时长分级，点击任意一天查看当日时间轴",
+                L10n.T("本月每日活跃热力图"),
+                L10n.T("颜色深浅随每日活跃时长分级，点击任意一天查看当日时间轴"),
                 trailing: heatLegend);
 
             var heatmap = UsageCharts.MonthHeatmapChart(
@@ -738,8 +728,8 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 
         // 日视图可悬停可点击 24 小时时间色带
         var dayHeader = UsageCharts.SwissSectionHeader(
-            "24 小时活跃时间轴",
-            $"逻辑日起点 {period.DayStartHour:D2}:{period.DayStartMinute:D2} · 共 {period.DayTimeline.Count} 段连续活跃区间");
+            L10n.T("24 小时活跃时间轴"),
+            L10n.F("逻辑日起点 {0:D2}:{1:D2} · 共 {2} 段连续活跃区间", period.DayStartHour, period.DayStartMinute, period.DayTimeline.Count));
 
         var ribbon = UsageCharts.TimelineRibbon(
             period.DayTimeline,
@@ -764,13 +754,13 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                             .Foreground(Theme.PrimaryText)
                             .MaxWidth(120),
                         Caption(app.DurationText)
-                            .Set(SetTabularNumerals)
+                            .Set(PageChrome.SetTabularNumerals)
                             .Foreground(Theme.SecondaryText)
                     ),
                     () => onSelectApp(app.AppId))
                 .SubtleButton()
                 .Padding(6, 4, 6, 4)
-                .AutomationName($"查看 {app.Name} 详情")
+                .AutomationName(L10n.F("查看 {0} 详情", app.Name))
                 .WithKey($"day-leg-{app.AppId}"))
             .ToArray();
 
@@ -795,34 +785,36 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         Action<long> onSelectApp)
     {
         var subtitle = string.IsNullOrWhiteSpace(searchText)
-            ? $"共 {period.Apps.Count} 个应用 · 点击任一行查看应用详情与就地管理"
-            : $"筛选匹配 {filteredApps.Count} / {period.Apps.Count} 个应用";
+            ? L10n.F("共 {0} 个应用 · 点击任一行查看应用详情与就地管理", period.Apps.Count)
+            : L10n.F("筛选匹配 {0} / {1} 个应用", filteredApps.Count, period.Apps.Count);
 
         var searchItems = new List<Element>
         {
-            TextBox(searchText, setSearchText, placeholderText: "筛选应用、进程或分类…")
+            TextBox(searchText, setSearchText, placeholderText: L10n.T("筛选应用、进程或分类…"))
                 .SearchInput()
                 .CornerRadius(4)
                 .MinWidth(isMedium ? 220 : 160)
                 .MinHeight(32)
                 .VAlign(VerticalAlignment.Center)
-                .AutomationName("筛选应用、进程或分类")
+                .AutomationName(L10n.T("筛选应用、进程或分类"))
         };
         if (!string.IsNullOrWhiteSpace(searchText))
         {
             searchItems.Add(
-                Button(
-                    FluentSystemIcons.Glyph(FluentSystemIcons.Dismiss, size: 12),
-                    () => setSearchText(string.Empty))
+                PageChrome.IconButton(
+                    FluentSystemIcons.Dismiss,
+                    () => setSearchText(string.Empty),
+                    iconSize: 12)
                     .SubtleButton()
                     .Size(32, 32)
                     .Padding(0)
-                    .ToolTip("清除筛选")
-                    .AutomationName("清除应用筛选"));
+                    .ToolTip(L10n.T("清除筛选"))
+                    .AutomationName(L10n.T("清除应用筛选")));
         }
+        string[] groupModeLabels = [L10n.T("按应用"), L10n.T("按分类")];
         searchItems.Add(
             UsageCharts.SegmentedSwitch(
-                GroupModeLabels,
+                groupModeLabels,
                 groupByCategory ? 1 : 0,
                 idx => setGroupByCategory(idx == 1),
                 keyPrefix: "scr-grp")
@@ -837,14 +829,14 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         });
 
         var header = isWide
-            ? UsageCharts.SwissSectionHeader("应用使用排行", subtitle, trailing: toolsRow)
-            : VStack(12, UsageCharts.SwissSectionHeader("应用使用排行", subtitle), toolsRow);
+            ? UsageCharts.SwissSectionHeader(L10n.T("应用使用排行"), subtitle, trailing: toolsRow)
+            : VStack(12, UsageCharts.SwissSectionHeader(L10n.T("应用使用排行"), subtitle), toolsRow);
 
         if (filteredApps.Count == 0)
         {
             var emptyMsg = period.Apps.Count == 0
-                ? "当前统计周期内暂无应用活跃记录。"
-                : $"未找到与“{searchText.Trim()}”匹配的应用。";
+                ? L10n.T("当前统计周期内暂无应用活跃记录。")
+                : L10n.F("未找到与“{0}”匹配的应用。", searchText.Trim());
 
             return UsageCharts.SwissCard(
                 VStack(12,
@@ -889,11 +881,11 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     return Button(
                         HStack(6,
                             UsageCharts.AppIcon(a.IconPath, a.ColorIndex, 16),
-                            Caption($"{a.Name} · {a.DurationText}").Set(SetTabularNumerals).Foreground(Theme.SecondaryText)),
+                            Caption($"{a.Name} · {a.DurationText}").Set(PageChrome.SetTabularNumerals).Foreground(Theme.SecondaryText)),
                         () => onSelectApp(aid))
                         .SubtleButton()
                         .Padding(8, 4, 8, 4)
-                        .AutomationName($"查看 {a.Name} 详情，{a.DurationText}")
+                        .AutomationName(L10n.F("查看 {0} 详情，{1}", a.Name, a.DurationText))
                         .WithKey($"cat-chip-{a.AppId}");
                 }).ToArray();
 
@@ -905,10 +897,10 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                                 rows: [GridSize.Auto],
                                 HStack(8,
                                     Border(Empty()).Size(10, 10).CornerRadius(5).Background(new SolidColorBrush(color)).VAlign(VerticalAlignment.Center),
-                                    BodyStrong(g.Category),
-                                    Caption($"{g.Apps.Count} 个应用 · {pct}").Set(SetTabularNumerals).Foreground(Theme.SecondaryText)
+                                    BodyStrong(L10n.T(L10n.Category(g.Category))),
+                                    Caption(L10n.F("{0} 个应用 · {1}", g.Apps.Count, pct)).Set(PageChrome.SetTabularNumerals).Foreground(Theme.SecondaryText)
                                 ).Grid(column: 0),
-                                BodyStrong(FormatDurationZh(g.Secs)).Set(SetTabularNumerals).Grid(column: 1)),
+                                BodyStrong(FormatDurationZh(g.Secs)).Set(PageChrome.SetTabularNumerals).Grid(column: 1)),
                             track,
                             (FlexRow(appChips) with { Wrap = FlexWrap.Wrap, ColumnGap = 6, RowGap = 4 })
                         )
@@ -944,10 +936,10 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     rows: [GridSize.Auto],
                     Caption("#").Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 0),
                     Empty().Grid(column: 1),
-                    Caption("应用与分类").Foreground(Theme.TertiaryText).Grid(column: 2),
-                    Caption("占比").Foreground(Theme.TertiaryText).Grid(column: 3),
-                    Caption("趋势").Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Center).Grid(column: 4),
-                    Caption("使用时长").Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 5),
+                    Caption(L10n.T("应用与分类")).Foreground(Theme.TertiaryText).Grid(column: 2),
+                    Caption(L10n.T("占比")).Foreground(Theme.TertiaryText).Grid(column: 3),
+                    Caption(L10n.T("趋势")).Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Center).Grid(column: 4),
+                    Caption(L10n.T("使用时长")).Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 5),
                     Empty().Grid(column: 6)) with
                 {
                     ColumnSpacing = 12
@@ -965,9 +957,9 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     rows: [GridSize.Auto],
                     Caption("#").Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 0),
                     Empty().Grid(column: 1),
-                    Caption("应用与分类").Foreground(Theme.TertiaryText).Grid(column: 2),
-                    Caption("占比").Foreground(Theme.TertiaryText).Grid(column: 3),
-                    Caption("使用时长").Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 4),
+                    Caption(L10n.T("应用与分类")).Foreground(Theme.TertiaryText).Grid(column: 2),
+                    Caption(L10n.T("占比")).Foreground(Theme.TertiaryText).Grid(column: 3),
+                    Caption(L10n.T("使用时长")).Foreground(Theme.TertiaryText).HAlign(HorizontalAlignment.Right).Grid(column: 4),
                     Empty().Grid(column: 5)) with
                 {
                     ColumnSpacing = 12
@@ -1005,7 +997,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     BodyStrong(app.Name)
                         .TextTrimming(TextTrimming.CharacterEllipsis)
                         .ToolTip($"{app.Name} ({app.ExeName})"),
-                    UsageCharts.CategoryPill(app.Category)
+                    UsageCharts.CategoryPill(L10n.T(L10n.Category(app.Category)))
                 ),
                 Caption(app.ExeName)
                     .TextTrimming(TextTrimming.CharacterEllipsis)
@@ -1014,13 +1006,13 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 
             var shareCol = VStack(4,
                 Caption(pctText)
-                    .Set(SetTabularNumerals)
+                    .Set(PageChrome.SetTabularNumerals)
                     .Foreground(Theme.SecondaryText),
                 shareBar
             ).VAlign(VerticalAlignment.Center);
 
             var durationCol = BodyStrong(app.DurationText)
-                .Set(SetTabularNumerals)
+                .Set(PageChrome.SetTabularNumerals)
                 .HAlign(HorizontalAlignment.Right)
                 .VAlign(VerticalAlignment.Center);
 
@@ -1047,7 +1039,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     ],
                     rows: [GridSize.Auto],
                     Caption($"{i + 1}")
-                        .Set(SetTabularNumerals)
+                        .Set(PageChrome.SetTabularNumerals)
                         .Foreground(Theme.TertiaryText)
                         .HAlign(HorizontalAlignment.Right)
                         .VAlign(VerticalAlignment.Center)
@@ -1081,7 +1073,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     ],
                     rows: [GridSize.Auto],
                     Caption($"{i + 1}")
-                        .Set(SetTabularNumerals)
+                        .Set(PageChrome.SetTabularNumerals)
                         .Foreground(Theme.TertiaryText)
                         .HAlign(HorizontalAlignment.Right)
                         .VAlign(VerticalAlignment.Center)
@@ -1122,23 +1114,12 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .PositionInSet(i + 1, filteredApps.Count)
-                    .AutomationName($"第 {i + 1} 名：{app.Name}，{app.DurationText}，占比 {pctText}，点击进入应用详情")
+                    .AutomationName(L10n.F("第 {0} 名：{1}，{2}，占比 {3}，点击进入应用详情", i + 1, app.Name, app.DurationText, pctText))
                     .WithKey($"app-row-{app.AppId}"));
         }
 
         return UsageCharts.SwissCard(VStack(12, header, VStack(2, tableChildren.ToArray())));
     }
-
-    private static void ConfigureVerticalScroll(ScrollViewer sv)
-    {
-        sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        sv.HorizontalScrollMode = ScrollMode.Disabled;
-        sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-    }
-
-    private static void SetTabularNumerals(TextBlock tb) =>
-        Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
 
     private static string NormalizeMode(string? raw) => raw switch
     {
@@ -1168,12 +1149,12 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 
     private static string FormatDurationZh(long secs)
     {
-        if (secs <= 0) return "0 分钟";
+        if (secs <= 0) return L10n.T("0 分钟");
         var mins = secs / 60;
-        if (mins < 1) return "不到 1 分钟";
-        if (mins < 60) return $"{mins} 分钟";
+        if (mins < 1) return L10n.T("不到 1 分钟");
+        if (mins < 60) return L10n.F("{0} 分钟", mins);
         var h = mins / 60;
         var m = mins % 60;
-        return m == 0 ? $"{h} 小时" : $"{h} 小时 {m} 分";
+        return m == 0 ? L10n.F("{0} 小时", h) : L10n.F("{0} 小时 {1} 分", h, m);
     }
 }

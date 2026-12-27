@@ -2,6 +2,7 @@
 //!
 //! 图标来自 exe 资源：101 = 日间，102 = 夜间（23:00–6:00）。Explorer 重启时（TaskbarCreated）重新添加。
 
+use fluenttime_core::i18n::{Locale, format_short_duration_in};
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
@@ -147,10 +148,96 @@ pub struct MenuModel {
     pub paused: Option<String>,
     /// 当前是否以管理员身份运行
     pub elevated: bool,
+    /// 是否允许通过 UAC 提权重启（MSIX / 商店打包版本隐藏此项）
+    pub allow_elevate: bool,
+}
+
+struct TrayStrings {
+    open: &'static str,
+    resume: &'static str,
+    pause_30: &'static str,
+    pause_60: &'static str,
+    pause_tomorrow: &'static str,
+    pause_menu: &'static str,
+    elevated: &'static str,
+    restart_elevated: &'static str,
+    quit: &'static str,
+}
+
+fn tray_strings(locale: Locale) -> TrayStrings {
+    match locale {
+        Locale::ZhCn => TrayStrings {
+            open: "打开 FluentTime",
+            resume: "继续记录",
+            pause_30: "30 分钟",
+            pause_60: "1 小时",
+            pause_tomorrow: "直到明天",
+            pause_menu: "暂停记录",
+            elevated: "已以管理员身份运行",
+            restart_elevated: "以管理员身份重启",
+            quit: "退出",
+        },
+        Locale::ZhTw => TrayStrings {
+            open: "開啟 FluentTime",
+            resume: "繼續記錄",
+            pause_30: "30 分鐘",
+            pause_60: "1 小時",
+            pause_tomorrow: "直到明天",
+            pause_menu: "暫停記錄",
+            elevated: "已以系統管理員身分執行",
+            restart_elevated: "以系統管理員身分重新啟動",
+            quit: "結束",
+        },
+        Locale::EnUs => TrayStrings {
+            open: "Open FluentTime",
+            resume: "Resume recording",
+            pause_30: "30 minutes",
+            pause_60: "1 hour",
+            pause_tomorrow: "Until tomorrow",
+            pause_menu: "Pause recording",
+            elevated: "Running as administrator",
+            restart_elevated: "Restart as administrator",
+            quit: "Quit",
+        },
+        Locale::JaJp => TrayStrings {
+            open: "FluentTime を開く",
+            resume: "記録を再開",
+            pause_30: "30 分間",
+            pause_60: "1 時間",
+            pause_tomorrow: "明日まで",
+            pause_menu: "記録を一時停止",
+            elevated: "管理者として実行中",
+            restart_elevated: "管理者として再起動",
+            quit: "終了",
+        },
+        Locale::KoKr => TrayStrings {
+            open: "FluentTime 열기",
+            resume: "기록 재개",
+            pause_30: "30분",
+            pause_60: "1시간",
+            pause_tomorrow: "내일까지",
+            pause_menu: "기록 일시 중지",
+            elevated: "관리자 권한으로 실행 중",
+            restart_elevated: "관리자 권한으로 다시 시작",
+            quit: "종료",
+        },
+        Locale::RuRu => TrayStrings {
+            open: "Открыть FluentTime",
+            resume: "Возобновить учёт",
+            pause_30: "30 минут",
+            pause_60: "1 час",
+            pause_tomorrow: "До завтра",
+            pause_menu: "Приостановить учёт",
+            elevated: "Запущено от имени администратора",
+            restart_elevated: "Перезапустить от имени администратора",
+            quit: "Выход",
+        },
+    }
 }
 
 /// 弹出右键菜单，返回选中的命令（0 = 取消）。TrackPopupMenu 会进入模态循环，调用方不能持有状态借用。
-pub fn show_menu(hwnd: HWND, at: POINT, model: &MenuModel) -> usize {
+pub fn show_menu(hwnd: HWND, at: POINT, model: &MenuModel, locale: Locale) -> usize {
+    let s = tray_strings(locale);
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
@@ -160,31 +247,33 @@ pub fn show_menu(hwnd: HWND, at: POINT, model: &MenuModel) -> usize {
             let w = wide(text);
             AppendMenuW(m, flags, id, w.as_ptr());
         };
-        add(menu, MF_STRING, CMD_OPEN, "打开 FluentTime");
+        add(menu, MF_STRING, CMD_OPEN, s.open);
         add(menu, MF_STRING | MF_GRAYED, CMD_TODAY, &model.today);
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         let mut sub: HMENU = std::ptr::null_mut();
         match &model.paused {
             Some(info) => {
                 add(menu, MF_STRING | MF_GRAYED, 0, info);
-                add(menu, MF_STRING, CMD_RESUME, "继续记录");
+                add(menu, MF_STRING, CMD_RESUME, s.resume);
             }
             None => {
                 sub = CreatePopupMenu();
-                add(sub, MF_STRING, CMD_PAUSE_30, "30 分钟");
-                add(sub, MF_STRING, CMD_PAUSE_60, "1 小时");
-                add(sub, MF_STRING, CMD_PAUSE_TOMORROW, "直到明天");
-                add(menu, MF_STRING | MF_POPUP, sub as usize, "暂停记录");
+                add(sub, MF_STRING, CMD_PAUSE_30, s.pause_30);
+                add(sub, MF_STRING, CMD_PAUSE_60, s.pause_60);
+                add(sub, MF_STRING, CMD_PAUSE_TOMORROW, s.pause_tomorrow);
+                add(menu, MF_STRING | MF_POPUP, sub as usize, s.pause_menu);
+            }
+        }
+        if model.allow_elevate {
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            if model.elevated {
+                add(menu, MF_STRING | MF_GRAYED, 0, s.elevated);
+            } else {
+                add(menu, MF_STRING, CMD_ELEVATE, s.restart_elevated);
             }
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        if model.elevated {
-            add(menu, MF_STRING | MF_GRAYED, 0, "已以管理员身份运行");
-        } else {
-            add(menu, MF_STRING, CMD_ELEVATE, "以管理员身份重启");
-        }
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        add(menu, MF_STRING, CMD_QUIT, "退出");
+        add(menu, MF_STRING, CMD_QUIT, s.quit);
         SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
 
         SetForegroundWindow(hwnd);
@@ -204,15 +293,15 @@ pub fn show_menu(hwnd: HWND, at: POINT, model: &MenuModel) -> usize {
     }
 }
 
+/// 紧凑时长格式化（托盘用）。
+pub fn format_duration_in(secs: i64, locale: Locale) -> String {
+    format_short_duration_in(secs, locale)
+}
+
 /// 「3小时12分」「12分」。
+#[allow(dead_code)]
 pub fn format_duration(secs: i64) -> String {
-    let mins = secs.max(0) / 60;
-    let (h, m) = (mins / 60, mins % 60);
-    if h > 0 {
-        format!("{h}小时{m}分")
-    } else {
-        format!("{m}分")
-    }
+    format_duration_in(secs, Locale::ZhCn)
 }
 
 #[cfg(test)]

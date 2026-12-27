@@ -16,8 +16,15 @@ path = "src/main.rs"
 [dependencies]
 fluenttime-core.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_Packaging_Appx"] }
-# WinRT 通知和媒体播放状态
-windows = { workspace = true, features = ["Win32_System_WinRT", "Media_Control"] }
+# WinRT 通知、媒体播放状态与开始菜单 AUMID 快捷方式
+windows = { workspace = true, features = [
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_System_WinRT",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Media_Control",
+] }
 
 [build-dependencies]
 embed-resource = "3"

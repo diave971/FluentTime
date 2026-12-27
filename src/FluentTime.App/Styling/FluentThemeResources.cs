@@ -42,6 +42,23 @@ internal static class FluentThemeResources
     public static readonly ThemeRef SubtlePressed = Theme.Ref(SubtlePressedKey);
 
     private static bool _registered;
+    private static ResourceDictionary? _light;
+    private static ResourceDictionary? _dark;
+    private static ResourceDictionary? _hc;
+
+    public static Brush? TryGetBrush(string key, bool isDark, bool isHighContrast)
+    {
+        var dict = isHighContrast ? _hc : (isDark ? _dark : _light);
+        if (dict is not null && dict.TryGetValue(key, out var val) && val is Brush brush)
+        {
+            return brush;
+        }
+        if (Application.Current?.Resources.TryGetValue(key, out var appVal) == true && appVal is Brush appBrush)
+        {
+            return appBrush;
+        }
+        return null;
+    }
 
     public static void Register()
     {
@@ -119,6 +136,9 @@ internal static class FluentThemeResources
             container.ThemeDictionaries["Dark"] = dark;
             container.ThemeDictionaries["HighContrast"] = hc;
 
+            _light = light;
+            _dark = dark;
+            _hc = hc;
             res.MergedDictionaries.Add(container);
             _registered = true;
         }

@@ -11,7 +11,9 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using FluentTime.App.Components.Charts;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
 
@@ -20,39 +22,48 @@ namespace FluentTime.App.Components.Achievements;
 internal sealed record AchievementsPageProps(
     int DataVersion,
     bool IsDark,
-    Action? OnCelebrationsCleared = null);
+    Action? OnCelebrationsCleared = null,
+    bool IsActive = true,
+    int PendingCelebrationCount = 0,
+    int RefreshEpoch = 0);
 
 internal sealed class AchievementsPage : Component<AchievementsPageProps>
 {
-    private sealed record StatusOption(string Key, string Label);
+    private (int DataVersion, bool IsDark, int PendingCelebrationCount, int RefreshEpoch) _lastRendered;
 
+    protected override bool ShouldUpdate(AchievementsPageProps? oldProps, AchievementsPageProps? newProps)
+    {
+        if (newProps is null || !newProps.IsActive) return false;
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.PendingCelebrationCount, newProps.RefreshEpoch);
+    }
     private static readonly string[] CategoryKeys = ["all", "cumulative", "habit", "moment", "hidden"];
-    private static readonly string[] CategoryNames = ["全部", "累计", "习惯", "时刻", "隐藏"];
+    private static readonly string[] StatusKeys = ["all", "unlocked", "locked"];
 
-    private static readonly StatusOption[] StatusOptions =
-    [
-        new("all", "全部"),
-        new("unlocked", "已达成"),
-        new("locked", "进行中"),
-    ];
+    private static string[] GetCategoryNames() =>
+        [L10n.T("全部"), L10n.T("累计"), L10n.T("习惯"), L10n.T("时刻"), L10n.T("隐藏")];
 
-    private static readonly string[] StatusLabels =
-        StatusOptions.Select(o => o.Label).ToArray();
+    private static string[] GetStatusLabels() =>
+        [L10n.T("全部"), L10n.T("已达成"), L10n.T("进行中")];
 
     public override Element Render()
     {
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.PendingCelebrationCount, Props.RefreshEpoch);
+
         // 所有 Hooks 严格位于顶部无条件调用
-        var (overview, setOverview) = UseState<AchievementsOverviewDto?>(null, threadSafe: true);
+        var cachedOverview = PageDataCache.GetAchievements(out var cacheFresh);
+        var (overview, setOverview) = UseState<AchievementsOverviewDto?>(cachedOverview, threadSafe: true);
         var (loadError, setLoadError) = UseState<string?>(null, threadSafe: true);
         var (reloadTick, setReloadTick) = UseState(0);
         var (categoryIndex, setCategoryIndex) = UseState(0);
         var (statusFilter, setStatusFilter) = UseState("all");
+        var hasLoadedOnceRef = UseRef(false);
+        var initialCacheFreshRef = UseRef(cachedOverview is not null && cacheFresh);
         var mountedRef = UseRef(true);
 
         var isThreeCol = UseBreakpoint(1100);
-        var isWide = UseBreakpoint(880);
+        var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
         var isTwoCol = UseBreakpoint(720);
-        var isMedium = UseBreakpoint(640);
+        var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
 
         UseEffect(() =>
         {
@@ -62,6 +73,17 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
 
         UseEffect(() =>
         {
+            var isFirstEffect = !hasLoadedOnceRef.Current;
+            hasLoadedOnceRef.Current = true;
+            if (isFirstEffect
+                && initialCacheFreshRef.Current
+                && overview is not null
+                && overview.PendingCelebrations.Count == 0
+                && Props.PendingCelebrationCount == 0)
+            {
+                return () => { };
+            }
+
             var cts = new CancellationTokenSource();
             var ct = cts.Token;
 
@@ -74,17 +96,19 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
 
                     if (res.IsOk && res.Data is not null)
                     {
+                        PageDataCache.SetAchievements(res.Data);
                         setOverview(res.Data);
                         setLoadError(null);
                         if (res.Data.PendingCelebrations.Count > 0)
                         {
+                            PageDataCache.ClearAchievementCelebrations();
                             _ = CoreBridge.ClearAchievementCelebrationsAsync();
                             Props.OnCelebrationsCleared?.Invoke();
                         }
                     }
                     else
                     {
-                        setLoadError(res.ErrorMessage ?? "无法读取里程碑与成就进度");
+                        setLoadError(res.ErrorMessage ?? L10n.T("无法读取里程碑与成就进度"));
                     }
                 }
                 catch (OperationCanceledException) { }
@@ -92,7 +116,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 {
                     if (!ct.IsCancellationRequested && mountedRef.Current)
                     {
-                        setLoadError($"加载里程碑时发生异常：{ex.Message}");
+                        setLoadError(L10n.F("加载里程碑时发生异常：{0}", ex.Message));
                     }
                 }
             }
@@ -104,48 +128,32 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 cts.Cancel();
                 cts.Dispose();
             };
-        }, Props.DataVersion, reloadTick);
+        }, Props.DataVersion, Props.PendingCelebrationCount, Props.RefreshEpoch, reloadTick);
 
-        var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
+        var pageInset = PageChrome.PageInset(isWide, isMedium);
 
-        var headerRow = (Grid(
-            columns: [GridSize.Star(), GridSize.Auto],
-            rows: [GridSize.Auto],
-            VStack(4,
-                Title("里程碑")
-                    .HeadingLevel(AutomationHeadingLevel.Level1),
-                Caption("记录本机屏幕使用、键鼠输入与长期习惯的自然节点")
-                    .Foreground(Theme.SecondaryText)
-            ).Grid(column: 0),
-            Button(
-                FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 15, foreground: Theme.PrimaryText),
-                () => setReloadTick(reloadTick + 1))
-                .SubtleButton()
-                .Size(32, 32)
-                .Padding(0)
-                .VAlign(VerticalAlignment.Center)
-                .ToolTip("刷新里程碑进度")
-                .AutomationName("刷新里程碑进度")
-                .Grid(column: 1)
-        ) with
-        {
-            ColumnSpacing = 16
-        })
-        .HAlign(HorizontalAlignment.Stretch);
+        var headerRow = PageChrome.PageHeader(
+            L10n.T("里程碑"),
+            L10n.T("记录本机屏幕使用、键鼠输入与长期习惯的自然节点"),
+            trailing: PageChrome.RefreshButton(
+                () => setReloadTick(reloadTick + 1),
+                tooltip: L10n.T("刷新里程碑进度"),
+                automationName: L10n.T("刷新里程碑进度")),
+            isWide: isWide);
 
-        var pageItems = new List<Element> { headerRow.WithKey("ach-header") };
+        var pageItems = new List<Element>();
 
         if (overview is null)
         {
             if (!string.IsNullOrWhiteSpace(loadError))
             {
                 pageItems.Add(
-                    (InfoBar("无法加载里程碑", loadError) with
+                    (InfoBar(L10n.T("无法加载里程碑"), loadError) with
                     {
                         IsOpen = true,
                         Severity = InfoBarSeverity.Error,
                         IsClosable = false,
-                        ActionButtonContent = "重试"
+                        ActionButtonContent = L10n.T("重试")
                     })
                     .ActionButtonClick(() =>
                     {
@@ -157,13 +165,8 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             else
             {
                 pageItems.Add(
-                    HStack(12,
-                        ProgressRing().IsActive(true).Size(20, 20),
-                        Body("正在读取里程碑进度...").Foreground(Theme.SecondaryText)
-                    )
-                    .VAlign(VerticalAlignment.Center)
-                    .Padding(0, 12, 0, 12)
-                    .WithKey("ach-loading"));
+                    PageChrome.PageLoadingState(L10n.T("正在读取里程碑进度…"))
+                        .WithKey("ach-loading"));
             }
         }
         else
@@ -173,6 +176,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 .WithKey("ach-kpi"));
 
             // 2. 双组原生 SelectorBar（分类 + 状态筛选）
+            var categoryNames = GetCategoryNames();
             var catLabels = new string[CategoryKeys.Length];
             for (var i = 0; i < CategoryKeys.Length; i++)
             {
@@ -180,7 +184,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 var count = key == "all"
                     ? overview.Items.Count
                     : overview.Items.Count(a => a.Kind.Equals(key, StringComparison.Ordinal));
-                catLabels[i] = $"{CategoryNames[i]}（{count}）";
+                catLabels[i] = L10n.F("{0}（{1}）", categoryNames[i], count);
             }
 
             var categorySwitch = UsageCharts.SegmentedSwitch(
@@ -198,17 +202,17 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 .VAlign(VerticalAlignment.Center);
 
             var statusIdx = Math.Max(0, Array.FindIndex(
-                StatusOptions,
-                o => statusFilter.Equals(o.Key, StringComparison.Ordinal)));
+                StatusKeys,
+                k => statusFilter.Equals(k, StringComparison.Ordinal)));
 
             var statusSwitch = UsageCharts.SegmentedSwitch(
-                StatusLabels,
+                GetStatusLabels(),
                 statusIdx,
                 idx =>
                 {
-                    if (idx >= 0 && idx < StatusOptions.Length)
+                    if (idx >= 0 && idx < StatusKeys.Length)
                     {
-                        setStatusFilter(StatusOptions[idx].Key);
+                        setStatusFilter(StatusKeys[idx]);
                     }
                 },
                 keyPrefix: "ach-status")
@@ -259,11 +263,11 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                         VStack(8,
                             FluentSystemIcons.Glyph(FluentSystemIcons.Trophy, size: 28, foreground: Theme.TertiaryText)
                                 .HAlign(HorizontalAlignment.Center),
-                            BodyStrong("当前筛选下暂无里程碑")
+                            BodyStrong(L10n.T("当前筛选下暂无里程碑"))
                                 .FontSize(16)
                                 .Foreground(Theme.PrimaryText)
                                 .HAlign(HorizontalAlignment.Center),
-                            Caption("可切换上方分类或状态筛选查看全部记录节点。")
+                            Caption(L10n.T("可切换上方分类或状态筛选查看全部记录节点。"))
                                 .Foreground(Theme.SecondaryText)
                                 .HAlign(HorizontalAlignment.Center)
                         )
@@ -278,19 +282,15 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             }
         }
 
-        var contentColumn = (FlexColumn(pageItems.ToArray()) with { RowGap = 16 })
-            .FlexPadding(pageInset, 24, pageInset, 36)
-            .HAlign(HorizontalAlignment.Stretch);
+        var contentColumn = PageChrome.PageLayout(
+            pageInset,
+            headerRow,
+            isReady: overview is not null || !string.IsNullOrWhiteSpace(loadError),
+            pageItems);
 
         return ScrollViewer(contentColumn)
-            .HorizontalScrollMode(ScrollMode.Disabled)
             .Landmark(AutomationLandmarkType.Main)
-            .Set(sv =>
-            {
-                sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-                sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            });
+            .Set(PageChrome.ConfigureVerticalScroll);
     }
 
     private static bool IsLockedHidden(AchievementItemDto item) =>
@@ -408,38 +408,38 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             FluentSystemIcons.TrophyFilled,
             filledIcon: true,
             Theme.AccentText,
-            "已达成里程碑",
+            L10n.T("已达成里程碑"),
             $"{overview.UnlockedCount} / {overview.TotalCount}",
-            $"总体完成度 {overallPct}%",
+            L10n.F("总体完成度 {0}%", overallPct),
             "ach-kpi-unlocked");
 
         var c2 = BuildKpiCard(
             FluentSystemIcons.CheckmarkCircle,
             filledIcon: false,
             latest is not null ? Theme.SystemSuccess : Theme.SecondaryText,
-            "最近达成",
-            latest?.Name ?? "暂未达成",
-            latest?.UnlockedDateLabel ?? "持续使用后自动记录",
+            L10n.T("最近达成"),
+            latest?.Name ?? L10n.T("暂未达成"),
+            latest?.UnlockedDateLabel ?? L10n.T("持续使用后自动记录"),
             "ach-kpi-latest");
 
         var c3 = BuildKpiCard(
             FluentSystemIcons.DataUsage,
             filledIcon: false,
             Theme.PrimaryText,
-            "即将达成",
-            closest?.Name ?? (overview.UnlockedCount == overview.TotalCount ? "全部达成" : "暂无多步项"),
+            L10n.T("即将达成"),
+            closest?.Name ?? (overview.UnlockedCount == overview.TotalCount ? L10n.T("全部达成") : L10n.T("暂无多步项")),
             closest is not null
-                ? $"{closest.ProgressText} / {closest.TargetText}（{closest.Percent}%）"
-                : "继续保持当前记录节奏",
+                ? L10n.F("{0} / {1}（{2}%）", closest.ProgressText, closest.TargetText, closest.Percent)
+                : L10n.T("继续保持当前记录节奏"),
             "ach-kpi-closest");
 
         var c4 = BuildKpiCard(
             FluentSystemIcons.Calendar,
             filledIcon: false,
             Theme.PrimaryText,
-            "累计记录天数",
-            $"{overview.DaysRecorded} 天",
-            $"隐藏里程碑 {overview.HiddenUnlocked} / {overview.HiddenTotal}",
+            L10n.T("累计记录天数"),
+            L10n.F("{0} 天", overview.DaysRecorded),
+            L10n.F("隐藏里程碑 {0} / {1}", overview.HiddenUnlocked, overview.HiddenTotal),
             "ach-kpi-days");
 
         if (isWide)
@@ -478,8 +478,8 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
     private static Element BuildMilestoneCard(AchievementItemDto item)
     {
         var isSecret = IsLockedHidden(item);
-        var displayName = isSecret ? "隐藏里程碑" : item.Name;
-        var displayDesc = isSecret ? "达成后显示详情" : item.Description;
+        var displayName = isSecret ? L10n.T("隐藏里程碑") : item.Name;
+        var displayDesc = isSecret ? L10n.T("达成后显示详情") : item.Description;
         var glyph = IconGlyphFor(item.Id, isSecret, filled: item.Unlocked);
 
         var iconTile = Border(
@@ -499,7 +499,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             ? Border(
                 HStack(4,
                     FluentSystemIcons.Glyph(FluentSystemIcons.CheckmarkCircle, size: 12, foreground: Theme.AccentText),
-                    Caption("已达成").Foreground(Theme.AccentText)
+                    Caption(L10n.T("已达成")).Foreground(Theme.AccentText)
                 ).VAlign(VerticalAlignment.Center)
             )
             .Background(Theme.SubtleFill)
@@ -508,7 +508,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             .Padding(8, 2, 8, 2)
             .VAlign(VerticalAlignment.Center)
             : Border(
-                Caption(item.KindLabel).Foreground(Theme.SecondaryText)
+                Caption(L10n.T(item.KindLabel)).Foreground(Theme.SecondaryText)
             )
             .Background(Theme.SubtleFill)
             .WithBorder(UsageCharts.CardStroke, 1)
@@ -545,14 +545,14 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         if (item.Unlocked)
         {
             var dateStr = string.IsNullOrWhiteSpace(item.UnlockedDateLabel)
-                ? "已达成"
-                : $"达成于 {item.UnlockedDateLabel}";
+                ? L10n.T("已达成")
+                : L10n.F("达成于 {0}", item.UnlockedDateLabel);
             stateA11y = dateStr;
             footerBlock = (Grid(
                 columns: [GridSize.Star(), GridSize.Auto],
                 rows: [GridSize.Auto],
                 Caption(dateStr).Set(SetTabularNumerals).Foreground(Theme.TertiaryText).Grid(column: 0),
-                Caption(item.KindLabel).Foreground(Theme.TertiaryText).Grid(column: 1)
+                Caption(L10n.T(item.KindLabel)).Foreground(Theme.TertiaryText).Grid(column: 1)
             ) with
             {
                 ColumnSpacing = 8
@@ -562,14 +562,14 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         }
         else if (isSecret)
         {
-            stateA11y = "满足特定条件后自动揭晓";
-            footerBlock = Caption("满足特定条件后自动揭晓")
+            stateA11y = L10n.T("满足特定条件后自动揭晓");
+            footerBlock = Caption(L10n.T("满足特定条件后自动揭晓"))
                 .Foreground(Theme.TertiaryText)
                 .Margin(0, 12, 0, 0);
         }
         else if (item.Target > 1)
         {
-            stateA11y = $"进度 {item.ProgressText} / {item.TargetText}，{item.Percent}%";
+            stateA11y = L10n.F("进度 {0} / {1}，{2}%", item.ProgressText, item.TargetText, item.Percent);
             footerBlock = VStack(6,
                 BuildProgressBar(item.Fraction),
                 (Grid(
@@ -593,8 +593,8 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         }
         else
         {
-            stateA11y = "尚未达成";
-            footerBlock = Caption("尚未达成")
+            stateA11y = L10n.T("尚未达成");
+            footerBlock = Caption(L10n.T("尚未达成"))
                 .Foreground(Theme.TertiaryText)
                 .Margin(0, 12, 0, 0);
         }
@@ -610,7 +610,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             .VAlign(VerticalAlignment.Stretch);
 
         return UsageCharts.SwissCard(cardBody, padding: 16)
-            .AutomationName($"{displayName}，{displayDesc}，{stateA11y}")
+            .AutomationName(L10n.F("{0}，{1}，{2}", displayName, displayDesc, stateA11y))
             .WithKey($"ach-card-{item.Id}");
     }
 

@@ -528,7 +528,7 @@ internal static class FluentSystemIcons
     };
 
     /// <summary>
-    /// 渲染 Fluent System Icon 矢量字形（按尺寸自动选择 12px/16px/20px 官方光学字形）。
+    /// 渲染 Fluent System Icon 矢量字形（按尺寸自动选择 12px/16px/20px 官方光学字形，并消除 OS/2 winAscent=545/winDescent=7 行高偏移）。
     /// </summary>
     public static Element Glyph(string glyph, bool filled = false, double size = 16, object? foreground = null)
     {
@@ -537,7 +537,13 @@ internal static class FluentSystemIcons
             .FontFamily(font)
             .FontSize(size)
             .HAlign(HorizontalAlignment.Center)
-            .VAlign(VerticalAlignment.Center);
+            .VAlign(VerticalAlignment.Center)
+            .Set(t => t.IsTextScaleFactorEnabled = false);
+
+        if (HasBundledFonts)
+        {
+            tb = tb.Margin(0, -size * 0.09, 0, -size * 0.014);
+        }
 
         return foreground switch
         {
@@ -546,6 +552,50 @@ internal static class FluentSystemIcons
             string hex => tb.Foreground(hex),
             _ => tb
         };
+    }
+
+    /// <summary>
+    /// 创建或同步持久原生字形 TextBlock（供高频原地重渲染按钮通过 .Set 托管，避免 Reactor 0.1.0-preview.18 拆卸 ContentControl 子树）。
+    /// </summary>
+    internal static Microsoft.UI.Xaml.Controls.TextBlock SyncNativeGlyph(
+        Microsoft.UI.Xaml.Controls.TextBlock? existing,
+        string glyph,
+        bool filled = false,
+        double size = 16)
+    {
+        var tb = existing ?? new Microsoft.UI.Xaml.Controls.TextBlock
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsTextScaleFactorEnabled = false
+        };
+
+        var targetFont = filled ? FilledFont : RegularFont;
+        if (!ReferenceEquals(tb.FontFamily, targetFont))
+        {
+            tb.FontFamily = targetFont;
+        }
+
+        if (Math.Abs(tb.FontSize - size) > 0.01)
+        {
+            tb.FontSize = size;
+        }
+
+        var expectedMargin = HasBundledFonts
+            ? new Thickness(0, -size * 0.09, 0, -size * 0.014)
+            : default;
+        if (tb.Margin != expectedMargin)
+        {
+            tb.Margin = expectedMargin;
+        }
+
+        var resolved = ResolveGlyph(glyph, filled, size);
+        if (!string.Equals(tb.Text, resolved, StringComparison.Ordinal))
+        {
+            tb.Text = resolved;
+        }
+
+        return tb;
     }
 
     /// <summary>

@@ -8,6 +8,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
 using Windows.ApplicationModel.Activation;
+using FluentTime.App.Interop;
 
 namespace FluentTime.App.Platform;
 
@@ -15,6 +16,7 @@ internal static partial class SingleInstanceGuard
 {
     private const string BaseInstanceKey = "FluentTime.App.Main";
     private const string ProtocolScheme = "fluenttime";
+    private const string SnoozePrefix = "fluenttime://snooze/";
     private const int SW_RESTORE = 9;
 
     private static readonly Lock Gate = new();
@@ -42,6 +44,33 @@ internal static partial class SingleInstanceGuard
         {
             try { handler!(pending); } catch { }
         }
+    }
+
+    internal static bool TryExtractInitialSnoozeUri(string[] args, out string snoozeUri)
+    {
+        foreach (var arg in args)
+        {
+            var trimmed = arg.Trim().Trim('"');
+            if (trimmed.StartsWith(SnoozePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                snoozeUri = trimmed;
+                return true;
+            }
+        }
+
+        try
+        {
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            var activated = AppInstance.GetCurrent().GetActivatedEventArgs();
+            if (TryExtractSnoozeUri(activated, out snoozeUri))
+            {
+                return true;
+            }
+        }
+        catch { }
+
+        snoozeUri = string.Empty;
+        return false;
     }
 
     internal static bool TryParseOpenPage(string? rawUri, out string page)
@@ -190,6 +219,14 @@ internal static partial class SingleInstanceGuard
 
     private static void OnPrimaryActivated(object? sender, AppActivationArguments e)
     {
+        // MSIX 打包模式下，主窗口运行中点击 Toast「稍后提醒」按钮可能会重定向激活至主实例：
+        // 静默转发至后台守护进程，不抢占前台窗口焦点。
+        if (TryExtractSnoozeUri(e, out var snoozeUri))
+        {
+            _ = Task.Run(() => CoreBridge.ForwardSnoozeUriSync(snoozeUri));
+            return;
+        }
+
         if (TryExtractRoute(e, out var route))
         {
             DispatchRoute(route);
@@ -207,6 +244,39 @@ internal static partial class SingleInstanceGuard
 
         if (window is null || dispatcher is null || !hasActivated) return;
         try { _ = dispatcher.TryEnqueue(() => BringToFront(window)); } catch { }
+    }
+
+    private static bool TryExtractSnoozeUri(AppActivationArguments? args, out string snoozeUri)
+    {
+        snoozeUri = string.Empty;
+        try
+        {
+            if (args is { Kind: ExtendedActivationKind.Protocol, Data: IProtocolActivatedEventArgs protocolArgs })
+            {
+                var uri = protocolArgs.Uri?.AbsoluteUri;
+                if (!string.IsNullOrWhiteSpace(uri)
+                    && uri.StartsWith(SnoozePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    snoozeUri = uri;
+                    return true;
+                }
+            }
+
+            if (args is { Kind: ExtendedActivationKind.Launch, Data: ILaunchActivatedEventArgs launchArgs }
+                && !string.IsNullOrWhiteSpace(launchArgs.Arguments))
+            {
+                foreach (var token in EnumerateCommandLineTokens(launchArgs.Arguments))
+                {
+                    if (token.StartsWith(SnoozePrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        snoozeUri = token;
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     private static bool TryExtractRoute(AppActivationArguments? args, out string page)
@@ -234,6 +304,20 @@ internal static partial class SingleInstanceGuard
         if (string.IsNullOrWhiteSpace(commandLine)) return false;
         if (TryParseOpenPage(commandLine, out page)) return true;
 
+        foreach (var token in EnumerateCommandLineTokens(commandLine))
+        {
+            if (TryParseOpenPage(token, out page))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static System.Collections.Generic.List<string> EnumerateCommandLineTokens(string commandLine)
+    {
+        var tokens = new System.Collections.Generic.List<string>();
         var span = commandLine.AsSpan();
         var i = 0;
         while (i < span.Length)
@@ -258,13 +342,13 @@ internal static partial class SingleInstanceGuard
                 length = i - start;
             }
 
-            if (length > 0 && TryParseOpenPage(span.Slice(start, length).ToString(), out page))
+            if (length > 0)
             {
-                return true;
+                tokens.Add(span.Slice(start, length).ToString());
             }
         }
 
-        return false;
+        return tokens;
     }
 
     private static void DispatchRoute(string page)

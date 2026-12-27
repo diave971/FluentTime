@@ -17,7 +17,7 @@
 ## 2. Windows 系统 Toast 与 `fluenttime://` 协议激活
 
 - **WinRT 发送方式**：[crates/fluenttime-daemon/src/toast.rs](../crates/fluenttime-daemon/src/toast.rs) 在主线程调用 `RoInitialize(RO_INIT_MULTITHREADED)`（选用 MTA 防止跨进程 `Show` 调用在 STA 模态循环中重入窗口过程），通过 `ToastNotificationManager::CreateToastNotifierWithId("FluentTime.App")` 发送原生 `ToastGeneric` 通知；不嵌入吉祥物插画，由系统自动展示应用图标（应用限额通知可选附带该应用本地图标）。所有错误仅写日志，不影响采集。
-- **AUMID 依赖说明**：非打包（非 MSIX）桌面程序调用 `CreateToastNotifierWithId` 时，Windows 依据开始菜单中绑定同一 `AppUserModelID`（`FluentTime.App`）的快捷方式显示通知归属与应用图标；未安装快捷方式时可能静默不展示，因此 Toast 与协议激活必须通过 [installer/fluenttime.iss](../installer/fluenttime.iss) 安装后验收。
+- **AUMID 依赖说明**：非打包（非 MSIX）桌面程序在免 COM `CustomActivator` 模式下调用 `CreateToastNotifierWithId` 时，Windows 11 依赖开始菜单中绑定同一 `AppUserModelID`（`FluentTime.App`）的快捷方式（`shell:AppsFolder\FluentTime.App`）以及 `HKCU\Software\Classes\AppUserModelId\FluentTime.App`（`DisplayName` / `IconUri` / `ShowInSettings`）解析应用名称与图标；[toast.rs](../crates/fluenttime-daemon/src/toast.rs) 会在 `Toaster::init()` 时自动注册当前用户 `HKCU` 键值并在缺失或目标失效时补建开始菜单快捷方式（已有有效安装快捷方式时保持不覆盖），[installer/fluenttime.iss](../installer/fluenttime.iss) 亦同步写入并在卸载时清理。
 - **协议激活（免 COM 激活器）**：安装包在 `HKCU\Software\Classes\fluenttime` 注册 `"{app}\FluentTime.exe" "%1"`（卸载时清理）。
   - `fluenttime://open/<page>`：打开主窗口或经 `SingleInstanceGuard` 唤醒已有窗口并路由至目标页面（`home` / `screen` / `keyboard` / `reports` / `achievements` / `notifications` / `settings` 等）。
   - `fluenttime://snooze/<sedentary|eye|late_night>?minutes=N`：`FluentTime.exe` 入口同步经 `fluenttime-ffi` 转发 `Request::Snooze` 后立即退出，不占单实例锁、不弹出窗口。

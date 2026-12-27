@@ -10,11 +10,16 @@ FluentTime 包含或基于下列开源项目、框架、图标库与依赖组件
 1. Mystic-Stars/echo（上游项目，核心采集与统计逻辑承继）
 ------------------------------------------------------------------------
 https://github.com/Mystic-Stars/echo
+Copyright (C) Mystic-Stars and contributors
 License: GNU General Public License v3.0 only (GPL-3.0-only)
 
-FluentTime 承继自 Mystic-Stars/echo 的 Rust 后台窗口/键鼠采集守护进程、
-SQLite 数据库结构与离线统计核心逻辑，并严格遵循 GPL-3.0-only 开源条款对外发布。
-完整 GPL-3.0 协议文本请参见仓库根目录 LICENSE 文件。
+修改声明（GPL-3.0 §5(a)）：
+FluentTime 由 diave971 基于 Mystic-Stars/echo 于 2026 年修改派生而成。
+本派生版本保留并修改了 Mystic-Stars/echo 的 Rust 后台窗口/键鼠采集守护进程、
+SQLite 数据库结构与离线统计核心逻辑，同时全新构建了基于 Microsoft.UI.Reactor
+（.NET 10 Native AOT）的 Windows 11 原生界面与 csbindgen FFI 桥接层。
+FluentTime 严格继续遵循 GPL-3.0-only 开源条款对外发布；完整 GPL-3.0 协议文本
+请参见仓库根目录 LICENSE 文件。
 
 
 ------------------------------------------------------------------------
@@ -57,12 +62,23 @@ See https://sqlite.org/copyright.html
 ------------------------------------------------------------------------
 - Microsoft.WindowsAppSDK (https://github.com/microsoft/windowsappsdk)
   Copyright (c) Microsoft Corporation.
-  License: MIT License / Microsoft Software License Terms (see NuGet package license.txt)
+  Microsoft Store（MSIX）版本采用框架包依赖（Framework-Dependent，依赖系统/商店托管的
+  Microsoft.WindowsAppRuntime.2 运行时，不随应用包自包含再分发该运行时 DLL）；
+  独立安装包版本随包部署 Windows App SDK 运行时。
+  NuGet 预编译二进制分发许可: Microsoft Software License Terms（微软专有软件许可条款，
+  见对应 NuGet 包内 license.txt）；GitHub 公开源码仓库许可: MIT License。
 - Microsoft.Graphics.Win2D (https://github.com/microsoft/Win2D)
   Copyright (c) Microsoft Corporation.
-  License: MIT License / Microsoft Software License Terms for Win2D
-- Microsoft.Windows.SDK.BuildTools
+  NuGet 预编译二进制分发许可: Microsoft Software License Terms for Win2D（微软专有
+  软件许可条款，见 https://www.microsoft.com/web/webpi/eula/eula_win2d_10012014.htm）；
+  GitHub 公开源码仓库许可: MIT License。
+- MessageFormat / jeffijoe/messageformat.net（Microsoft.UI.Reactor 间接依赖）
+  https://github.com/jeffijoe/messageformat.net
+  Copyright (c) Jeff Hansen
+  License: MIT License
+- Microsoft.Windows.SDK.BuildTools（仅用于构建期工具，不随最终应用分发）
   Copyright (c) Microsoft Corporation.
+  License: Microsoft Software License Terms.
 
 
 ------------------------------------------------------------------------
@@ -83,7 +99,8 @@ https://www.apache.org/licenses/LICENSE-2.0）：
   embed-resource 3 (build) MIT                 https://github.com/nabijaczleweli/rust-embed-resource
   Rust Standard Library   MIT OR Apache-2.0    https://www.rust-lang.org
 
-间接依赖的许可信息可通过 `cargo metadata` 或 `cargo tree` 查询，均兼容 GPL-3.0-only。
+间接依赖的许可信息可通过 `cargo metadata` 或 `cargo tree` 查询，涵盖 MIT、Apache-2.0、
+Unlicense、Zlib 与 Unicode-3.0 等开源许可，均兼容 GPL-3.0-only。
 
 
 ------------------------------------------------------------------------

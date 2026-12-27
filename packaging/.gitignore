@@ -1,0 +1,9 @@
+# 本地开发签名证书与打包临时文件（严禁提交私钥到仓库）
+*.pfx
+*.cer
+*.pvk
+*.key
+.staging/
+
+# Development certificate
+devcert.pfx

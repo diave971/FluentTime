@@ -4,9 +4,14 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fluenttime_core::achievements::{self, ACHIEVEMENTS, AchievementKind};
-use fluenttime_core::config::{AppLimit, ClockTime, Config, ThemeMode};
-use fluenttime_core::convert::{self, format_count, format_distance, format_duration};
+use fluenttime_core::config::{AppLimit, ClockTime, Config, KeyboardLayout, Language, ThemeMode};
+use fluenttime_core::convert;
 use fluenttime_core::daytime::{self, DayStart, TimeZone};
+use fluenttime_core::i18n::{
+    Locale, format_count_in, format_date_range, format_date_with_weekday, format_distance_in,
+    format_duration_in, format_full_date, format_month_axis, format_month_day, format_year_month,
+    format_zero_duration_in, weekday_short,
+};
 use fluenttime_core::ipc::{self, DaemonStatus, LiveDelta, PauseFor, Request, Response};
 use fluenttime_core::model::{AppId, AppInfo, DaySummary, FocusSpan, InputCounts, TimeRange};
 use fluenttime_core::notifications as nk;
@@ -14,10 +19,11 @@ use fluenttime_core::reminder::{ReminderKind, ReminderState, SnoozeKind};
 use fluenttime_core::report as core_report;
 use fluenttime_core::{Db, paths, stats};
 use serde::{Deserialize, Serialize};
-use time::{Date, Duration, Month, Weekday};
+use time::{Date, Duration, Month};
 
 use crate::autostart;
 use crate::envelope::FfiEnvelope;
+use crate::l10n::{self, Msg};
 use crate::pipe_client::{self, DEFAULT_TIMEOUT};
 
 static DATA_DIR: OnceLock<RwLock<PathBuf>> = OnceLock::new();
@@ -244,7 +250,8 @@ pub struct AppInputRowDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyboardPeriodDto {
-    pub mode: String, // "day" | "week" | "month"
+    pub mode: String,            // "day" | "week" | "month"
+    pub keyboard_layout: String, // "full104" | "tkl87"
     pub anchor: String,
     pub first_day: String,
     pub last_day: String,
@@ -287,7 +294,9 @@ pub struct KnownAppDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsDto {
-    pub theme: String, // "system" | "light" | "dark"
+    pub theme: String,           // "system" | "light" | "dark"
+    pub keyboard_layout: String, // "full104" | "tkl87"
+    pub language: String, // "system" | "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "ru-RU"
     pub day_start_hour: u8,
     pub day_start_minute: u8,
     pub utc_offset_minutes: Option<i32>,
@@ -595,6 +604,10 @@ struct PauseRequest {
 #[derive(Debug, Deserialize)]
 struct SettingsSaveRequest {
     theme: String,
+    #[serde(default)]
+    keyboard_layout: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
     day_start_hour: u8,
     day_start_minute: u8,
     utc_offset_minutes: Option<i32>,
@@ -627,12 +640,15 @@ struct SnoozeUriRequest {
 }
 
 pub fn init_core(custom_dir: Option<PathBuf>) -> Result<InitCoreResult, String> {
+    let locale = l10n::system_locale();
     let dir = match custom_dir {
         Some(p) => p,
-        None => paths::data_dir().map_err(|e| format!("无法定位数据目录：{e}"))?,
+        None => {
+            paths::data_dir().map_err(|e| l10n::with_detail(Msg::LocateDataDirFailed, locale, e))?
+        }
     };
     std::fs::create_dir_all(dir.join(paths::LOGS_DIR))
-        .map_err(|e| format!("创建数据目录失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::CreateDataDirFailed, locale, e))?;
 
     let lock = DATA_DIR.get_or_init(|| RwLock::new(dir.clone()));
     if let Ok(mut guard) = lock.write() {
@@ -653,7 +669,8 @@ fn current_data_dir() -> Result<PathBuf, String> {
     {
         return Ok(guard.clone());
     }
-    paths::data_dir().map_err(|e| format!("无法定位数据目录：{e}"))
+    let locale = l10n::system_locale();
+    paths::data_dir().map_err(|e| l10n::with_detail(Msg::LocateDataDirFailed, locale, e))
 }
 
 fn pipe_name_for(data_dir: &Path) -> String {
@@ -712,119 +729,6 @@ fn strip_exe_suffix(exe: &str) -> String {
         .to_string()
 }
 
-fn notification_kind_meta(kind: &str) -> (&'static str, &'static str) {
-    match kind {
-        nk::KIND_SEDENTARY => ("health", "久坐提醒"),
-        nk::KIND_EYE => ("health", "护眼提醒"),
-        nk::KIND_LATE_NIGHT => ("health", "深夜提醒"),
-        nk::KIND_APP_LIMIT => ("app_limit", "应用限额"),
-        nk::KIND_MORNING => ("ritual", "早安概览"),
-        nk::KIND_WRAP_UP => ("ritual", "收工总结"),
-        nk::KIND_WELCOME => ("ritual", "欢迎指引"),
-        nk::KIND_MILESTONE => ("milestone", "里程碑"),
-        nk::KIND_ACHIEVEMENT => ("milestone", "成就"),
-        nk::KIND_TEST => ("system", "测试通知"),
-        _ => ("system", "系统通知"),
-    }
-}
-
-fn format_notification_time(ts: i64, today_local: Date, tz: &dyn TimeZone) -> String {
-    let d = daytime::local_date(ts, tz);
-    let hhmm = format_clock_hhmm(ts, tz);
-    if d == today_local {
-        format!("今天 {hhmm}")
-    } else if d == daytime::prev_day(today_local) {
-        format!("昨天 {hhmm}")
-    } else if d.year() == today_local.year() {
-        format!("{} 月 {} 日 {hhmm}", u8::from(d.month()), d.day())
-    } else {
-        format!(
-            "{} 年 {} 月 {} 日 {hhmm}",
-            d.year(),
-            u8::from(d.month()),
-            d.day()
-        )
-    }
-}
-
-fn format_clock_hhmm(ts: i64, tz: &dyn TimeZone) -> String {
-    let secs = daytime::local_secs_of_day(ts, tz);
-    format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
-}
-
-fn weekday_short_zh(wd: Weekday) -> &'static str {
-    match wd {
-        Weekday::Monday => "周一",
-        Weekday::Tuesday => "周二",
-        Weekday::Wednesday => "周三",
-        Weekday::Thursday => "周四",
-        Weekday::Friday => "周五",
-        Weekday::Saturday => "周六",
-        Weekday::Sunday => "周日",
-    }
-}
-
-fn format_date_zh(d: Date) -> String {
-    format!(
-        "{} 月 {} 日 · {}",
-        u8::from(d.month()),
-        d.day(),
-        weekday_short_zh(d.weekday())
-    )
-}
-
-fn format_delta_text(delta_secs: i64, prev_secs: i64, basis: &str) -> Option<String> {
-    if prev_secs <= 0 && delta_secs == 0 {
-        return None;
-    }
-    if prev_secs <= 0 {
-        return Some(format!("{basis}无记录"));
-    }
-    let mins = delta_secs.abs() / 60;
-    if mins == 0 {
-        return Some(format!("与{basis}基本持平"));
-    }
-    let sign = if delta_secs > 0 { "多" } else { "少" };
-    Some(format!(
-        "较{basis}{sign} {}",
-        format_duration(delta_secs.abs())
-    ))
-}
-
-fn format_count_delta_text(delta: i64, prev: i64, basis: &str, unit: &str) -> Option<String> {
-    if prev <= 0 && delta == 0 {
-        return None;
-    }
-    if prev <= 0 {
-        return Some(format!("{basis}无记录"));
-    }
-    if delta == 0 {
-        return Some(format!("与{basis}持平"));
-    }
-    let sign = if delta > 0 { "多" } else { "少" };
-    Some(format!(
-        "较{basis}{sign} {} {unit}",
-        format_count(delta.abs())
-    ))
-}
-
-fn format_distance_delta_text(delta_mm: i64, prev_mm: i64, basis: &str) -> Option<String> {
-    if prev_mm <= 0 && delta_mm == 0 {
-        return None;
-    }
-    if prev_mm <= 0 {
-        return Some(format!("{basis}无记录"));
-    }
-    if delta_mm.abs() < 1000 {
-        return Some(format!("与{basis}基本持平"));
-    }
-    let sign = if delta_mm > 0 { "多" } else { "少" };
-    Some(format!(
-        "较{basis}{sign} {}",
-        format_distance(delta_mm.abs())
-    ))
-}
-
 fn normalize_display_vk(vk: u16) -> u16 {
     match vk {
         0x10 => 0xA0, // VK_SHIFT -> VK_LSHIFT
@@ -834,122 +738,7 @@ fn normalize_display_vk(vk: u16) -> u16 {
     }
 }
 
-fn vk_label_zh(vk: u16) -> String {
-    match vk {
-        0xA0 => "左 Shift".to_string(),
-        0xA1 => "右 Shift".to_string(),
-        0xA2 => "左 Ctrl".to_string(),
-        0xA3 => "右 Ctrl".to_string(),
-        0xA4 => "左 Alt".to_string(),
-        0xA5 => "右 Alt".to_string(),
-        0x5B => "左 Win".to_string(),
-        0x5C => "右 Win".to_string(),
-        0x60..=0x69 => format!("小键盘 {}", vk - 0x60),
-        0x6A => "小键盘 *".to_string(),
-        0x6B => "小键盘 +".to_string(),
-        0x6D => "小键盘 -".to_string(),
-        0x6E => "小键盘 .".to_string(),
-        0x6F => "小键盘 /".to_string(),
-        0x90 => "Num Lock".to_string(),
-        0x91 => "Scroll Lock".to_string(),
-        0x13 => "Pause".to_string(),
-        0xE8 => "小键盘 Enter".to_string(),
-        _ => stats::vk_name(vk)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("VK 0x{vk:02X}")),
-    }
-}
-
-fn format_last_flush_label(last_flush: Option<i64>, now: i64) -> Option<String> {
-    let ts = last_flush?;
-    let diff = (now - ts).max(0);
-    Some(if diff < 5 {
-        "刚刚".to_string()
-    } else if diff < 60 {
-        format!("{diff} 秒前")
-    } else if diff < 3600 {
-        format!("{} 分钟前", diff / 60)
-    } else {
-        format!("{} 小时前", diff / 3600)
-    })
-}
-
-fn safe_keys_convert_text(keys: i64, day: Date) -> String {
-    if keys <= 0 {
-        return "暂无键盘敲击记录".to_string();
-    }
-    if keys >= 400 {
-        convert::pick_keys(keys, day)
-    } else {
-        format!("累计敲击 {} 次（仅计数，不记录内容）", format_count(keys))
-    }
-}
-
-fn safe_mouse_convert_text(mouse_mm: i64, day: Date) -> String {
-    if mouse_mm <= 0 {
-        return "暂无鼠标移动记录".to_string();
-    }
-    if mouse_mm >= 800_000 {
-        convert::pick_mouse(mouse_mm, day)
-    } else if mouse_mm >= 400_000 {
-        let laps = mouse_mm as f64 / 400_000.0;
-        format!("约相当于绕 400 米标准操场 {laps:.1} 圈")
-    } else if mouse_mm >= 50_000 {
-        let lanes = (mouse_mm as f64 / 50_000.0).max(1.0);
-        format!("约相当于穿过 {lanes:.1} 条 50 米标准泳道")
-    } else {
-        format!("桌面累计移动 {}", format_distance(mouse_mm))
-    }
-}
-
-fn safe_scroll_convert_text(scroll: i64, day: Date) -> String {
-    if scroll <= 0 {
-        return "暂无滚轮滚动记录".to_string();
-    }
-    if convert::scroll_floors(scroll) >= 0.5 {
-        convert::pick_scroll(scroll, day)
-    } else {
-        format!("滚轮累计滚动 {} 格", format_count(scroll))
-    }
-}
-
-fn safe_clicks_convert_text(input: &InputCounts) -> String {
-    let total = input.clicks();
-    if total <= 0 {
-        return "暂无鼠标点击记录".to_string();
-    }
-    let l_pct = ((input.lclick.max(0) * 100) as f64 / total as f64).round() as i64;
-    let r_pct = ((input.rclick.max(0) * 100) as f64 / total as f64).round() as i64;
-    if input.scroll > 0 {
-        let floors = convert::scroll_floors(input.scroll);
-        if floors >= 0.5 {
-            return format!(
-                "左键 {l_pct}% · 右键 {r_pct}% · 滚轮约 {} 层楼高",
-                convert::format_amount(floors)
-            );
-        }
-        return format!(
-            "左键 {l_pct}% · 右键 {r_pct}% · 滚轮 {} 格",
-            format_count(input.scroll)
-        );
-    }
-    format!("左键 {l_pct}% · 右键 {r_pct}%")
-}
-
-fn pause_status_text(paused_until: Option<i64>, now: i64, tz: &dyn TimeZone) -> String {
-    let Some(until) = paused_until else {
-        return "正在记录".to_string();
-    };
-    let secs = daytime::local_secs_of_day(until, tz);
-    let day = if daytime::local_date(until, tz) == daytime::local_date(now, tz) {
-        ""
-    } else {
-        "明天 "
-    };
-    format!("已暂停，{day}{:02}:{:02} 恢复", secs / 3600, (secs % 3600) / 60)
-}
-
-fn query_daemon_status(pipe: &str, tz: &dyn TimeZone) -> DaemonStatusDto {
+fn query_daemon_status(pipe: &str, tz: &dyn TimeZone, locale: Locale) -> DaemonStatusDto {
     match pipe_client::request(pipe, &Request::Status, DEFAULT_TIMEOUT) {
         Ok(Response::Status(DaemonStatus {
             version,
@@ -963,9 +752,9 @@ fn query_daemon_status(pipe: &str, tz: &dyn TimeZone) -> DaemonStatusDto {
             pid,
             paused: paused_until.is_some(),
             paused_until,
-            pause_status_text: pause_status_text(paused_until, now, tz),
+            pause_status_text: l10n::pause_status_text(paused_until, now, tz, locale),
             last_flush,
-            last_flush_label: format_last_flush_label(last_flush, now),
+            last_flush_label: l10n::format_last_flush_label(last_flush, now, locale),
             version,
         },
         _ => DaemonStatusDto {
@@ -973,7 +762,7 @@ fn query_daemon_status(pipe: &str, tz: &dyn TimeZone) -> DaemonStatusDto {
             pid: 0,
             paused: false,
             paused_until: None,
-            pause_status_text: "后台记录服务未运行".to_string(),
+            pause_status_text: l10n::daemon_offline_status(locale).to_string(),
             last_flush: None,
             last_flush_label: None,
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1031,10 +820,10 @@ fn load_app_map(db: Option<&Db>) -> HashMap<AppId, AppInfo> {
         .collect()
 }
 
-fn app_name_of(apps: &HashMap<AppId, AppInfo>, id: AppId) -> String {
+fn app_name_of(apps: &HashMap<AppId, AppInfo>, id: AppId, locale: Locale) -> String {
     apps.get(&id)
         .map(|a| a.label().to_string())
-        .unwrap_or_else(|| format!("应用 #{id}"))
+        .unwrap_or_else(|| l10n::app_fallback_name(id, locale))
 }
 
 fn app_exe_of(apps: &HashMap<AppId, AppInfo>, id: AppId) -> String {
@@ -1043,19 +832,19 @@ fn app_exe_of(apps: &HashMap<AppId, AppInfo>, id: AppId) -> String {
         .unwrap_or_default()
 }
 
-fn to_input_dto(c: &InputCounts) -> InputSummaryDto {
+fn to_input_dto(c: &InputCounts, locale: Locale) -> InputSummaryDto {
     let clicks = c.clicks();
     InputSummaryDto {
         keys: c.keys,
-        keys_text: format_count(c.keys),
+        keys_text: format_count_in(c.keys, locale),
         clicks,
-        clicks_text: format_count(clicks),
+        clicks_text: format_count_in(clicks, locale),
         lclick: c.lclick,
         rclick: c.rclick,
         mclick: c.mclick,
         scroll: c.scroll,
         mouse_mm: c.mouse_mm,
-        mouse_distance_text: format_distance(c.mouse_mm),
+        mouse_distance_text: format_distance_in(c.mouse_mm, locale),
     }
 }
 
@@ -1064,6 +853,7 @@ fn build_timeline_dtos(
     range: TimeRange,
     apps: &HashMap<AppId, AppInfo>,
     tz: &dyn TimeZone,
+    locale: Locale,
 ) -> Vec<TimelineSegmentDto> {
     let span_len = range.len().max(1) as f64;
     segments
@@ -1074,12 +864,12 @@ fn build_timeline_dtos(
             let end_ratio = ((s.end - range.start) as f64 / span_len).clamp(start_ratio, 1.0);
             TimelineSegmentDto {
                 app_id: s.app_id,
-                app_name: app_name_of(apps, s.app_id),
+                app_name: app_name_of(apps, s.app_id, locale),
                 color_index: color_index_for(s.app_id),
                 start_ratio,
                 end_ratio,
-                start_label: format_clock_hhmm(s.start, tz),
-                end_label: format_clock_hhmm(s.end, tz),
+                start_label: l10n::format_clock_hhmm(s.start, tz),
+                end_label: l10n::format_clock_hhmm(s.end, tz),
                 secs: s.end - s.start,
             }
         })
@@ -1139,16 +929,18 @@ fn handle_home_intro_get(data_dir: &Path) -> Result<bool, String> {
 }
 
 fn handle_home_intro_set(data_dir: &Path, payload: &[u8]) -> Result<bool, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
     let req: HomeIntroSetRequest = if payload.is_empty() {
         HomeIntroSetRequest { dismissed: true }
     } else {
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?
+        serde_json::from_slice(payload)
+            .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?
     };
     let db_path = data_dir.join(paths::DB_FILE);
-    let db = Db::open(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+    let db = Db::open(&db_path).map_err(|e| l10n::with_detail(Msg::OpenDbFailed, locale, e))?;
     let val = if req.dismissed { "1" } else { "0" };
     db.meta_set(fluenttime_core::export::META_HOME_INTRO_DISMISSED, val)
-        .map_err(|e| format!("保存首次说明状态失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveIntroStateFailed, locale, e))?;
     Ok(req.dismissed)
 }
 
@@ -1160,6 +952,7 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
     };
 
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let pipe = pipe_name_for(data_dir);
@@ -1181,7 +974,7 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         if let Some(ref db_ref) = db {
             let conn = db_ref.conn();
             let s = stats::day_summary(conn, target_day, day_start, &tz)
-                .map_err(|e| format!("查询主页汇总失败：{e}"))?;
+                .map_err(|e| l10n::with_detail(Msg::QueryHomeFailed, locale, e))?;
 
             let unflushed = |r: TimeRange| delta.as_ref().map_or(0, |d| d.focus_secs_in(r));
             let yday = TimeRange::from(daytime::day_range(
@@ -1248,13 +1041,13 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
             let category = cfg.record.category_for(&exe_name);
             AppUsageRowDto {
                 app_id: a.app_id,
-                name: app_name_of(&app_map, a.app_id),
+                name: app_name_of(&app_map, a.app_id, locale),
                 exe_name,
                 category,
                 icon_path: ensure_icon_cached(data_dir, db.as_ref(), a.app_id),
                 color_index: color_index_for(a.app_id),
                 secs: a.secs,
-                duration_text: format_duration(a.secs),
+                duration_text: format_duration_in(a.secs, locale),
                 share: if total_app_secs > 0 {
                     a.secs as f64 / total_app_secs as f64
                 } else {
@@ -1270,9 +1063,9 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         .iter()
         .map(|d| DayBarDto {
             day: daytime::day_key(d.day),
-            label: weekday_short_zh(d.day.weekday()).to_string(),
+            label: weekday_short(d.day.weekday(), locale).to_string(),
             secs: d.secs,
-            duration_text: format_duration(d.secs),
+            duration_text: format_duration_in(d.secs, locale),
             is_today: d.day == today,
         })
         .collect();
@@ -1280,16 +1073,16 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
     let delta_secs = yesterday_same.map(|y| summary.screen_secs - y);
     let delta_text = match (delta_secs, yesterday_same) {
         (Some(d), Some(y)) => {
-            format_delta_text(d, y, if is_today { "昨日同期" } else { "前一日" })
+            l10n::format_delta_text(d, y, l10n::basis_label("day", is_today, locale), locale)
         }
         _ => None,
     };
 
     let last_week_same_day = last_week_echo.map(|(d, secs, top_id)| HomeEchoBackDto {
         day: daytime::day_key(d),
-        date_label: format!("{} 月 {} 日", u8::from(d.month()), d.day()),
-        duration_text: format_duration(secs),
-        top_app_name: top_id.map(|id| app_name_of(&app_map, id)),
+        date_label: format_month_day(d, locale),
+        duration_text: format_duration_in(secs, locale),
+        top_app_name: top_id.map(|id| app_name_of(&app_map, id, locale)),
     });
 
     // 今日已启用应用限额进度（用于主页右栏快捷状态与页头胶囊）
@@ -1340,11 +1133,11 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
                     .map(|a| color_index_for(a.id))
                     .unwrap_or_else(|| color_index_for_exe(&limit.exe_name)),
                 minutes_per_day: limit.minutes_per_day,
-                limit_text: format_duration(limit_secs),
+                limit_text: format_duration_in(limit_secs, locale),
                 enabled: limit.enabled,
                 excluded_by_filter: false,
                 used_secs,
-                used_text: format_duration(used_secs),
+                used_text: format_duration_in(used_secs, locale),
                 ratio,
                 percent,
                 reached_80: used_secs * 100 >= limit_secs * 80,
@@ -1363,26 +1156,30 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         lw_end.day()
     );
     let weekly_report_available = days_recorded >= 2;
-    let intro_dismissed = is_home_intro_dismissed(db.as_ref());
+    let intro_dismissed = is_home_intro_dismissed(db.as_ref()) || days_recorded > 1;
 
-    let daemon = query_daemon_status(&pipe, &tz);
+    let daemon = query_daemon_status(&pipe, &tz, locale);
 
     Ok(HomeSummaryDto {
         day: daytime::day_key(target_day),
-        date_label: format_date_zh(target_day),
+        date_label: format_date_with_weekday(target_day, locale),
         screen_secs: summary.screen_secs,
-        screen_duration_text: format_duration(summary.screen_secs),
+        screen_duration_text: format_duration_in(summary.screen_secs, locale),
         yesterday_same_time_secs: yesterday_same,
         delta_secs,
         delta_text,
         days_recorded,
         day_start_hour: cfg.record.day_start_hour,
         day_start_minute: cfg.record.day_start_minute,
-        timeline: build_timeline_dtos(&summary.timeline, summary.range, &app_map, &tz),
-        keys_convert_text: safe_keys_convert_text(summary.input.keys, target_day),
-        clicks_convert_text: safe_clicks_convert_text(&summary.input),
-        mouse_convert_text: safe_mouse_convert_text(summary.input.mouse_mm, target_day),
-        input: to_input_dto(&summary.input),
+        timeline: build_timeline_dtos(&summary.timeline, summary.range, &app_map, &tz, locale),
+        keys_convert_text: l10n::safe_keys_convert_text(summary.input.keys, target_day, locale),
+        clicks_convert_text: l10n::safe_clicks_convert_text(&summary.input, locale),
+        mouse_convert_text: l10n::safe_mouse_convert_text(
+            summary.input.mouse_mm,
+            target_day,
+            locale,
+        ),
+        input: to_input_dto(&summary.input, locale),
         top_apps,
         week_days,
         last_week_same_day,
@@ -1398,47 +1195,42 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
     })
 }
 
-fn period_bounds(mode: &str, anchor: Date) -> (Date, Date, Date, Date, String) {
+fn period_bounds(mode: &str, anchor: Date, locale: Locale) -> (Date, Date, Date, Date, String) {
     match mode {
         "week" => {
             let mon = daytime::week_monday(anchor);
             let sun = mon + Duration::days(6);
             let prev_mon = mon - Duration::days(7);
             let prev_sun = mon - Duration::days(1);
-            let label = format!(
-                "{} 月 {} 日 – {} 月 {} 日",
-                u8::from(mon.month()),
-                mon.day(),
-                u8::from(sun.month()),
-                sun.day()
-            );
+            let label = format_date_range(mon, sun, locale);
             (mon, sun, prev_mon, prev_sun, label)
         }
         "month" => {
             let (first, last) = daytime::month_bounds(anchor);
             let prev_last = daytime::prev_day(first);
             let (prev_first, _) = daytime::month_bounds(prev_last);
-            let label = format!("{} 年 {} 月", first.year(), u8::from(first.month()));
+            let label = format_year_month(first.year(), u8::from(first.month()), locale);
             (first, last, prev_first, prev_last, label)
         }
         _ => {
             let prev = daytime::prev_day(anchor);
-            let label = format_date_zh(anchor);
+            let label = format_date_with_weekday(anchor, locale);
             (anchor, anchor, prev, prev, label)
         }
     }
 }
 
 fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodDto, String> {
-    let req: ScreenPeriodRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
+    let req: ScreenPeriodRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let mode = match req.mode.as_str() {
         "week" => "week",
         "month" => "month",
         _ => "day",
     };
 
-    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let pipe = pipe_name_for(data_dir);
@@ -1455,9 +1247,10 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
         .and_then(daytime::parse_day_key)
         .unwrap_or(today);
 
-    let (first, last, prev_first, prev_last, range_label) = period_bounds(mode, anchor);
+    let (first, last, prev_first, prev_last, range_label) = period_bounds(mode, anchor, locale);
     let range = TimeRange::from(daytime::days_range(first, last, day_start, &tz));
-    let mut prev_range = TimeRange::from(daytime::days_range(prev_first, prev_last, day_start, &tz));
+    let mut prev_range =
+        TimeRange::from(daytime::days_range(prev_first, prev_last, day_start, &tz));
     let is_current = first <= today && today <= last;
     if is_current {
         let elapsed = (now - range.start).clamp(0, prev_range.len());
@@ -1466,7 +1259,8 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
 
     let (mut spans, mut prev_secs) = if let Some(ref db_ref) = db {
         let conn = db_ref.conn();
-        let s = stats::focus_spans(conn, range).map_err(|e| format!("查询前台区间失败：{e}"))?;
+        let s = stats::focus_spans(conn, range)
+            .map_err(|e| l10n::with_detail(Msg::QueryFocusSpansFailed, locale, e))?;
         let p = stats::screen_secs(conn, prev_range).unwrap_or(0);
         (s, p)
     } else {
@@ -1505,7 +1299,7 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
 
     let day_timeline = if mode == "day" {
         let segs = stats::build_timeline(&spans, stats::TIMELINE_MERGE_GAP_SECS);
-        build_timeline_dtos(&segs, range, &app_map, &tz)
+        build_timeline_dtos(&segs, range, &app_map, &tz, locale)
     } else {
         Vec::new()
     };
@@ -1526,7 +1320,7 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
                             used_top += secs;
                             Some(StackedBarSegmentDto {
                                 app_id: id,
-                                app_name: app_name_of(&app_map, id),
+                                app_name: app_name_of(&app_map, id, locale),
                                 color_index: color_index_for(id),
                                 secs,
                             })
@@ -1537,9 +1331,9 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
                     .collect();
                 StackedDayDto {
                     day: daytime::day_key(d),
-                    label: format!("{} {}", weekday_short_zh(d.weekday()), d.day()),
+                    label: format!("{} {}", weekday_short(d.weekday(), locale), d.day()),
                     total_secs: total,
-                    duration_text: format_duration(total),
+                    duration_text: format_duration_in(total, locale),
                     is_today: d == today,
                     segments,
                     other_secs: (total - used_top).max(0),
@@ -1566,7 +1360,7 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
                     day_of_month: d.day(),
                     weekday: d.weekday().number_days_from_monday(),
                     secs,
-                    duration_text: format_duration(secs),
+                    duration_text: format_duration_in(secs, locale),
                     level: stats::heat_level(secs, max_secs),
                     is_today: d == today,
                 }
@@ -1579,7 +1373,9 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
     let mut trends: HashMap<AppId, Vec<i64>> = HashMap::new();
     for (i, map) in split.iter().enumerate() {
         for (&id, &secs) in map {
-            trends.entry(id).or_insert_with(|| vec![0; day_ranges.len()])[i] = secs;
+            trends
+                .entry(id)
+                .or_insert_with(|| vec![0; day_ranges.len()])[i] = secs;
         }
     }
 
@@ -1590,13 +1386,13 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
             let category = cfg.record.category_for(&exe_name);
             AppUsageRowDto {
                 app_id: a.app_id,
-                name: app_name_of(&app_map, a.app_id),
+                name: app_name_of(&app_map, a.app_id, locale),
                 exe_name,
                 category,
                 icon_path: ensure_icon_cached(data_dir, db.as_ref(), a.app_id),
                 color_index: color_index_for(a.app_id),
                 secs: a.secs,
-                duration_text: format_duration(a.secs),
+                duration_text: format_duration_in(a.secs, locale),
                 share: if total_secs > 0 {
                     a.secs as f64 / total_secs as f64
                 } else {
@@ -1608,12 +1404,8 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
         .collect();
 
     let delta_secs = total_secs - prev_secs;
-    let basis = match mode {
-        "week" => if is_current { "上周同期" } else { "上周" },
-        "month" => if is_current { "上月同期" } else { "上月" },
-        _ => if is_current { "昨日同期" } else { "前一日" },
-    };
-    let delta_text = format_delta_text(delta_secs, prev_secs, basis);
+    let basis = l10n::basis_label(mode, is_current, locale);
+    let delta_text = l10n::format_delta_text(delta_secs, prev_secs, basis, locale);
 
     Ok(ScreenPeriodDto {
         mode: mode.to_string(),
@@ -1623,9 +1415,9 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
         range_label,
         can_go_next: last < today,
         total_secs,
-        total_duration_text: format_duration(total_secs),
+        total_duration_text: format_duration_in(total_secs, locale),
         daily_avg_secs,
-        daily_avg_text: format_duration(daily_avg_secs),
+        daily_avg_text: format_duration_in(daily_avg_secs, locale),
         prev_secs,
         delta_secs,
         delta_text,
@@ -1639,15 +1431,16 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
 }
 
 fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, String> {
-    let req: AppDetailRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
+    let req: AppDetailRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let mode = match req.mode.as_str() {
         "week" => "week",
         "month" => "month",
         _ => "day",
     };
 
-    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let pipe = pipe_name_for(data_dir);
@@ -1664,7 +1457,7 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
         .and_then(daytime::parse_day_key)
         .unwrap_or(today);
 
-    let (first, last, _, _, _) = period_bounds(mode, anchor);
+    let (first, last, _, _, _) = period_bounds(mode, anchor, locale);
     let range = TimeRange::from(daytime::days_range(first, last, day_start, &tz));
     let (daily_first, daily_last) = if mode == "day" {
         let mon = daytime::week_monday(anchor);
@@ -1727,12 +1520,8 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
     let longest_secs = longest_streak.map_or(0, |st| st.secs());
     let longest_focus_at_label = longest_streak.filter(|st| st.secs() > 0).map(|st| {
         let d = daytime::local_date(st.start, &tz);
-        format!(
-            "{} 月 {} 日 {} 开始",
-            u8::from(d.month()),
-            d.day(),
-            format_clock_hhmm(st.start, &tz)
-        )
+        let hhmm = l10n::format_clock_hhmm(st.start, &tz);
+        l10n::longest_focus_at_label(d, &hhmm, locale)
     });
 
     let day_ranges = stats::period::day_ranges(daily_first, daily_last, day_start, &tz);
@@ -1747,10 +1536,10 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
                 label: if mode == "month" {
                     format!("{}", d.day())
                 } else {
-                    weekday_short_zh(d.weekday()).to_string()
+                    weekday_short(d.weekday(), locale).to_string()
                 },
                 secs,
-                duration_text: format_duration(secs),
+                duration_text: format_duration_in(secs, locale),
                 is_today: d == today,
             }
         })
@@ -1759,7 +1548,7 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
     let first_seen_label = app_info.and_then(|info| {
         (info.first_seen > 0).then(|| {
             let d = daytime::local_date(info.first_seen, &tz);
-            format!("{} 月 {} 日", u8::from(d.month()), d.day())
+            format_month_day(d, locale)
         })
     });
 
@@ -1776,7 +1565,7 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
 
     Ok(AppDetailDto {
         app_id: req.app_id,
-        name: app_name_of(&app_map, req.app_id),
+        name: app_name_of(&app_map, req.app_id, locale),
         exe_name,
         exe_path: app_info.map(|a| a.exe_path.clone()).unwrap_or_default(),
         category,
@@ -1788,31 +1577,32 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
         limit_minutes,
         first_seen_label,
         total_secs,
-        total_duration_text: format_duration(total_secs),
+        total_duration_text: format_duration_in(total_secs, locale),
         period_share: if period_total > 0 {
             total_secs as f64 / period_total as f64
         } else {
             0.0
         },
         longest_focus_secs: longest_secs,
-        longest_focus_text: format_duration(longest_secs),
+        longest_focus_text: format_duration_in(longest_secs, locale),
         longest_focus_at_label,
-        input: to_input_dto(&app_input),
+        input: to_input_dto(&app_input, locale),
         daily,
         hourly_secs: hourly.to_vec(),
     })
 }
 
 fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPeriodDto, String> {
-    let req: KeyboardPeriodRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
+    let req: KeyboardPeriodRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let mode = match req.mode.as_str() {
         "week" => "week",
         "month" => "month",
         _ => "day",
     };
 
-    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let pipe = pipe_name_for(data_dir);
@@ -1829,9 +1619,10 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
         .and_then(daytime::parse_day_key)
         .unwrap_or(today);
 
-    let (first, last, prev_first, prev_last, range_label) = period_bounds(mode, anchor);
+    let (first, last, prev_first, prev_last, range_label) = period_bounds(mode, anchor, locale);
     let range = TimeRange::from(daytime::days_range(first, last, day_start, &tz));
-    let mut prev_range = TimeRange::from(daytime::days_range(prev_first, prev_last, day_start, &tz));
+    let mut prev_range =
+        TimeRange::from(daytime::days_range(prev_first, prev_last, day_start, &tz));
     let is_current = first <= today && today <= last;
     if is_current {
         let elapsed = (now - range.start).clamp(0, prev_range.len());
@@ -1842,14 +1633,14 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
         if let Some(ref db_ref) = db {
             let conn = db_ref.conn();
             let t = stats::input_totals(conn, range)
-                .map_err(|e| format!("查询键鼠合计失败：{e}"))?;
+                .map_err(|e| l10n::with_detail(Msg::QueryInputTotalsFailed, locale, e))?;
             let pt = stats::input_totals(conn, prev_range).unwrap_or_default();
             let ks = stats::key_counts(conn, range)
-                .map_err(|e| format!("查询按键分布失败：{e}"))?;
+                .map_err(|e| l10n::with_detail(Msg::QueryKeyCountsFailed, locale, e))?;
             let hr = stats::keys_by_local_hour(conn, range, &tz)
-                .map_err(|e| format!("查询小时按键分布失败：{e}"))?;
+                .map_err(|e| l10n::with_detail(Msg::QueryHourlyKeysFailed, locale, e))?;
             let sc = stats::shortcut_counts(conn, first, last)
-                .map_err(|e| format!("查询快捷键统计失败：{e}"))?;
+                .map_err(|e| l10n::with_detail(Msg::QueryShortcutsFailed, locale, e))?;
             let ba = stats::input_by_app(conn, range).unwrap_or_default();
             (t, pt, ks, hr, sc, ba)
         } else {
@@ -1919,9 +1710,9 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
         .into_iter()
         .map(|kh| KeyHeatDto {
             vk: kh.vk,
-            label: vk_label_zh(kh.vk),
+            label: l10n::vk_label(kh.vk, locale),
             count: kh.count,
-            count_text: format_count(kh.count),
+            count_text: format_count_in(kh.count, locale),
             share: kh.share,
             level: kh.level,
         })
@@ -1940,7 +1731,7 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
         .map(|(combo, count)| ShortcutRowDto {
             combo,
             count,
-            count_text: format_count(count),
+            count_text: format_count_in(count, locale),
             share: if total_shortcuts > 0 {
                 count as f64 / total_shortcuts as f64
             } else {
@@ -1982,17 +1773,17 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
             let clicks = c.clicks();
             AppInputRowDto {
                 app_id,
-                name: app_name_of(&app_map, app_id),
+                name: app_name_of(&app_map, app_id, locale),
                 exe_name: app_exe_of(&app_map, app_id),
                 icon_path: ensure_icon_cached(data_dir, db.as_ref(), app_id),
                 color_index: color_index_for(app_id),
                 keys: c.keys,
-                keys_text: format_count(c.keys),
+                keys_text: format_count_in(c.keys, locale),
                 clicks,
-                clicks_text: format_count(clicks),
+                clicks_text: format_count_in(clicks, locale),
                 scroll: c.scroll,
                 mouse_mm: c.mouse_mm,
-                mouse_distance_text: format_distance(c.mouse_mm),
+                mouse_distance_text: format_distance_in(c.mouse_mm, locale),
                 key_share: if totals.keys > 0 {
                     c.keys as f64 / totals.keys as f64
                 } else {
@@ -2002,50 +1793,52 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
         })
         .collect();
 
-    let basis = match mode {
-        "week" => if is_current { "上周同期" } else { "上周" },
-        "month" => if is_current { "上月同期" } else { "上月" },
-        _ => if is_current { "昨日同期" } else { "前一日" },
-    };
+    let basis = l10n::basis_label(mode, is_current, locale);
     let prev_clicks = prev_totals.clicks();
-    let keys_delta_text =
-        format_count_delta_text(totals.keys - prev_totals.keys, prev_totals.keys, basis, "次");
+    let keys_delta_text = l10n::format_count_delta_text(
+        totals.keys - prev_totals.keys,
+        prev_totals.keys,
+        basis,
+        locale,
+    );
     let clicks_delta_text =
-        format_count_delta_text(totals.clicks() - prev_clicks, prev_clicks, basis, "次");
-    let mouse_delta_text = format_distance_delta_text(
+        l10n::format_count_delta_text(totals.clicks() - prev_clicks, prev_clicks, basis, locale);
+    let mouse_delta_text = l10n::format_distance_delta_text(
         totals.mouse_mm - prev_totals.mouse_mm,
         prev_totals.mouse_mm,
         basis,
+        locale,
     );
     let scroll_mm = (totals.scroll.max(0) as f64 * convert::SCROLL_MM_PER_NOTCH).round() as i64;
 
     Ok(KeyboardPeriodDto {
         mode: mode.to_string(),
+        keyboard_layout: cfg.appearance.keyboard_layout.as_str().to_string(),
         anchor: daytime::day_key(anchor),
         first_day: first_key,
         last_day: last_key,
         range_label,
         can_go_next: last < today,
-        input: to_input_dto(&totals),
+        input: to_input_dto(&totals, locale),
         daily_avg_keys,
-        daily_avg_keys_text: format_count(daily_avg_keys),
+        daily_avg_keys_text: format_count_in(daily_avg_keys, locale),
         prev_keys: prev_totals.keys,
         keys_delta_text,
         prev_clicks,
         clicks_delta_text,
         prev_mouse_mm: prev_totals.mouse_mm,
         mouse_delta_text,
-        scroll_distance_text: format_distance(scroll_mm),
-        keys_convert_text: safe_keys_convert_text(totals.keys, anchor),
-        mouse_convert_text: safe_mouse_convert_text(totals.mouse_mm, anchor),
-        scroll_convert_text: safe_scroll_convert_text(totals.scroll, anchor),
+        scroll_distance_text: format_distance_in(scroll_mm, locale),
+        keys_convert_text: l10n::safe_keys_convert_text(totals.keys, anchor, locale),
+        mouse_convert_text: l10n::safe_mouse_convert_text(totals.mouse_mm, anchor, locale),
+        scroll_convert_text: l10n::safe_scroll_convert_text(totals.scroll, anchor, locale),
         top_key_label,
         top_key_count,
         top_key_count_text,
         peak_hour,
         peak_hour_keys,
         total_shortcuts,
-        total_shortcuts_text: format_count(total_shortcuts),
+        total_shortcuts_text: format_count_in(total_shortcuts, locale),
         keys,
         shortcuts,
         hourly_keys: hourly.to_vec(),
@@ -2056,6 +1849,7 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
 fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let cfg = Config::load_or_default(&config_path);
+    let locale = l10n::resolve_locale(&cfg);
     let tz = cfg.record.time_zone();
     let pipe = pipe_name_for(data_dir);
     let db = open_db_readonly(data_dir);
@@ -2084,6 +1878,8 @@ fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
 
     Ok(SettingsDto {
         theme: cfg.appearance.theme.as_str().to_string(),
+        keyboard_layout: cfg.appearance.keyboard_layout.as_str().to_string(),
+        language: cfg.appearance.language.as_str().to_string(),
         day_start_hour: cfg.record.day_start_hour,
         day_start_minute: cfg.record.day_start_minute,
         utc_offset_minutes: cfg.record.utc_offset_minutes,
@@ -2094,7 +1890,7 @@ fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
         known_apps,
         autostart_enabled: autostart::is_enabled(),
         autostart_available: autostart::is_available(),
-        daemon: query_daemon_status(&pipe, &tz),
+        daemon: query_daemon_status(&pipe, &tz, locale),
         data_dir: data_dir.to_string_lossy().into_owned(),
         db_size_bytes,
         schema_version,
@@ -2113,32 +1909,38 @@ fn dedup_exe_list(list: Vec<String>) -> Vec<String> {
     out
 }
 
-fn handle_settings_save(
-    data_dir: &Path,
-    payload: &[u8],
-) -> Result<SettingsSaveResultDto, String> {
-    let req: SettingsSaveRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("配置参数无效：{e}"))?;
+fn handle_settings_save(data_dir: &Path, payload: &[u8]) -> Result<SettingsSaveResultDto, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: SettingsSaveRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidConfigParams, locale, e))?;
 
     if req.day_start_hour >= 24 || req.day_start_minute >= 60 {
-        return Err("一天的起点时间超出合法范围".to_string());
+        return Err(l10n::text(Msg::DayStartOutOfRange, locale).to_string());
     }
     if req.idle_minutes == 0 || req.idle_minutes > 120 {
-        return Err("空闲判定时长需在 1 到 120 分钟之间".to_string());
+        return Err(l10n::text(Msg::IdleMinutesOutOfRange, locale).to_string());
     }
     if let Some(off) = req.utc_offset_minutes
         && !(-720..=840).contains(&off)
     {
-        return Err("UTC 偏移超出合法范围（-12:00 ~ +14:00）".to_string());
+        return Err(l10n::text(Msg::UtcOffsetOutOfRange, locale).to_string());
     }
 
     let config_path = data_dir.join(paths::CONFIG_FILE);
     // A2：区分首次启动与配置损坏，损坏文件不静默覆盖
     let mut cfg = Config::load(&config_path)
-        .map_err(|e| format!("现有配置文件损坏或不可读，已拒绝覆盖：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     let old_record = cfg.record.clone();
     cfg.appearance.theme = ThemeMode::parse(&req.theme).unwrap_or(ThemeMode::System);
+    if let Some(ref layout) = req.keyboard_layout {
+        cfg.appearance.keyboard_layout =
+            KeyboardLayout::parse(layout).unwrap_or(KeyboardLayout::Full104);
+    }
+    if let Some(ref lang) = req.language {
+        cfg.appearance.language = Language::parse(lang).unwrap_or(Language::System);
+    }
+    let next_locale = l10n::resolve_locale(&cfg);
     cfg.record.day_start_hour = req.day_start_hour;
     cfg.record.day_start_minute = req.day_start_minute;
     cfg.record.utc_offset_minutes = req.utc_offset_minutes;
@@ -2148,7 +1950,7 @@ fn handle_settings_save(
     cfg.record.allowed_apps = dedup_exe_list(req.allowed_apps);
 
     cfg.save(&config_path)
-        .map_err(|e| format!("保存配置失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveConfigFailed, next_locale, e))?;
 
     let mut warning = None;
     let db_path = data_dir.join(paths::DB_FILE);
@@ -2158,7 +1960,7 @@ fn handle_settings_save(
         {
             Ok(_) => {}
             Err(e) => {
-                warning = Some(format!("配置已保存，但同步数据库排除标记失败：{e}"));
+                warning = Some(l10n::with_detail(Msg::SyncExcludedFailed, next_locale, e));
             }
         }
     }
@@ -2169,7 +1971,7 @@ fn handle_settings_save(
         Ok(Response::Ok)
     );
     if !daemon_synced && warning.is_none() {
-        warning = Some("设置已保存；后台服务当前未运行或未响应，将在下次启动时生效。".to_string());
+        warning = Some(l10n::text(Msg::SavedDaemonOffline, next_locale).to_string());
     }
 
     Ok(SettingsSaveResultDto {
@@ -2181,6 +1983,7 @@ fn handle_settings_save(
 
 fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto, String> {
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let pipe = pipe_name_for(data_dir);
@@ -2195,23 +1998,28 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
     let today_range = TimeRange::from(daytime::day_range(today, day_start, &tz));
     let today_key = daytime::day_key(today);
 
-    let (mut spans, reminder_state, raw_history, today_notification_count, total_notification_count) =
-        if let Some(ref db_ref) = db {
-            let conn = db_ref.conn();
-            let s = if cfg.reminders.app_limits.is_empty() {
-                Vec::new()
-            } else {
-                stats::focus_spans(conn, today_range).unwrap_or_default()
-            };
-            let st = ReminderState::load(conn).unwrap_or_default();
-            let hist = nk::recent_notifications(conn, 100).unwrap_or_default();
-            let today_cnt =
-                nk::count_notifications_in(conn, today_range.start, today_range.end).unwrap_or(0);
-            let total_cnt = nk::count_notifications(conn).unwrap_or(0);
-            (s, st, hist, today_cnt, total_cnt)
+    let (
+        mut spans,
+        reminder_state,
+        raw_history,
+        today_notification_count,
+        total_notification_count,
+    ) = if let Some(ref db_ref) = db {
+        let conn = db_ref.conn();
+        let s = if cfg.reminders.app_limits.is_empty() {
+            Vec::new()
         } else {
-            (Vec::new(), ReminderState::default(), Vec::new(), 0, 0)
+            stats::focus_spans(conn, today_range).unwrap_or_default()
         };
+        let st = ReminderState::load(conn).unwrap_or_default();
+        let hist = nk::recent_notifications(conn, 100).unwrap_or_default();
+        let today_cnt =
+            nk::count_notifications_in(conn, today_range.start, today_range.end).unwrap_or(0);
+        let total_cnt = nk::count_notifications(conn).unwrap_or(0);
+        (s, st, hist, today_cnt, total_cnt)
+    } else {
+        (Vec::new(), ReminderState::default(), Vec::new(), 0, 0)
+    };
 
     drop(snapshot);
 
@@ -2264,12 +2072,16 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
             let fired_80 = reminder_state.limits_fired.iter().any(|f| {
                 f.day == today_key
                     && f.percent == 80
-                    && f.exe_name.trim().eq_ignore_ascii_case(limit.exe_name.trim())
+                    && f.exe_name
+                        .trim()
+                        .eq_ignore_ascii_case(limit.exe_name.trim())
             });
             let fired_100 = reminder_state.limits_fired.iter().any(|f| {
                 f.day == today_key
                     && f.percent == 100
-                    && f.exe_name.trim().eq_ignore_ascii_case(limit.exe_name.trim())
+                    && f.exe_name
+                        .trim()
+                        .eq_ignore_ascii_case(limit.exe_name.trim())
             });
 
             AppLimitItemDto {
@@ -2283,11 +2095,11 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
                     .map(|a| color_index_for(a.id))
                     .unwrap_or_else(|| color_index_for_exe(&limit.exe_name)),
                 minutes_per_day: limit.minutes_per_day,
-                limit_text: format_duration(limit_secs),
+                limit_text: format_duration_in(limit_secs, locale),
                 enabled: limit.enabled,
                 excluded_by_filter: cfg.record.is_excluded(&limit.exe_name),
                 used_secs,
-                used_text: format_duration(used_secs),
+                used_text: format_duration_in(used_secs, locale),
                 ratio,
                 percent,
                 reached_80: used_secs * 100 >= limit_secs * 80 || fired_80,
@@ -2308,12 +2120,13 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
             continue;
         }
         let kind_str = s.kind.as_str();
-        let (_, label) = notification_kind_meta(kind_str);
+        let (_, label) = l10n::notification_kind_meta(kind_str, locale);
+        let hhmm = l10n::format_clock_hhmm(s.due_at, &tz);
         queued.push(QueuedReminderDto {
             state: "snoozed".to_string(),
             kind: kind_str.to_string(),
             label: label.to_string(),
-            detail: format!("稍后提醒，预计 {} 再次推送", format_clock_hhmm(s.due_at, &tz)),
+            detail: l10n::queued_snooze_detail(&hhmm, locale),
             due_ts: s.due_at,
         });
     }
@@ -2322,17 +2135,14 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
         if now - p.due_at > max_defer_secs {
             continue;
         }
-        let (kind_str, label, enabled) = match &p.kind {
-            ReminderKind::Sedentary { .. } => {
-                (nk::KIND_SEDENTARY, "久坐提醒", cfg.reminders.sedentary.enabled)
-            }
-            ReminderKind::EyeCare => (nk::KIND_EYE, "护眼提醒", cfg.reminders.eye.enabled),
+        let (kind_str, enabled) = match &p.kind {
+            ReminderKind::Sedentary { .. } => (nk::KIND_SEDENTARY, cfg.reminders.sedentary.enabled),
+            ReminderKind::EyeCare => (nk::KIND_EYE, cfg.reminders.eye.enabled),
             ReminderKind::LateNight { .. } => {
-                (nk::KIND_LATE_NIGHT, "深夜提醒", cfg.reminders.late_night.enabled)
+                (nk::KIND_LATE_NIGHT, cfg.reminders.late_night.enabled)
             }
             ReminderKind::AppLimit { exe_name, .. } => (
                 nk::KIND_APP_LIMIT,
-                "应用限额",
                 !cfg.record.is_excluded(exe_name)
                     && cfg
                         .reminders
@@ -2344,11 +2154,13 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
         if !enabled {
             continue;
         }
+        let (_, label) = l10n::notification_kind_meta(kind_str, locale);
+        let hhmm = l10n::format_clock_hhmm(p.due_at, &tz);
         queued.push(QueuedReminderDto {
             state: "deferred".to_string(),
             kind: kind_str.to_string(),
             label: label.to_string(),
-            detail: format!("免打扰推迟中（原定 {}）", format_clock_hhmm(p.due_at, &tz)),
+            detail: l10n::queued_defer_detail(&hhmm, locale),
             due_ts: p.due_at,
         });
     }
@@ -2357,7 +2169,7 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
     let history: Vec<NotificationLogItemDto> = raw_history
         .into_iter()
         .map(|entry| {
-            let (category, kind_label) = notification_kind_meta(&entry.kind);
+            let (category, kind_label) = l10n::notification_kind_meta(&entry.kind, locale);
             let is_today = entry.ts >= today_range.start && entry.ts < today_range.end;
             NotificationLogItemDto {
                 ts: entry.ts,
@@ -2366,7 +2178,7 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
                 kind_label: kind_label.to_string(),
                 title: entry.title,
                 body: entry.body,
-                time_label: format_notification_time(entry.ts, today_local, &tz),
+                time_label: l10n::format_notification_time(entry.ts, today_local, &tz, locale),
                 is_today,
             }
         })
@@ -2429,7 +2241,7 @@ fn handle_notifications_get(data_dir: &Path) -> Result<NotificationsOverviewDto,
         queued,
         history,
         known_apps,
-        daemon: query_daemon_status(&pipe, &tz),
+        daemon: query_daemon_status(&pipe, &tz, locale),
     })
 }
 
@@ -2437,43 +2249,48 @@ fn handle_notifications_save(
     data_dir: &Path,
     payload: &[u8],
 ) -> Result<SettingsSaveResultDto, String> {
-    let req: NotificationsSaveRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("提醒配置参数无效：{e}"))?;
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: NotificationsSaveRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidReminderParams, locale, e))?;
 
     if !(5..=480).contains(&req.sedentary.minutes) {
-        return Err("久坐提醒时长需在 5 到 480 分钟之间".to_string());
+        return Err(l10n::text(Msg::SedentaryMinutesRange, locale).to_string());
     }
     if !(1..=60).contains(&req.sedentary.break_minutes) {
-        return Err("休息判定离开时长需在 1 到 60 分钟之间".to_string());
+        return Err(l10n::text(Msg::SedentaryBreakRange, locale).to_string());
     }
     if !(5..=180).contains(&req.eye.interval_minutes) {
-        return Err("护眼提醒间隔需在 5 到 180 分钟之间".to_string());
+        return Err(l10n::text(Msg::EyeIntervalRange, locale).to_string());
     }
     if !(5..=120).contains(&req.eye.look_away_secs) {
-        return Err("远眺时长需在 5 到 120 秒之间".to_string());
+        return Err(l10n::text(Msg::EyeLookAwayRange, locale).to_string());
     }
     if !(5..=240).contains(&req.dnd.max_defer_minutes) {
-        return Err("推迟提醒最长等待时长需在 5 到 240 分钟之间".to_string());
+        return Err(l10n::text(Msg::MaxDeferRange, locale).to_string());
     }
 
-    let late_night_after = ClockTime::parse(&req.late_night.after)
-        .ok_or_else(|| format!("深夜提醒时间格式无效：{}", req.late_night.after))?;
-    let quiet_start = ClockTime::parse(&req.dnd.quiet_start)
-        .ok_or_else(|| format!("安静时段开始时间格式无效：{}", req.dnd.quiet_start))?;
+    let late_night_after = ClockTime::parse(&req.late_night.after).ok_or_else(|| {
+        l10n::with_detail(Msg::InvalidLateNightTime, locale, &req.late_night.after)
+    })?;
+    let quiet_start = ClockTime::parse(&req.dnd.quiet_start).ok_or_else(|| {
+        l10n::with_detail(Msg::InvalidQuietStartTime, locale, &req.dnd.quiet_start)
+    })?;
     let quiet_end = ClockTime::parse(&req.dnd.quiet_end)
-        .ok_or_else(|| format!("安静时段结束时间格式无效：{}", req.dnd.quiet_end))?;
-    let wrap_up_after = ClockTime::parse(&req.rituals.wrap_up_after)
-        .ok_or_else(|| format!("收工总结时间格式无效：{}", req.rituals.wrap_up_after))?;
+        .ok_or_else(|| l10n::with_detail(Msg::InvalidQuietEndTime, locale, &req.dnd.quiet_end))?;
+    let wrap_up_after = ClockTime::parse(&req.rituals.wrap_up_after).ok_or_else(|| {
+        l10n::with_detail(Msg::InvalidWrapUpTime, locale, &req.rituals.wrap_up_after)
+    })?;
 
     let mut clean_limits: Vec<AppLimit> = Vec::with_capacity(req.app_limits.len());
     for item in req.app_limits {
         let exe = item.exe_name.trim();
         if exe.is_empty() {
-            return Err("应用限额中的进程名不能为空".to_string());
+            return Err(l10n::text(Msg::EmptyExeName, locale).to_string());
         }
         if !(5..=1440).contains(&item.minutes_per_day) {
             return Err(format!(
-                "{exe} 的每日限额需在 5 到 1440 分钟之间"
+                "{exe}: {}",
+                l10n::text(Msg::AppLimitMinutesRange, locale)
             ));
         }
         if let Some(existing) = clean_limits
@@ -2494,7 +2311,7 @@ fn handle_notifications_save(
     let config_path = data_dir.join(paths::CONFIG_FILE);
     // A2：损坏的配置文件拒绝静默覆盖
     let mut cfg = Config::load(&config_path)
-        .map_err(|e| format!("现有配置文件损坏或不可读，已拒绝覆盖：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     cfg.reminders.sedentary.enabled = req.sedentary.enabled;
     cfg.reminders.sedentary.minutes = req.sedentary.minutes;
@@ -2524,7 +2341,7 @@ fn handle_notifications_save(
     cfg.rituals.recap_missed_wrap_up = req.rituals.recap_missed_wrap_up;
 
     cfg.save(&config_path)
-        .map_err(|e| format!("保存提醒配置失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveReminderConfigFailed, locale, e))?;
 
     let pipe = pipe_name_for(data_dir);
     let daemon_synced = matches!(
@@ -2534,7 +2351,7 @@ fn handle_notifications_save(
     let warning = if daemon_synced {
         None
     } else {
-        Some("规则已保存；后台服务当前未运行或未响应，将在启动后生效。".to_string())
+        Some(l10n::text(Msg::RulesSavedDaemonOffline, locale).to_string())
     };
 
     Ok(SettingsSaveResultDto {
@@ -2545,20 +2362,19 @@ fn handle_notifications_save(
 }
 
 fn handle_notifications_test(data_dir: &Path) -> Result<NotificationTestResultDto, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
     let pipe = pipe_name_for(data_dir);
     match pipe_client::request(&pipe, &Request::TestNotification, DEFAULT_TIMEOUT) {
         Ok(Response::Ok) => Ok(NotificationTestResultDto {
             sent: true,
-            message: "已通过后台服务发送测试通知至 Windows 通知中心".to_string(),
+            message: l10n::test_notification_sent_msg(locale).to_string(),
         }),
         Ok(Response::Error { message }) => Err(message),
-        Ok(_) => Err("后台服务返回了意外响应".to_string()),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(2) =>
-        {
-            Err("后台记录服务未运行，请先前往「设置」启动后台服务后再测试通知".to_string())
+        Ok(_) => Err(l10n::text(Msg::UnexpectedDaemonResponse, locale).to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(2) => {
+            Err(l10n::text(Msg::DaemonNotRunningForTest, locale).to_string())
         }
-        Err(e) => Err(format!("连接后台服务失败：{e}")),
+        Err(e) => Err(l10n::with_detail(Msg::ConnectDaemonFailed, locale, e)),
     }
 }
 
@@ -2571,54 +2387,52 @@ fn achievement_kind_key(kind: AchievementKind) -> &'static str {
     }
 }
 
-fn format_unlocked_date(ts: i64, tz: &dyn TimeZone) -> String {
+fn format_unlocked_date(ts: i64, tz: &dyn TimeZone, locale: Locale) -> String {
     let d = daytime::local_date(ts, tz);
-    format!("{} 年 {} 月 {} 日", d.year(), u8::from(d.month()), d.day())
+    format_full_date(d, locale)
 }
 
 fn to_achievement_dto(
     status: &achievements::AchievementStatus,
     tz: &dyn TimeZone,
+    locale: Locale,
 ) -> AchievementItemDto {
     let unlocked = status.is_unlocked();
     let masked = status.def.kind == AchievementKind::Hidden && !unlocked;
     let fraction = status.fraction();
     let percent = (fraction * 100.0).floor().clamp(0.0, 100.0) as u32;
-    let unit = status.def.unit;
+    let (_, _, unit) = status.def.localized(locale);
+    let shown_progress = if unlocked {
+        status.def.target
+    } else {
+        status.progress
+    };
 
     AchievementItemDto {
         id: status.def.id.to_string(),
-        name: status.shown_name().to_string(),
-        description: status.shown_description().to_string(),
+        name: status.shown_name_in(locale).to_string(),
+        description: status.shown_description_in(locale).to_string(),
         kind: achievement_kind_key(status.def.kind).to_string(),
-        kind_label: status.def.kind.label().to_string(),
-        progress: if unlocked {
-            status.def.target
-        } else {
-            status.progress
-        },
+        kind_label: status.def.kind.label_in(locale).to_string(),
+        progress: shown_progress,
         target: status.def.target,
         unit: unit.to_string(),
-        progress_text: format!(
-            "{} {unit}",
-            format_count(if unlocked {
-                status.def.target
-            } else {
-                status.progress
-            })
-        ),
-        target_text: format!("{} {unit}", format_count(status.def.target)),
+        progress_text: format!("{} {unit}", format_count_in(shown_progress, locale)),
+        target_text: format!("{} {unit}", format_count_in(status.def.target, locale)),
         fraction,
         percent,
         unlocked,
         masked,
         unlocked_at: status.unlocked_at,
-        unlocked_date_label: status.unlocked_at.map(|ts| format_unlocked_date(ts, tz)),
+        unlocked_date_label: status
+            .unlocked_at
+            .map(|ts| format_unlocked_date(ts, tz, locale)),
     }
 }
 
 fn handle_achievements_list(data_dir: &Path) -> Result<AchievementsOverviewDto, String> {
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let now = now_unix();
@@ -2627,7 +2441,7 @@ fn handle_achievements_list(data_dir: &Path) -> Result<AchievementsOverviewDto, 
     let (statuses, pending_defs, days_recorded) = if let Some(ref db_ref) = db {
         let conn = db_ref.conn();
         let list = achievements::list_with_progress(conn)
-            .map_err(|e| format!("查询里程碑进度失败：{e}"))?;
+            .map_err(|e| l10n::with_detail(Msg::QueryMilestonesFailed, locale, e))?;
         let pending = achievements::pending_celebrations(conn).unwrap_or_default();
         let days = stats::days_together(conn, now, day_start, &tz).unwrap_or(1);
         (list, pending, days)
@@ -2645,7 +2459,7 @@ fn handle_achievements_list(data_dir: &Path) -> Result<AchievementsOverviewDto, 
 
     let items: Vec<AchievementItemDto> = statuses
         .iter()
-        .map(|s| to_achievement_dto(s, &tz))
+        .map(|s| to_achievement_dto(s, &tz, locale))
         .collect();
 
     let by_id: HashMap<&str, &AchievementItemDto> =
@@ -2655,11 +2469,12 @@ fn handle_achievements_list(data_dir: &Path) -> Result<AchievementsOverviewDto, 
         .into_iter()
         .map(|def| {
             if let Some(existing) = by_id.get(def.id) {
+                let (name, description, _) = def.localized(locale);
                 let mut dto = (*existing).clone();
                 dto.unlocked = true;
                 dto.masked = false;
-                dto.name = def.name.to_string();
-                dto.description = def.description.to_string();
+                dto.name = name.to_string();
+                dto.description = description.to_string();
                 dto
             } else {
                 to_achievement_dto(
@@ -2669,6 +2484,7 @@ fn handle_achievements_list(data_dir: &Path) -> Result<AchievementsOverviewDto, 
                         unlocked_at: Some(now),
                     },
                     &tz,
+                    locale,
                 )
             }
         })
@@ -2694,31 +2510,34 @@ fn handle_achievements_list(data_dir: &Path) -> Result<AchievementsOverviewDto, 
 }
 
 fn handle_achievements_clear_celebrations(data_dir: &Path) -> Result<bool, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
     let db_path = data_dir.join(paths::DB_FILE);
     if !db_path.is_file() {
         return Ok(true);
     }
-    let db = Db::open(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+    let db = Db::open(&db_path).map_err(|e| l10n::with_detail(Msg::OpenDbFailed, locale, e))?;
     achievements::clear_pending_celebrations(&db)
-        .map_err(|e| format!("清空待展示里程碑队列失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ClearCelebrationsFailed, locale, e))?;
     Ok(true)
 }
 
 fn handle_notifications_clear_history(data_dir: &Path) -> Result<ClearHistoryResultDto, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
     let db_path = data_dir.join(paths::DB_FILE);
     if !db_path.is_file() {
         return Ok(ClearHistoryResultDto { cleared_count: 0 });
     }
-    let db = Db::open(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
-    let cleared_count =
-        nk::clear_notifications(db.conn()).map_err(|e| format!("清空通知历史失败：{e}"))?;
+    let db = Db::open(&db_path).map_err(|e| l10n::with_detail(Msg::OpenDbFailed, locale, e))?;
+    let cleared_count = nk::clear_notifications(db.conn())
+        .map_err(|e| l10n::with_detail(Msg::ClearNotifHistoryFailed, locale, e))?;
     Ok(ClearHistoryResultDto { cleared_count })
 }
 
 fn handle_daemon_pause(data_dir: &Path, payload: &[u8]) -> Result<DaemonStatusDto, String> {
-    let req: PauseRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
+    let req: PauseRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let tz = cfg.record.time_zone();
     let pipe = pipe_name_for(data_dir);
 
@@ -2729,54 +2548,58 @@ fn handle_daemon_pause(data_dir: &Path, payload: &[u8]) -> Result<DaemonStatusDt
     };
 
     pipe_client::request(&pipe, &Request::Pause { duration }, DEFAULT_TIMEOUT)
-        .map_err(|e| format!("无法暂停后台记录：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::PauseDaemonFailed, locale, e))?;
 
-    Ok(query_daemon_status(&pipe, &tz))
+    Ok(query_daemon_status(&pipe, &tz, locale))
 }
 
 fn handle_daemon_resume(data_dir: &Path) -> Result<DaemonStatusDto, String> {
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
     let tz = cfg.record.time_zone();
     let pipe = pipe_name_for(data_dir);
 
     pipe_client::request(&pipe, &Request::Resume, DEFAULT_TIMEOUT)
-        .map_err(|e| format!("无法恢复后台记录：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ResumeDaemonFailed, locale, e))?;
 
-    Ok(query_daemon_status(&pipe, &tz))
+    Ok(query_daemon_status(&pipe, &tz, locale))
 }
 
 fn handle_daemon_launch(data_dir: &Path) -> Result<DaemonStatusDto, String> {
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
     let daemon_exe = autostart::daemon_path()
         .filter(|p| p.is_file())
-        .ok_or_else(|| "未在程序同目录找到 FluentTimeDaemon.exe".to_string())?;
+        .ok_or_else(|| l10n::text(Msg::DaemonExeNotFound, locale).to_string())?;
     let mut cmd = std::process::Command::new(&daemon_exe);
     if let Ok(default_dir) = paths::data_dir()
         && !same_path(&default_dir, data_dir)
     {
         cmd.env(paths::DATA_DIR_ENV, data_dir);
     }
-    cmd.spawn().map_err(|e| format!("启动后台服务失败：{e}"))?;
+    cmd.spawn()
+        .map_err(|e| l10n::with_detail(Msg::LaunchDaemonFailed, locale, e))?;
     std::thread::sleep(std::time::Duration::from_millis(350));
 
-    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let tz = cfg.record.time_zone();
     let pipe = pipe_name_for(data_dir);
-    Ok(query_daemon_status(&pipe, &tz))
+    Ok(query_daemon_status(&pipe, &tz, locale))
 }
 
 fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto, String> {
-    let req: ExportRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("导出参数错误：{e}"))?;
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
+    let req: ExportRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidExportParams, locale, e))?;
     let target_base = PathBuf::from(req.target_dir.trim());
     if req.target_dir.trim().is_empty() || !target_base.is_dir() {
-        return Err("目标导出目录不存在".to_string());
+        return Err(l10n::text(Msg::ExportDirNotFound, locale).to_string());
     }
     let db_path = data_dir.join(paths::DB_FILE);
     if !db_path.is_file() {
-        return Err("尚无可供导出的本地记录数据库".to_string());
+        return Err(l10n::text(Msg::NoDbToExport, locale).to_string());
     }
 
-    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let tz = cfg.record.time_zone();
     let now = now_unix();
     let out_dir = target_base.join(format!(
@@ -2784,22 +2607,23 @@ fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto
         daytime::day_key(daytime::local_date(now, &tz))
     ));
 
-    let db = Db::open_readonly(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+    let db =
+        Db::open_readonly(&db_path).map_err(|e| l10n::with_detail(Msg::OpenDbFailed, locale, e))?;
     // A4：同一只读事务快照内导出所有表，避免跨表不一致
     let tx = db
         .conn()
         .unchecked_transaction()
-        .map_err(|e| format!("建立一致性快照失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SnapshotFailed, locale, e))?;
     let _ = tx.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()));
 
     let fmt = req.format.to_ascii_lowercase();
     let (output_path, file_count) = if fmt == "json" {
         let p = fluenttime_core::export::export_json(&tx, &out_dir, now)
-            .map_err(|e| format!("导出 JSON 失败：{e}"))?;
+            .map_err(|e| l10n::with_detail(Msg::ExportJsonFailed, locale, e))?;
         (p.to_string_lossy().into_owned(), 1)
     } else {
         let files = fluenttime_core::export::export_csv(&tx, &out_dir)
-            .map_err(|e| format!("导出 CSV 失败：{e}"))?;
+            .map_err(|e| l10n::with_detail(Msg::ExportCsvFailed, locale, e))?;
         (out_dir.to_string_lossy().into_owned(), files.len())
     };
     drop(tx);
@@ -2813,18 +2637,21 @@ fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto
 
 /// A1 严格清库协议：在线时必须先确认 Pause 成功再清库，清库提交后确认 DataReset 成功，再恢复原暂停状态。
 fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
     let pipe = pipe_name_for(data_dir);
     let daemon_before = match pipe_client::request(&pipe, &Request::Status, DEFAULT_TIMEOUT) {
         Ok(Response::Status(s)) => Some(s.paused_until),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) if e.raw_os_error() == Some(2) => None, // ERROR_FILE_NOT_FOUND
         Err(e) => {
-            return Err(format!(
-                "后台服务通信异常（{e}），为防止旧记录回流已取消删除，请稍后重试"
+            return Err(l10n::with_detail(
+                Msg::DaemonCommErrorClearAborted,
+                locale,
+                e,
             ));
         }
         Ok(_) => {
-            return Err("后台服务返回异常状态，已取消删除".to_string());
+            return Err(l10n::text(Msg::DaemonBadStatusClearAborted, locale).to_string());
         }
     };
 
@@ -2838,10 +2665,22 @@ fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
         ) {
             Ok(Response::Ok) => {}
             Ok(Response::Error { message }) => {
-                return Err(format!("后台未能暂停记录（{message}），已取消删除"));
+                return Err(l10n::with_detail(
+                    Msg::DaemonPauseErrorClearAborted,
+                    locale,
+                    message,
+                ));
             }
-            Ok(_) => return Err("后台未能确认暂停，已取消删除".to_string()),
-            Err(e) => return Err(format!("暂停后台记录超时或失败（{e}），已取消删除")),
+            Ok(_) => {
+                return Err(l10n::text(Msg::DaemonPauseUnconfirmedClearAborted, locale).to_string());
+            }
+            Err(e) => {
+                return Err(l10n::with_detail(
+                    Msg::DaemonPauseTimeoutClearAborted,
+                    locale,
+                    e,
+                ));
+            }
         }
     }
 
@@ -2867,7 +2706,7 @@ fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
     if db_path.is_file() {
         let del_res = Db::open(&db_path)
             .and_then(|db| fluenttime_core::export::delete_all_data(&db))
-            .map_err(|e| format!("清空数据库失败：{e}"));
+            .map_err(|e| l10n::with_detail(Msg::ClearDbFailed, locale, e));
         if let Err(err) = del_res {
             restore_daemon(daemon_before);
             return Err(err);
@@ -2878,7 +2717,11 @@ fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
 
     let (daemon_reset, warning) = if daemon_before.is_some() {
         let reset_ok = matches!(
-            pipe_client::request(&pipe, &Request::DataReset, std::time::Duration::from_millis(800)),
+            pipe_client::request(
+                &pipe,
+                &Request::DataReset,
+                std::time::Duration::from_millis(800)
+            ),
             Ok(Response::Ok)
         );
         restore_daemon(daemon_before);
@@ -2887,7 +2730,7 @@ fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
         } else {
             (
                 false,
-                Some("数据库已清空，但后台内存缓存未确认重置，请重启后台服务以防旧记录回流。".to_string()),
+                Some(l10n::text(Msg::ClearedDaemonResetUnconfirmed, locale).to_string()),
             )
         }
     } else {
@@ -2902,8 +2745,9 @@ fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
 }
 
 fn handle_open_folder(data_dir: &Path, payload: &[u8]) -> Result<bool, String> {
-    let req: OpenFolderRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: OpenFolderRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let target = match req.kind.as_str() {
         "logs" => data_dir.join(paths::LOGS_DIR),
         "path" => {
@@ -2918,12 +2762,16 @@ fn handle_open_folder(data_dir: &Path, payload: &[u8]) -> Result<bool, String> {
         _ => data_dir.to_path_buf(),
     };
     if !target.is_dir() {
-        return Err(format!("目录不存在：{}", target.display()));
+        return Err(l10n::with_detail(
+            Msg::FolderNotFound,
+            locale,
+            target.display(),
+        ));
     }
     std::process::Command::new("explorer.exe")
         .arg(&target)
         .spawn()
-        .map_err(|e| format!("无法打开资源管理器：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::OpenExplorerFailed, locale, e))?;
     Ok(true)
 }
 
@@ -2931,16 +2779,17 @@ fn handle_toggle_app_rule(
     data_dir: &Path,
     payload: &[u8],
 ) -> Result<SettingsSaveResultDto, String> {
-    let req: ToggleAppRuleRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: ToggleAppRuleRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let exe = req.exe_name.trim();
     if exe.is_empty() {
-        return Err("进程名不能为空".to_string());
+        return Err(l10n::text(Msg::EmptyExeName, locale).to_string());
     }
 
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let mut cfg = Config::load(&config_path)
-        .map_err(|e| format!("现有配置文件损坏或不可读，已拒绝覆盖：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     if cfg.record.allowlist_enabled {
         // 白名单模式下：excluded=true 表示从白名单移除，excluded=false 表示加入白名单
@@ -2972,7 +2821,7 @@ fn handle_toggle_app_rule(
     }
 
     cfg.save(&config_path)
-        .map_err(|e| format!("保存过滤规则失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveFilterRuleFailed, locale, e))?;
 
     let mut warning = None;
     let db_path = data_dir.join(paths::DB_FILE);
@@ -2980,7 +2829,7 @@ fn handle_toggle_app_rule(
         && let Err(e) = Db::open(&db_path)
             .and_then(|db| fluenttime_core::export::sync_excluded(db.conn(), &cfg.record))
     {
-        warning = Some(format!("规则已保存，但同步数据库标记失败：{e}"));
+        warning = Some(l10n::with_detail(Msg::RuleSavedSyncDbFailed, locale, e));
     }
 
     let pipe = pipe_name_for(data_dir);
@@ -2989,7 +2838,7 @@ fn handle_toggle_app_rule(
         Ok(Response::Ok)
     );
     if !daemon_synced && warning.is_none() {
-        warning = Some("过滤规则已保存；后台服务未运行或未响应，将在启动后生效。".to_string());
+        warning = Some(l10n::text(Msg::FilterRuleSavedDaemonOffline, locale).to_string());
     }
 
     Ok(SettingsSaveResultDto {
@@ -3003,21 +2852,22 @@ fn handle_set_app_category(
     data_dir: &Path,
     payload: &[u8],
 ) -> Result<SettingsSaveResultDto, String> {
-    let req: SetAppCategoryRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: SetAppCategoryRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let exe = req.exe_name.trim().to_ascii_lowercase();
     let cat = req.category.trim();
     if exe.is_empty() || cat.is_empty() {
-        return Err("进程名与分类名称均不能为空".to_string());
+        return Err(l10n::text(Msg::EmptyExeOrCategory, locale).to_string());
     }
 
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let mut cfg = Config::load(&config_path)
-        .map_err(|e| format!("现有配置文件损坏或不可读，已拒绝覆盖：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     cfg.record.app_categories.insert(exe, cat.to_string());
     cfg.save(&config_path)
-        .map_err(|e| format!("保存应用分类失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveCategoryFailed, locale, e))?;
 
     Ok(SettingsSaveResultDto {
         saved: true,
@@ -3026,23 +2876,21 @@ fn handle_set_app_category(
     })
 }
 
-fn handle_set_app_limit(
-    data_dir: &Path,
-    payload: &[u8],
-) -> Result<SettingsSaveResultDto, String> {
-    let req: SetAppLimitRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+fn handle_set_app_limit(data_dir: &Path, payload: &[u8]) -> Result<SettingsSaveResultDto, String> {
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: SetAppLimitRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let exe = req.exe_name.trim();
     if exe.is_empty() {
-        return Err("进程名不能为空".to_string());
+        return Err(l10n::text(Msg::EmptyExeName, locale).to_string());
     }
     if !(5..=1440).contains(&req.minutes_per_day) {
-        return Err("每日限额需在 5 到 1440 分钟之间".to_string());
+        return Err(l10n::text(Msg::AppLimitMinutesRange, locale).to_string());
     }
 
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let mut cfg = Config::load(&config_path)
-        .map_err(|e| format!("现有配置文件损坏或不可读，已拒绝覆盖：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     if let Some(existing) = cfg
         .reminders
@@ -3061,7 +2909,7 @@ fn handle_set_app_limit(
     }
 
     cfg.save(&config_path)
-        .map_err(|e| format!("保存应用限额失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveAppLimitFailed, locale, e))?;
 
     let pipe = pipe_name_for(data_dir);
     let daemon_synced = matches!(
@@ -3071,7 +2919,7 @@ fn handle_set_app_limit(
     let warning = if daemon_synced {
         None
     } else {
-        Some("应用限额已保存；后台服务未运行或未响应，将在启动后生效。".to_string())
+        Some(l10n::text(Msg::AppLimitSavedDaemonOffline, locale).to_string())
     };
 
     Ok(SettingsSaveResultDto {
@@ -3085,22 +2933,29 @@ fn handle_quick_toggle_reminder(
     data_dir: &Path,
     payload: &[u8],
 ) -> Result<SettingsSaveResultDto, String> {
-    let req: QuickToggleReminderRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: QuickToggleReminderRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
 
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let mut cfg = Config::load(&config_path)
-        .map_err(|e| format!("现有配置文件损坏或不可读，已拒绝覆盖：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     match req.kind.as_str() {
         "sedentary" => cfg.reminders.sedentary.enabled = req.enabled,
         "eye" => cfg.reminders.eye.enabled = req.enabled,
         "late_night" => cfg.reminders.late_night.enabled = req.enabled,
-        other => return Err(format!("不支持的快捷提醒类型：{other}")),
+        other => {
+            return Err(l10n::with_detail(
+                Msg::UnsupportedQuickReminder,
+                locale,
+                other,
+            ));
+        }
     }
 
     cfg.save(&config_path)
-        .map_err(|e| format!("保存提醒开关失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::SaveQuickReminderFailed, locale, e))?;
 
     let pipe = pipe_name_for(data_dir);
     let daemon_synced = matches!(
@@ -3110,7 +2965,7 @@ fn handle_quick_toggle_reminder(
     let warning = if daemon_synced {
         None
     } else {
-        Some("提醒状态已保存；后台服务未运行或未响应，将在启动后生效。".to_string())
+        Some(l10n::text(Msg::ReminderStateSavedDaemonOffline, locale).to_string())
     };
 
     Ok(SettingsSaveResultDto {
@@ -3121,10 +2976,13 @@ fn handle_quick_toggle_reminder(
 }
 
 fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDto, String> {
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = l10n::resolve_locale(&cfg);
     let req: ReportRequest = if payload.is_empty() {
         ReportRequest::default()
     } else {
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?
+        serde_json::from_slice(payload)
+            .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?
     };
     let kind_str = match req.kind.as_str() {
         "month" => "month",
@@ -3132,7 +2990,6 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
         _ => "week",
     };
 
-    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let tz = cfg.record.time_zone();
     let day_start = cfg.day_start();
     let now = now_unix();
@@ -3145,18 +3002,14 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
     let Some(ref db_ref) = db else {
         return Ok(ReportOverviewDto {
             kind: kind_str.to_string(),
-            title: match kind_str {
-                "month" => format!("{} 年 {} 月", avail.last_month.0, avail.last_month.1),
-                "year" => format!("{} 年度总结", today.year()),
-                _ => "上周周报".to_string(),
-            },
+            title: l10n::empty_report_title(kind_str, avail.last_month, today.year(), locale),
             first_day: daytime::day_key(today),
             last_day: daytime::day_key(today),
             year_open: avail.year_open,
             has_data: false,
             total_secs: 0,
-            total_duration_text: "0 分钟".to_string(),
-            daily_avg_text: "0 分钟".to_string(),
+            total_duration_text: format_zero_duration_in(locale).to_string(),
+            daily_avg_text: format_zero_duration_in(locale).to_string(),
             active_days: 0,
             delta_text: None,
             busiest_day_label: None,
@@ -3164,13 +3017,13 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
             latest_use_label: None,
             longest_focus_app: None,
             longest_focus_duration: None,
-            input: to_input_dto(&InputCounts::default()),
+            input: to_input_dto(&InputCounts::default(), locale),
             top_key_label: None,
             top_key_count_text: None,
             top_shortcut_combo: None,
             top_shortcut_count_text: None,
-            mouse_line: "当前周期暂无鼠标移动记录".to_string(),
-            summary_line: "尚无该周期的屏幕使用记录。".to_string(),
+            mouse_line: l10n::empty_report_mouse_line(locale).to_string(),
+            summary_line: l10n::empty_report_summary_line(locale).to_string(),
             top_apps: Vec::new(),
             daily: Vec::new(),
         });
@@ -3198,18 +3051,15 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
             core_report::weekly_report(db_ref.conn(), mon, day_start, &tz)
         }
     }
-    .map_err(|e| format!("生成周期报告失败：{e}"))?;
+    .map_err(|e| l10n::with_detail(Msg::GenerateReportFailed, locale, e))?;
 
     let extras = core_report::report_extras(db_ref.conn(), &report, day_start, &tz).ok();
-    let basis = match kind_str {
-        "month" => "上月",
-        "year" => "去年",
-        _ => "上周",
-    };
-    let delta_text = format_delta_text(
+    let basis = l10n::basis_label(kind_str, false, locale);
+    let delta_text = l10n::format_delta_text(
         report.compare.delta_secs,
         report.compare.previous_secs,
         basis,
+        locale,
     );
 
     let top_apps: Vec<AppUsageRowDto> = if let Some(ref ex) = extras {
@@ -3227,7 +3077,7 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
                     icon_path: ensure_icon_cached(data_dir, db.as_ref(), r.app_id),
                     color_index: color_index_for(r.app_id),
                     secs: r.secs,
-                    duration_text: format_duration(r.secs),
+                    duration_text: format_duration_in(r.secs, locale),
                     share: r.share,
                     trend_secs: Vec::new(),
                 }
@@ -3249,7 +3099,7 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
                     icon_path: ensure_icon_cached(data_dir, db.as_ref(), a.app_id),
                     color_index: color_index_for(a.app_id),
                     secs: a.secs,
-                    duration_text: format_duration(a.secs),
+                    duration_text: format_duration_in(a.secs, locale),
                     share: a.share,
                     trend_secs: Vec::new(),
                 }
@@ -3271,9 +3121,9 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
                 let secs = by_month[usize::from(m - 1)];
                 DayBarDto {
                     day: format!("{}-{m:02}-01", report.first.year()),
-                    label: format!("{m}月"),
+                    label: format_month_axis(m, locale),
                     secs,
-                    duration_text: format_duration(secs),
+                    duration_text: format_duration_in(secs, locale),
                     is_today: report.first.year() == today.year() && m == u8::from(today.month()),
                 }
             })
@@ -3287,10 +3137,10 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
                 label: if kind_str == "month" {
                     format!("{}", d.day.day())
                 } else {
-                    weekday_short_zh(d.day.weekday()).to_string()
+                    weekday_short(d.day.weekday(), locale).to_string()
                 },
                 secs: d.secs,
-                duration_text: format_duration(d.secs),
+                duration_text: format_duration_in(d.secs, locale),
                 is_today: d.day == today,
             })
             .collect()
@@ -3300,17 +3150,16 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
         .busiest_day
         .map(|d| {
             (
-                Some(format!("{} 月 {} 日", u8::from(d.day.month()), d.day.day())),
-                Some(format_duration(d.secs)),
+                Some(format_month_day(d.day, locale)),
+                Some(format_duration_in(d.secs, locale)),
             )
         })
         .unwrap_or((None, None));
 
     let latest_use_label = report.latest_use.map(|u| {
         format!(
-            "{} 月 {} 日 {:02}:{:02}",
-            u8::from(u.day.month()),
-            u.day.day(),
+            "{} {:02}:{:02}",
+            format_month_day(u.day, locale),
             u.clock.hour,
             u.clock.minute
         )
@@ -3319,34 +3168,52 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
     let (longest_focus_app, longest_focus_duration) = extras
         .as_ref()
         .and_then(|e| e.longest_focus.as_ref())
-        .map(|lf| (Some(lf.name.clone()), Some(format_duration(lf.secs()))))
+        .map(|lf| {
+            (
+                Some(lf.name.clone()),
+                Some(format_duration_in(lf.secs(), locale)),
+            )
+        })
         .unwrap_or((None, None));
 
     let (top_key_label, top_key_count_text) = report
         .keyboard
         .top_key
-        .map(|(vk, n)| (Some(vk_label_zh(vk)), Some(format_count(n))))
+        .map(|(vk, n)| {
+            (
+                Some(l10n::vk_label(vk, locale)),
+                Some(format_count_in(n, locale)),
+            )
+        })
         .unwrap_or((None, None));
 
     let (top_shortcut_combo, top_shortcut_count_text) = report
         .keyboard
         .top_shortcut
         .as_ref()
-        .map(|(c, n)| (Some(c.clone()), Some(format_count(*n))))
+        .map(|(c, n)| (Some(c.clone()), Some(format_count_in(*n, locale))))
         .unwrap_or((None, None));
 
-    let mouse_line = safe_mouse_convert_text(report.input.mouse_mm, report.last);
+    let mouse_line = l10n::safe_mouse_convert_text(report.input.mouse_mm, report.last, locale);
+    let summary_line = convert::lines::report_summary_line_in(
+        report.kind,
+        report.total_secs,
+        &report.input,
+        report.top_app_names.first().map(String::as_str),
+        report.last,
+        locale,
+    );
 
     Ok(ReportOverviewDto {
         kind: kind_str.to_string(),
-        title: core_report::report_title(&report),
+        title: core_report::report_title_in(&report, locale),
         first_day: daytime::day_key(report.first),
         last_day: daytime::day_key(report.last),
         year_open: avail.year_open,
         has_data: report.total_secs > 0,
         total_secs: report.total_secs,
-        total_duration_text: format_duration(report.total_secs),
-        daily_avg_text: format_duration(report.daily_avg_secs),
+        total_duration_text: format_duration_in(report.total_secs, locale),
+        daily_avg_text: format_duration_in(report.daily_avg_secs, locale),
         active_days: report.active_days,
         delta_text,
         busiest_day_label,
@@ -3354,29 +3221,30 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
         latest_use_label,
         longest_focus_app,
         longest_focus_duration,
-        input: to_input_dto(&report.input),
+        input: to_input_dto(&report.input, locale),
         top_key_label,
         top_key_count_text,
         top_shortcut_combo,
         top_shortcut_count_text,
         mouse_line,
-        summary_line: report.summary_line,
+        summary_line,
         top_apps,
         daily,
     })
 }
 
 fn handle_protocol_snooze(data_dir: &Path, payload: &[u8]) -> Result<bool, String> {
-    let req: SnoozeUriRequest =
-        serde_json::from_slice(payload).map_err(|e| format!("参数错误：{e}"))?;
+    let locale = l10n::resolve_locale_for_dir(data_dir);
+    let req: SnoozeUriRequest = serde_json::from_slice(payload)
+        .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?;
     let uri = fluenttime_core::ipc::uri::EchoUri::parse(&req.uri)
-        .ok_or_else(|| "无法解析协议 URI".to_string())?;
+        .ok_or_else(|| l10n::text(Msg::InvalidProtocolUri, locale).to_string())?;
     let Some(ipc_req) = uri.to_request() else {
         return Ok(false);
     };
     let pipe = pipe_name_for(data_dir);
     pipe_client::request(&pipe, &ipc_req, DEFAULT_TIMEOUT)
-        .map_err(|e| format!("转发提醒指令失败：{e}"))?;
+        .map_err(|e| l10n::with_detail(Msg::ForwardSnoozeFailed, locale, e))?;
     Ok(true)
 }
 
@@ -3389,7 +3257,9 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
     match cmd {
         "daemon.status" => {
             let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
-            let status = query_daemon_status(&pipe_name_for(&data_dir), &cfg.record.time_zone());
+            let locale = l10n::resolve_locale(&cfg);
+            let status =
+                query_daemon_status(&pipe_name_for(&data_dir), &cfg.record.time_zone(), locale);
             FfiEnvelope::ok(status, "daemon:status").to_json_bytes()
         }
         "daemon.pause" => wrap_result(handle_daemon_pause(&data_dir, payload), "daemon:pause"),
@@ -3397,16 +3267,19 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
         "daemon.launch" => wrap_result(handle_daemon_launch(&data_dir), "daemon:launch"),
         "home.summary.get" => wrap_result(handle_home_summary(&data_dir, payload), "home:summary"),
         "home.intro.get" => wrap_result(handle_home_intro_get(&data_dir), "home:intro_get"),
-        "home.intro.set" => wrap_result(handle_home_intro_set(&data_dir, payload), "home:intro_set"),
+        "home.intro.set" => {
+            wrap_result(handle_home_intro_set(&data_dir, payload), "home:intro_set")
+        }
         "screen.period.get" => {
             wrap_result(handle_screen_period(&data_dir, payload), "screen:period")
         }
         "screen.app_detail.get" => {
             wrap_result(handle_app_detail(&data_dir, payload), "screen:app_detail")
         }
-        "keyboard.period.get" => {
-            wrap_result(handle_keyboard_period(&data_dir, payload), "keyboard:period")
-        }
+        "keyboard.period.get" => wrap_result(
+            handle_keyboard_period(&data_dir, payload),
+            "keyboard:period",
+        ),
         "settings.get" => wrap_result(handle_settings_get(&data_dir), "settings:get"),
         "settings.save" => wrap_result(handle_settings_save(&data_dir, payload), "settings:save"),
         "settings.toggle_app_rule" => wrap_result(
@@ -3448,10 +3321,12 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
             "achievements:celebrate_clear",
         ),
         "settings.autostart.set" => {
+            let locale = l10n::resolve_locale_for_dir(&data_dir);
             let res = serde_json::from_slice::<AutostartSetRequest>(payload)
-                .map_err(|e| format!("参数错误：{e}"))
+                .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))
                 .and_then(|r| {
-                    autostart::set(r.enabled).map_err(|e| format!("修改开机自启失败：{e}"))?;
+                    autostart::set(r.enabled)
+                        .map_err(|e| l10n::with_detail(Msg::AutostartSetFailed, locale, e))?;
                     Ok(AutostartResultDto {
                         enabled: autostart::is_enabled(),
                         available: autostart::is_available(),
@@ -3468,8 +3343,15 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
             handle_protocol_snooze(&data_dir, payload),
             "protocol:forward_snooze",
         ),
-        _ => FfiEnvelope::<()>::err("UNKNOWN_COMMAND", format!("未知命令：{cmd}"), false)
-            .to_json_bytes(),
+        _ => {
+            let locale = l10n::resolve_locale_for_dir(&data_dir);
+            FfiEnvelope::<()>::err(
+                "UNKNOWN_COMMAND",
+                l10n::with_detail(Msg::UnknownCommand, locale, cmd),
+                false,
+            )
+            .to_json_bytes()
+        }
     }
 }
 

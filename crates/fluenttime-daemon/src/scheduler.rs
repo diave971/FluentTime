@@ -9,10 +9,11 @@
 
 use fluenttime_core::config::Config;
 use fluenttime_core::daytime;
+use fluenttime_core::i18n::Locale;
 use fluenttime_core::ipc::uri::EchoUri;
 use fluenttime_core::model::TimeRange;
 use fluenttime_core::notifications as nk;
-use fluenttime_core::reminder::copy::reminder_message;
+use fluenttime_core::reminder::copy::reminder_message_in;
 use fluenttime_core::reminder::{
     DEFAULT_SNOOZE_MINUTES, Decision, ReminderKind, ReminderState, SnoozeKind, Tick,
     app_usage_by_exe,
@@ -131,8 +132,45 @@ impl Daemon {
 
     /// 发送一条测试通知（验证系统 Toast 通道），成功返回 `true` 并记入通知历史。
     pub fn send_test_notification(&mut self, now: i64) -> bool {
-        let title = "测试通知";
-        let body = "FluentTime 通知通道正常，后续提醒将按当前规则准时送达";
+        let locale = self.current_locale();
+        let (title, body, open_label, dismiss_label) = match locale {
+            Locale::ZhCn => (
+                "测试通知",
+                "FluentTime 通知通道正常，后续提醒将按当前规则准时送达",
+                "查看提醒设置",
+                "知道了",
+            ),
+            Locale::ZhTw => (
+                "測試通知",
+                "FluentTime 通知通道正常，後續提醒將按目前規則準時送達",
+                "檢視提醒設定",
+                "知道了",
+            ),
+            Locale::EnUs => (
+                "Test notification",
+                "FluentTime notifications are working and will follow your current rules.",
+                "Reminder settings",
+                "Got it",
+            ),
+            Locale::JaJp => (
+                "テスト通知",
+                "FluentTime の通知チャネルは正常です。今後のリマインダーは現在のルールに従って配信されます。",
+                "通知設定を見る",
+                "了解",
+            ),
+            Locale::KoKr => (
+                "테스트 알림",
+                "FluentTime 알림 채널이 정상 작동 중이며 현재 규칙에 따라 알림이 전송됩니다.",
+                "알림 설정 보기",
+                "확인",
+            ),
+            Locale::RuRu => (
+                "Тестовое уведомление",
+                "Канал уведомлений FluentTime работает исправно, напоминания будут приходить по текущим правилам.",
+                "Настройки напоминаний",
+                "Понятно",
+            ),
+        };
         let toast = Toast {
             tag: nk::KIND_TEST,
             title,
@@ -143,14 +181,14 @@ impl Daemon {
             .to_uri(),
             actions: vec![
                 Action::Protocol {
-                    label: "查看提醒设置".into(),
+                    label: open_label.into(),
                     uri: EchoUri::Open {
                         page: "notifications".into(),
                     }
                     .to_uri(),
                 },
                 Action::Dismiss {
-                    label: "知道了".into(),
+                    label: dismiss_label.into(),
                 },
             ],
         };
@@ -163,12 +201,29 @@ impl Daemon {
     }
 
     fn show_reminder(&mut self, kind: &ReminderKind, now: i64) {
+        let locale = self.current_locale();
         let day = daytime::logical_day(now, self.config.day_start(), &self.tz);
-        let msg = reminder_message(kind, day);
+        let msg = reminder_message_in(kind, day, locale);
+        let snooze_label = match locale {
+            Locale::ZhCn => "稍后提醒",
+            Locale::ZhTw => "稍後提醒",
+            Locale::EnUs => "Snooze",
+            Locale::JaJp => "あとで通知",
+            Locale::KoKr => "나중에 다시 알림",
+            Locale::RuRu => "Отложить",
+        };
+        let view_today_label = match locale {
+            Locale::ZhCn => "看看今天",
+            Locale::ZhTw => "查看今天",
+            Locale::EnUs => "View today",
+            Locale::JaJp => "今日を見る",
+            Locale::KoKr => "오늘 보기",
+            Locale::RuRu => "Сегодня",
+        };
         let mut actions = Vec::new();
         match SnoozeKind::of(kind) {
             Some(k) => actions.push(Action::Protocol {
-                label: "稍后提醒".into(),
+                label: snooze_label.into(),
                 uri: EchoUri::Snooze {
                     kind: k,
                     minutes: DEFAULT_SNOOZE_MINUTES,
@@ -176,7 +231,7 @@ impl Daemon {
                 .to_uri(),
             }),
             None => actions.push(Action::Protocol {
-                label: "看看今天".into(),
+                label: view_today_label.into(),
                 uri: EchoUri::Open {
                     page: "screen".into(),
                 }

@@ -5,7 +5,9 @@
 
 use fluenttime_core::daytime::{self, DayStart, TimeZone};
 use fluenttime_core::ipc::LiveDelta;
-use fluenttime_core::model::{AppId, FlushBatch, InputCounts, InputMinute, KeyHourCount, ShortcutCount};
+use fluenttime_core::model::{
+    AppId, FlushBatch, InputCounts, InputMinute, KeyHourCount, ShortcutCount,
+};
 
 use crate::keys::{SHORTCUT_COUNT, SHORTCUTS};
 
@@ -50,6 +52,7 @@ impl Counts {
         }
     }
 
+    #[optimize(speed)]
     pub fn add_key(
         &mut self,
         out: &mut FlushBatch,
@@ -77,6 +80,7 @@ impl Counts {
         }
     }
 
+    #[optimize(speed)]
     pub fn add_click(&mut self, out: &mut FlushBatch, app: AppId, b: Button, now: i64) {
         let c = &mut self.bucket(out, app, now).counts;
         match b {
@@ -86,14 +90,17 @@ impl Counts {
         }
     }
 
+    #[optimize(speed)]
     pub fn add_scroll(&mut self, out: &mut FlushBatch, app: AppId, ticks: i64, now: i64) {
         self.bucket(out, app, now).counts.scroll += ticks;
     }
 
+    #[optimize(speed)]
     pub fn add_mouse_mm(&mut self, out: &mut FlushBatch, app: AppId, mm: f64, now: i64) {
         self.bucket(out, app, now).mm += mm;
     }
 
+    #[optimize(speed)]
     fn bucket(&mut self, out: &mut FlushBatch, app: AppId, now: i64) -> &mut MinuteBucket {
         let m = daytime::minute_floor(now);
         if !matches!(&self.bucket, Some(b) if b.minute_ts == m && b.app_id == app) {

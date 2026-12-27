@@ -97,28 +97,3 @@ internal static class DataVizPalette
         return ColorHelper.FromArgb(alpha, accent.R, accent.G, accent.B);
     }
 }
-
-internal static class FluentIcons
-{
-    public const string Home = "\uE80F";
-    public const string ScreenTime = "\uE7F4";
-    public const string Keyboard = "\uE765";
-    public const string Notifications = "\uEA8F";
-    public const string Settings = "\uE713";
-    public const string Refresh = "\uE72C";
-    public const string ChevronLeft = "\uE76B";
-    public const string ChevronRight = "\uE76C";
-    public const string Back = "\uE72B";
-    public const string Pause = "\uE769";
-    public const string Play = "\uE768";
-    public const string Folder = "\uE8B7";
-    public const string Save = "\uE74E";
-    public const string Delete = "\uE74D";
-    public const string Add = "\uE710";
-    public const string Cancel = "\uE711";
-    public const string Shield = "\uEA18";
-    public const string Clock = "\uE823";
-    public const string AppDefault = "\uE74C";
-    public const string Info = "\uE946";
-    public const string Filter = "\uE71C";
-}

@@ -11,6 +11,7 @@ pub mod daytime;
 pub mod db;
 pub mod export;
 pub mod festival;
+pub mod i18n;
 pub mod ipc;
 pub mod log;
 pub mod model;

@@ -104,18 +104,13 @@ fn make(kind: FestivalKind) -> Festival {
             "元旦快乐，开启新一年的使用记录",
             "新年伊始，祝工作与生活顺心",
         ]),
-        FestivalKind::SpringFestival => strs(&[
-            "春节快乐，祝新春万事顺意",
-            "新春佳节，注意合理安排休息时间",
-        ]),
-        FestivalKind::Birthday => strs(&[
-            "生日快乐，祝今天一切顺心",
-            "生日快乐，愿新的一岁平安顺遂",
-        ]),
-        FestivalKind::ProgrammerDay => strs(&[
-            "1024 程序员节快乐",
-            "10 月 24 日，向专注创造致敬",
-        ]),
+        FestivalKind::SpringFestival => {
+            strs(&["春节快乐，祝新春万事顺意", "新春佳节，注意合理安排休息时间"])
+        }
+        FestivalKind::Birthday => {
+            strs(&["生日快乐，祝今天一切顺心", "生日快乐，愿新的一岁平安顺遂"])
+        }
+        FestivalKind::ProgrammerDay => strs(&["1024 程序员节快乐", "10 月 24 日，向专注创造致敬"]),
         FestivalKind::Anniversary { years } => vec![
             format!("FluentTime 已连续记录第 {years} 周年"),
             format!("本地屏幕使用记录已满 {years} 周年"),
@@ -258,7 +253,10 @@ mod tests {
             for l in &f.lines {
                 assert!(l.chars().count() <= 24, "{l}");
                 for forbidden in ["波波", "bobo", "Echo", "我们", "啦", "～", "！"] {
-                    assert!(!l.contains(forbidden), "包含旧文案或拟人词 {forbidden:?}：{l}");
+                    assert!(
+                        !l.contains(forbidden),
+                        "包含旧文案或拟人词 {forbidden:?}：{l}"
+                    );
                 }
             }
             assert_ne!(f.line(0), f.line(1));

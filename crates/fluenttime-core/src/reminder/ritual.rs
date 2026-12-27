@@ -11,9 +11,10 @@ use time::{Date, Duration, Weekday};
 
 use super::copy::Message;
 use crate::config::Config;
-use crate::convert::{self, format_duration, lines};
+use crate::convert::{self, lines};
 use crate::daytime::{self, TimeZone};
 use crate::db::{Db, Result};
+use crate::i18n::{Locale, format_duration_in};
 use crate::model::TimeRange;
 use crate::stats;
 
@@ -138,27 +139,49 @@ pub fn on_session_event(
 }
 
 /// 一天的回顾：时长 + 最常用的应用 + 一项数值换算。
-fn day_recap_lines(
+fn day_recap_lines_in(
     conn: &Connection,
     day: Date,
     cfg: &Config,
     tz: &dyn TimeZone,
-    who: &str,
+    is_today: bool,
+    locale: Locale,
 ) -> Result<Vec<String>> {
     let range = TimeRange::from(daytime::day_range(day, cfg.day_start(), tz));
     let secs = stats::screen_secs(conn, range)?;
     let input = stats::input_totals(conn, range)?;
-    let mut lines = vec![format!("{who}累计屏幕使用 {}", format_duration(secs))];
+    let dur = format_duration_in(secs, locale);
+    let mut out = vec![match (is_today, locale) {
+        (true, Locale::ZhCn) => format!("今日累计屏幕使用 {dur}"),
+        (false, Locale::ZhCn) => format!("昨日累计屏幕使用 {dur}"),
+        (true, Locale::ZhTw) => format!("今日累計螢幕使用 {dur}"),
+        (false, Locale::ZhTw) => format!("昨日累計螢幕使用 {dur}"),
+        (true, Locale::EnUs) => format!("Today's total screen time: {dur}"),
+        (false, Locale::EnUs) => format!("Yesterday's total screen time: {dur}"),
+        (true, Locale::JaJp) => format!("本日の累計スクリーン時間：{dur}"),
+        (false, Locale::JaJp) => format!("昨日の累計スクリーン時間：{dur}"),
+        (true, Locale::KoKr) => format!("오늘 누적 화면 사용 시간: {dur}"),
+        (false, Locale::KoKr) => format!("어제 누적 화면 사용 시간: {dur}"),
+        (true, Locale::RuRu) => format!("Экранное время за сегодня: {dur}"),
+        (false, Locale::RuRu) => format!("Экранное время за вчера: {dur}"),
+    }];
     if let Some(top) = stats::top_apps(conn, range, 1)?.first() {
         let name = crate::report::app_label(conn, top.app_id)?;
         if !name.is_empty() {
-            lines.push(format!("最常使用：{name}"));
+            out.push(match locale {
+                Locale::ZhCn => format!("最常使用：{name}"),
+                Locale::ZhTw => format!("最常使用：{name}"),
+                Locale::EnUs => format!("Most used: {name}"),
+                Locale::JaJp => format!("最も使用したアプリ：{name}"),
+                Locale::KoKr => format!("가장 많이 사용한 앱: {name}"),
+                Locale::RuRu => format!("Чаще всего: {name}"),
+            });
         }
     }
-    if let Some(fun) = convert::pick_fun(&input, secs, day) {
-        lines.push(fun);
+    if let Some(fun) = convert::pick_fun_in(&input, secs, day, locale) {
+        out.push(fun);
     }
-    Ok(lines)
+    Ok(out)
 }
 
 /// 早安概览通知文案。
@@ -169,17 +192,46 @@ pub fn morning_message(
     cfg: &Config,
     tz: &dyn TimeZone,
 ) -> Result<Message> {
-    let mut body = vec![lines::days_together_line(card.days_together)];
+    morning_message_in(conn, card, now, cfg, tz, Locale::ZhCn)
+}
+
+pub fn morning_message_in(
+    conn: &Connection,
+    card: &MorningCard,
+    now: i64,
+    cfg: &Config,
+    tz: &dyn TimeZone,
+    locale: Locale,
+) -> Result<Message> {
+    let mut body = vec![lines::days_together_line_in(card.days_together, locale)];
     if let Some(y) = card.recap {
-        body.extend(day_recap_lines(conn, y, cfg, tz, "昨日")?);
+        body.extend(day_recap_lines_in(conn, y, cfg, tz, false, locale)?);
     }
     if card.weekly_report.is_some() {
-        body.push("上周使用周报已整理完毕".to_string());
+        body.push(
+            match locale {
+                Locale::ZhCn => "上周使用周报已整理完毕",
+                Locale::ZhTw => "上週使用週報已整理完畢",
+                Locale::EnUs => "Last week's report is ready",
+                Locale::JaJp => "先週の週次レポートがまとまりました",
+                Locale::KoKr => "지난주 주간 리포트가 준비되었습니다",
+                Locale::RuRu => "Отчёт за прошлую неделю готов",
+            }
+            .to_string(),
+        );
     }
+    let button = match locale {
+        Locale::ZhCn => "查看概览",
+        Locale::ZhTw => "檢視概覽",
+        Locale::EnUs => "View overview",
+        Locale::JaJp => "概要を見る",
+        Locale::KoKr => "개요 보기",
+        Locale::RuRu => "Открыть обзор",
+    };
     Ok(Message {
-        title: lines::greeting(now, tz).to_string(),
+        title: lines::greeting_in(now, tz, locale).to_string(),
         body: body.join("\n"),
-        button: "查看概览",
+        button,
         illustration: "",
     })
 }
@@ -191,10 +243,28 @@ pub fn wrap_up_message(
     cfg: &Config,
     tz: &dyn TimeZone,
 ) -> Result<Message> {
+    wrap_up_message_in(conn, card, cfg, tz, Locale::ZhCn)
+}
+
+pub fn wrap_up_message_in(
+    conn: &Connection,
+    card: &WrapUpCard,
+    cfg: &Config,
+    tz: &dyn TimeZone,
+    locale: Locale,
+) -> Result<Message> {
+    let (title, button) = match locale {
+        Locale::ZhCn => ("今日总结", "查看总结"),
+        Locale::ZhTw => ("今日總結", "檢視總結"),
+        Locale::EnUs => ("Daily wrap-up", "View summary"),
+        Locale::JaJp => ("本日のまとめ", "まとめを見る"),
+        Locale::KoKr => ("오늘의 요약", "요약 보기"),
+        Locale::RuRu => ("Итоги дня", "Открыть итоги"),
+    };
     Ok(Message {
-        title: "今日总结".to_string(),
-        body: day_recap_lines(conn, card.day, cfg, tz, "今日")?.join("\n"),
-        button: "查看总结",
+        title: title.to_string(),
+        body: day_recap_lines_in(conn, card.day, cfg, tz, true, locale)?.join("\n"),
+        button,
         illustration: "",
     })
 }

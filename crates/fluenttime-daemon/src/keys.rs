@@ -32,6 +32,7 @@ const RI_KEY_E1: u16 = 4;
 const SCAN_RSHIFT: u16 = 0x36;
 
 /// 把 Raw Input 的 VKey 规范化：区分左右 Shift / Ctrl / Alt，丢掉 NumLock 关闭时的「假 Shift」等无效键。
+#[optimize(speed)]
 pub fn normalize_vk(vkey: u16, make: u16, flags: u16) -> Option<u8> {
     if vkey == 0 || vkey >= 0xFF {
         return None;
@@ -66,6 +67,7 @@ pub struct KeyState {
 
 impl KeyState {
     /// 记录按下；返回 `true` 表示这是「从未按下 → 按下」（长按重复返回 `false`）。
+    #[optimize(speed)]
     pub fn press(&mut self, vk: u8) -> bool {
         let (i, bit) = (vk as usize / 64, 1u64 << (vk % 64));
         let new = self.down[i] & bit == 0;
@@ -73,6 +75,7 @@ impl KeyState {
         new
     }
 
+    #[optimize(speed)]
     pub fn release(&mut self, vk: u8) {
         self.down[vk as usize / 64] &= !(1u64 << (vk % 64));
     }
@@ -89,6 +92,7 @@ impl KeyState {
         self.down.iter().any(|&w| w != 0)
     }
 
+    #[optimize(speed)]
     pub fn modifiers(&self) -> u8 {
         let mut m = 0;
         if self.is_down(VK_LCONTROL) || self.is_down(VK_RCONTROL) {
@@ -155,6 +159,7 @@ pub const SHORTCUTS: [Shortcut; 28] = [
 pub const SHORTCUT_COUNT: usize = SHORTCUTS.len();
 
 /// 命中的白名单下标。
+#[optimize(speed)]
 pub fn match_shortcut(mods: u8, vk: u8) -> Option<usize> {
     if mods == 0 {
         return None;

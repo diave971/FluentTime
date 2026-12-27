@@ -12,13 +12,14 @@ using Microsoft.UI.Reactor.Layout;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Pickers;
 using FluentTime.App.Components.Charts;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.Platform;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
@@ -30,21 +31,76 @@ internal sealed record ReportsPageProps(
     bool IsDark,
     string Kind,
     string? Anchor,
-    Action<string, string?> OnRouteStateChanged,
     Action<long, string, string?> OnOpenAppDetail,
-    Action<string> OnOpenDay);
+    Action<string> OnOpenDay,
+    bool IsActive = true,
+    int RouteNonce = 0,
+    int RefreshEpoch = 0);
 
 internal sealed class ReportsPage : Component<ReportsPageProps>
 {
-    private static readonly string[] ReportKindLabels = ["周报", "月报", "年度总结"];
+    private (int DataVersion, bool IsDark, string Kind, string? Anchor, int RouteNonce, int RefreshEpoch) _lastRendered;
+
+    protected override bool ShouldUpdate(ReportsPageProps? oldProps, ReportsPageProps? newProps)
+    {
+        if (newProps is null || !newProps.IsActive) return false;
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Kind, newProps.Anchor, newProps.RouteNonce, newProps.RefreshEpoch);
+    }
+    private readonly record struct ReportRouteKey(string Kind, string Anchor);
+    private readonly record struct SavedReportState(string Kind, string? Anchor);
+
+    private static readonly Dictionary<ReportRouteKey, SavedReportState> ReturnSnapshotCache = new();
+
+    private static string[] GetReportKindLabels() =>
+        [L10n.T("周报"), L10n.T("月报"), L10n.T("年度总结")];
+
+    internal static void ClearReturnSnapshots() => ReturnSnapshotCache.Clear();
+
+    private static void SaveReturnSnapshot(ReportRouteKey key, SavedReportState state)
+    {
+        if (ReturnSnapshotCache.Count >= 16 && !ReturnSnapshotCache.ContainsKey(key))
+        {
+            ReturnSnapshotCache.Clear();
+        }
+        ReturnSnapshotCache[key] = state;
+    }
+
+    private static bool TryConsumeReturnSnapshot(ReportRouteKey key, out SavedReportState state)
+    {
+        if (ReturnSnapshotCache.TryGetValue(key, out state))
+        {
+            ReturnSnapshotCache.Remove(key);
+            return true;
+        }
+        return false;
+    }
 
     public override Element Render()
     {
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Kind, Props.Anchor, Props.RouteNonce, Props.RefreshEpoch);
+
+        var routeKey = new ReportRouteKey(NormalizeKind(Props.Kind), Props.Anchor ?? string.Empty);
+        var restoredStateRef = UseRef<SavedReportState?>(null);
+        var restoredCheckedRef = UseRef(false);
+        if (!restoredCheckedRef.Current)
+        {
+            restoredCheckedRef.Current = true;
+            if (TryConsumeReturnSnapshot(routeKey, out var saved))
+            {
+                restoredStateRef.Current = saved;
+            }
+        }
+
+        var initialKind = restoredStateRef.Current?.Kind ?? routeKey.Kind;
+        var initialAnchor = restoredStateRef.Current is { } restored ? restored.Anchor : Props.Anchor;
+
+        var cachedReport = PageDataCache.TryGetReport(initialKind, initialAnchor, out var cacheFresh);
+
         // 所有 Hooks 严格位于顶部无条件调用
-        var (kind, setKind) = UseState(NormalizeKind(Props.Kind));
-        var (anchor, setAnchor) = UseState(Props.Anchor);
-        var (report, setReport) = UseState<ReportOverviewDto?>(null, threadSafe: true);
-        var (loading, setLoading) = UseState(true, threadSafe: true);
+        var (kind, setKind) = UseState(initialKind);
+        var (anchor, setAnchor) = UseState(initialAnchor);
+        var (report, setReport) = UseState<ReportOverviewDto?>(cachedReport, threadSafe: true);
+        var (loading, setLoading) = UseState(cachedReport is null, threadSafe: true);
         var (errorText, setErrorText) = UseState<string?>(null, threadSafe: true);
         var (maskPrivacy, setMaskPrivacy) = UseState(false);
         var (exporting, setExporting) = UseState(false, threadSafe: true);
@@ -53,11 +109,18 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
 
         var lastPropKindRef = UseRef(Props.Kind);
         var lastPropAnchorRef = UseRef(Props.Anchor);
+        var lastRouteNonceRef = UseRef(Props.RouteNonce);
+        var hasLoadedOnceRef = UseRef(false);
+        var initialCacheFreshRef = UseRef(cachedReport is not null && cacheFresh);
+        var loadedRequestRef = UseRef<(string Kind, string? Anchor)?>(
+            cachedReport is not null ? (initialKind, initialAnchor) : null);
         var cardRef = UseRef<Border?>(null);
+        var cardActionsRef = UseRef<Border?>(null);
+        var exportBusyRef = UseRef(false);
         var mountedRef = UseRef(true);
 
-        var isWide = UseBreakpoint(880);
-        var isMedium = UseBreakpoint(640);
+        var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
+        var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
 
         UseEffect(() =>
         {
@@ -68,7 +131,13 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         // 外部路由状态变化时同步本地 kind / anchor
         UseEffect(() =>
         {
-            if (!string.Equals(Props.Kind, lastPropKindRef.Current, StringComparison.Ordinal))
+            var routeForced = Props.RouteNonce != lastRouteNonceRef.Current;
+            if (routeForced)
+            {
+                lastRouteNonceRef.Current = Props.RouteNonce;
+            }
+
+            if (routeForced || !string.Equals(Props.Kind, lastPropKindRef.Current, StringComparison.Ordinal))
             {
                 lastPropKindRef.Current = Props.Kind;
                 var normalized = NormalizeKind(Props.Kind);
@@ -78,7 +147,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 }
             }
 
-            if (!string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
+            if (routeForced || !string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
             {
                 lastPropAnchorRef.Current = Props.Anchor;
                 if (!string.Equals(Props.Anchor, anchor, StringComparison.Ordinal))
@@ -86,10 +155,17 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     setAnchor(Props.Anchor);
                 }
             }
-        }, Props.Kind, Props.Anchor ?? string.Empty);
+        }, Props.Kind, Props.Anchor ?? string.Empty, Props.RouteNonce);
 
         UseEffect(() =>
         {
+            var isFirstEffect = !hasLoadedOnceRef.Current;
+            hasLoadedOnceRef.Current = true;
+            if (isFirstEffect && initialCacheFreshRef.Current && report is not null)
+            {
+                return () => { };
+            }
+
             var cts = new CancellationTokenSource();
             var disposed = false;
             var dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -115,23 +191,28 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 setLoading(true);
             }
 
+            var reqKind = kind;
+            var reqAnchor = anchor;
+
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    var res = await CoreBridge.GetReportAsync(kind, anchor, cts.Token).ConfigureAwait(false);
+                    var res = await CoreBridge.GetReportAsync(reqKind, reqAnchor, cts.Token).ConfigureAwait(false);
                     if (disposed || cts.IsCancellationRequested) return;
 
                     Dispatch(() =>
                     {
                         if (res.IsOk && res.Data is not null)
                         {
+                            loadedRequestRef.Current = (reqKind, reqAnchor);
+                            PageDataCache.SetReport(reqKind, reqAnchor, res.Data);
                             setReport(res.Data);
                             setErrorText(null);
                         }
                         else
                         {
-                            setErrorText(res.ErrorMessage ?? "无法生成周期报告");
+                            setErrorText(res.ErrorMessage ?? L10n.T("无法生成周期报告"));
                         }
                         setLoading(false);
                     });
@@ -156,9 +237,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 try { cts.Cancel(); } catch { }
                 cts.Dispose();
             };
-        }, kind, anchor ?? string.Empty, Props.DataVersion, refreshTick);
+        }, kind, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
 
-        var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
+        var pageInset = PageChrome.PageInset(isWide, isMedium);
         var kindIndex = kind switch
         {
             "month" => 1,
@@ -178,55 +259,107 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             {
                 setKind(next);
                 setAnchor(null);
-                Props.OnRouteStateChanged(next, null);
             }
         }
 
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var fallbackLatestEnd = LatestReportEndDate(kind, today);
+        var isCurrentReportMatch = report is not null
+            && loadedRequestRef.Current is { } loaded
+            && string.Equals(loaded.Kind, kind, StringComparison.Ordinal)
+            && string.Equals(loaded.Anchor ?? string.Empty, anchor ?? string.Empty, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(report.LastDay);
+        var effectiveLatestEnd = string.IsNullOrWhiteSpace(anchor)
+            && isCurrentReportMatch
+            && TryParseDayKey(report!.LastDay) is { } repLast
+            && repLast <= fallbackLatestEnd
+            ? repLast
+            : fallbackLatestEnd;
+        var selectedReportDate = TryParseDayKey(isCurrentReportMatch ? report!.LastDay : anchor) ?? effectiveLatestEnd;
+
         void StepPeriod(int direction)
         {
-            var baseKey = !string.IsNullOrWhiteSpace(report?.LastDay) ? report.LastDay : anchor;
-            var current = TryParseDayKey(baseKey) ?? DateOnly.FromDateTime(DateTime.Today);
             var nextDate = kind switch
             {
-                "month" => current.AddMonths(direction),
-                "year" => current.AddYears(direction),
-                _ => current.AddDays(direction * 7)
+                "month" => selectedReportDate.AddMonths(direction),
+                "year" => selectedReportDate.AddYears(direction),
+                _ => selectedReportDate.AddDays(direction * 7)
             };
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            var nextAnchor = direction > 0 && nextDate >= today
-                ? null
+            var nextAnchor = direction > 0
+                ? (string.Equals(kind, "year", StringComparison.Ordinal)
+                    ? (nextDate >= effectiveLatestEnd ? null : nextDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                    : PageChrome.NormalizePeriodAnchor(kind, nextDate, effectiveLatestEnd))
                 : nextDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             setAnchor(nextAnchor);
-            Props.OnRouteStateChanged(kind, nextAnchor);
         }
+
+        Action<DateOnly>? selectDateHandler = string.Equals(kind, "year", StringComparison.Ordinal)
+            ? null
+            : picked => setAnchor(PageChrome.NormalizePeriodAnchor(kind, picked, effectiveLatestEnd));
 
         void GoLatest()
         {
             setAnchor(null);
-            Props.OnRouteStateChanged(kind, null);
+        }
+
+        void OpenAppDetail(long appId, string detailMode, string? detailAnchor)
+        {
+            SaveReturnSnapshot(routeKey, new SavedReportState(kind, anchor));
+            Props.OnOpenAppDetail(appId, detailMode, detailAnchor);
+        }
+
+        void OpenDay(string dayKey)
+        {
+            SaveReturnSnapshot(routeKey, new SavedReportState(kind, anchor));
+            Props.OnOpenDay(dayKey);
         }
 
         void RefreshNow() => setRefreshTick(refreshTick + 1);
 
         async Task ExportCardPngAsync()
         {
-            if (exporting || cardRef.Current is not UIElement targetEl) return;
-            setExporting(true);
-            setExportNotice(null);
+            if (exporting || exportBusyRef.Current || cardRef.Current is not UIElement targetEl) return;
+            exportBusyRef.Current = true;
 
             try
             {
-                var rtb = new RenderTargetBitmap();
-                await rtb.RenderAsync(targetEl);
-                var pixelBuf = await rtb.GetPixelsAsync();
-                var pixels = pixelBuf.ToArray();
+                // 离屏抓取位图前瞬时将卡片右上角操作组置为透明（零布局重排抖动），抓取完毕立即还原
+                var actionsEl = cardActionsRef.Current;
+                var prevOpacity = actionsEl?.Opacity ?? 1.0;
+                if (actionsEl is not null)
+                {
+                    actionsEl.Opacity = 0.0;
+                }
+
+                RenderTargetBitmap rtb;
+                byte[] pixels;
+                try
+                {
+                    rtb = new RenderTargetBitmap();
+                    await rtb.RenderAsync(targetEl);
+                    var pixelBuf = await rtb.GetPixelsAsync();
+                    pixels = pixelBuf.ToArray();
+                }
+                finally
+                {
+                    if (actionsEl is not null)
+                    {
+                        actionsEl.Opacity = prevOpacity;
+                    }
+                }
+
+                if (mountedRef.Current)
+                {
+                    setExporting(true);
+                    setExportNotice(null);
+                }
 
                 var picker = new FileSavePicker
                 {
                     SuggestedStartLocation = PickerLocationId.PicturesLibrary,
                     SuggestedFileName = BuildExportFileName(kind, report, maskPrivacy)
                 };
-                picker.FileTypeChoices.Add("PNG 图片", [".png"]);
+                picker.FileTypeChoices.Add(L10n.T("PNG 图片"), [".png"]);
 
                 if (SingleInstanceGuard.TryGetPrimaryHwnd(out var hwnd))
                 {
@@ -236,7 +369,6 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 var file = await picker.PickSaveFileAsync();
                 if (file is null)
                 {
-                    setExporting(false);
                     return;
                 }
 
@@ -254,18 +386,19 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
 
                 if (mountedRef.Current)
                 {
-                    setExportNotice($"报告长图已导出至：{file.Path}");
+                    setExportNotice(L10n.F("报告长图已导出至：{0}", file.Path));
                 }
             }
             catch (Exception ex)
             {
                 if (mountedRef.Current)
                 {
-                    setExportNotice($"导出图片失败：{ex.Message}");
+                    setExportNotice(L10n.F("导出图片失败：{0}", ex.Message));
                 }
             }
             finally
             {
+                exportBusyRef.Current = false;
                 if (mountedRef.Current)
                 {
                     setExporting(false);
@@ -274,136 +407,41 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         }
 
         var canGoNext = !string.IsNullOrWhiteSpace(anchor);
+        var rangeLabel = ResolveToolbarRangeLabel(kind, anchor, report, loadedRequestRef.Current);
 
-        // 顶部页头：28px SemiBold 标题 + 等高对齐的脱敏开关与导出 PNG 按钮
-        var titleBlock = VStack(4,
-            Title("周期报告")
-                .HeadingLevel(AutomationHeadingLevel.Level1),
-            Caption("本地汇总周报、月报与年度回顾，支持一键隐私脱敏后导出分享")
-                .Foreground(Theme.SecondaryText));
-
-        var privacyPill = Border(
-            HStack(8,
-                FluentSystemIcons.Glyph(
-                    maskPrivacy ? FluentSystemIcons.EyeOff : FluentSystemIcons.Eye,
-                    size: 14,
-                    foreground: maskPrivacy ? Theme.AccentText : Theme.SecondaryText)
-                    .VAlign(VerticalAlignment.Center),
-                Caption("分享脱敏")
-                    .Foreground(Theme.PrimaryText)
-                    .VAlign(VerticalAlignment.Center),
-                ToggleSwitch(maskPrivacy, setMaskPrivacy, onContent: "", offContent: "")
-                    .MinWidth(0)
-                    .Width(42)
-                    .VAlign(VerticalAlignment.Center)
-                    .AutomationName("分享脱敏（隐藏应用名与图标）")
-            ).VAlign(VerticalAlignment.Center)
-        )
-        .MinHeight(36)
-        .Background(UsageCharts.CardBackground)
-        .WithBorder(UsageCharts.CardStroke, 1)
-        .CornerRadius(4)
-        .Padding(12, 4, 8, 4)
-        .VAlign(VerticalAlignment.Center)
-        .ToolTip("开启后隐藏所有真实应用名称与图标，安全截图或导出分享");
-
-        var exportButton = Button(
-            HStack(8,
-                FluentSystemIcons.Glyph(FluentSystemIcons.Share, size: 14),
-                TextBlock(exporting ? "正在导出…" : "导出 PNG").VAlign(VerticalAlignment.Center)),
-            () => _ = ExportCardPngAsync())
-            .AccentButton()
-            .MinHeight(36)
-            .Padding(16, 4, 16, 4)
-            .VAlign(VerticalAlignment.Center)
-            .IsEnabled(!exporting && report is { HasData: true })
-            .AutomationName("导出当前报告为 PNG 图片");
-
-        var toolbarRight = (FlexRow(privacyPill, exportButton) with
-        {
-            Wrap = FlexWrap.Wrap,
-            ColumnGap = 8,
-            RowGap = 8,
-            AlignItems = FlexAlign.Center
-        });
-
-        Element headerTop = isWide
-            ? (Grid(
-                columns: [GridSize.Star(), GridSize.Auto],
-                rows: [GridSize.Auto],
-                titleBlock.Grid(column: 0).VAlign(VerticalAlignment.Center),
-                toolbarRight.Grid(column: 1).HAlign(HorizontalAlignment.Right).VAlign(VerticalAlignment.Center)) with
-            {
-                ColumnSpacing = 16
-            })
-            : VStack(12, titleBlock, toolbarRight);
-
-        var kindSwitch = UsageCharts.SegmentedSwitch(
-            ReportKindLabels,
-            kindIndex,
-            SwitchKind,
-            keyPrefix: "rep-kind")
-            .VAlign(VerticalAlignment.Center);
-
-        var periodStepper = HStack(4,
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronLeft, size: 14), () => StepPeriod(-1))
-                .SubtleButton().Size(32, 32).Padding(0).ToolTip("上一期").AutomationName("上一期"),
-            Border(
-                BodyStrong(report?.Title ?? "周期报告")
-                    .Set(SetTabularNumerals)
-                    .HAlign(HorizontalAlignment.Center)
-                    .VAlign(VerticalAlignment.Center)
-            )
-            .MinWidth(164)
-            .MinHeight(32)
-            .Padding(12, 4, 12, 4)
-            .CornerRadius(4)
-            .Background(Theme.SubtleFill)
-            .WithBorder(UsageCharts.CardStroke, 1)
-            .VAlign(VerticalAlignment.Center),
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 14), () => StepPeriod(1))
-                .SubtleButton().Size(32, 32).Padding(0).IsEnabled(canGoNext).ToolTip("下一期").AutomationName("下一期"),
-            Button("最近一期", GoLatest)
-                .MinHeight(32)
-                .Padding(12, 4, 12, 4)
-                .Margin(4, 0, 0, 0)
-                .IsEnabled(canGoNext)
-                .AutomationName("回到最近一期"),
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 14), RefreshNow)
-                .SubtleButton().Size(32, 32).Padding(0).ToolTip("刷新报告").AutomationName("刷新报告")
-        ).VAlign(VerticalAlignment.Center);
-
-        Element periodNavRow = isWide
-            ? (Grid(
-                columns: [GridSize.Star(), GridSize.Auto],
-                rows: [GridSize.Auto],
-                kindSwitch.Grid(column: 0).HAlign(HorizontalAlignment.Left).VAlign(VerticalAlignment.Center),
-                periodStepper.Grid(column: 1).HAlign(HorizontalAlignment.Right).VAlign(VerticalAlignment.Center)) with
-            {
-                ColumnSpacing = 12
-            })
-            : (FlexRow(kindSwitch, periodStepper) with
-            {
-                Wrap = FlexWrap.Wrap,
-                ColumnGap = 12,
-                RowGap = 8,
-                AlignItems = FlexAlign.Center
-            });
-
-        var bodyChildren = new List<Element>
-        {
-            VStack(12, headerTop, periodNavRow).WithKey("rep-header")
-        };
+        // 顶部页头：与全站统计与洞察页面统一的单行无框 PeriodToolbar
+        var headerSection = PageChrome.PageHeader(
+            L10n.T("周期报告"),
+            L10n.T("本地汇总周报、月报与年度回顾，支持一键隐私脱敏后导出分享"),
+            trailing: PageChrome.PeriodToolbar(
+                kind,
+                kindIndex,
+                rangeLabel,
+                canGoNext,
+                SwitchKind,
+                StepPeriod,
+                GoLatest,
+                RefreshNow,
+                keyPrefix: "rep-kind",
+                refreshTooltip: L10n.T("刷新报告"),
+                refreshAutomationName: L10n.T("刷新报告"),
+                modeLabels: GetReportKindLabels(),
+                backTodayLabelOverride: L10n.T("最近一期"),
+                selectedDate: selectedReportDate,
+                maxDate: effectiveLatestEnd,
+                onSelectDate: selectDateHandler),
+            isWide: isWide);
+        var bodyChildren = new List<Element>();
 
         if (!string.IsNullOrWhiteSpace(errorText))
         {
             bodyChildren.Add(
-                (InfoBar("生成报告失败", errorText) with
+                (InfoBar(L10n.T("生成报告失败"), errorText) with
                 {
                     IsOpen = true,
                     IsClosable = true,
                     Severity = InfoBarSeverity.Warning,
-                    ActionButtonContent = "重试",
+                    ActionButtonContent = L10n.T("重试"),
                     OnActionButtonClick = RefreshNow,
                     OnClosed = () => setErrorText(null)
                 })
@@ -413,7 +451,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         if (!string.IsNullOrWhiteSpace(exportNotice))
         {
             bodyChildren.Add(
-                (InfoBar("报告导出", exportNotice) with
+                (InfoBar(L10n.T("报告导出"), exportNotice) with
                 {
                     IsOpen = true,
                     IsClosable = true,
@@ -426,25 +464,20 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         if (loading && report is null)
         {
             bodyChildren.Add(
-                VStack(12,
-                    ProgressRing().Size(32, 32).HAlign(HorizontalAlignment.Center),
-                    Body("正在整理周期报告…").Foreground(Theme.SecondaryText).HAlign(HorizontalAlignment.Center)
-                )
-                .HAlign(HorizontalAlignment.Center)
-                .Margin(0, 72, 0, 0)
-                .WithKey("rep-loading"));
+                PageChrome.PageLoadingState(L10n.T("正在整理周期报告…"))
+                    .WithKey("rep-loading"));
         }
         else if (report is not null)
         {
-            if (kind == "year" && !report.YearOpen && !report.HasData)
+            if (report.Kind == "year" && !report.YearOpen && !report.HasData)
             {
                 bodyChildren.Add(
                     UsageCharts.SwissCard(
                         VStack(12,
                             FluentSystemIcons.Glyph(FluentSystemIcons.Calendar, size: 28, foreground: Theme.AccentText)
                                 .HAlign(HorizontalAlignment.Left),
-                            BodyStrong("年度总结将于年末开放").FontSize(16).Foreground(Theme.PrimaryText),
-                            Body("当前年度尚在记录中，你可先查看每周与每月的周期报告。")
+                            BodyStrong(L10n.T("年度总结将于年末开放")).FontSize(16).Foreground(Theme.PrimaryText),
+                            Body(L10n.T("当前年度尚在记录中，你可先查看每周与每月的周期报告。"))
                                 .TextWrapping(TextWrapping.WrapWholeWords)
                                 .Foreground(Theme.SecondaryText)
                         ))
@@ -457,8 +490,8 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                         VStack(12,
                             FluentSystemIcons.Glyph(FluentSystemIcons.DataBarVertical, size: 28, foreground: Theme.SecondaryText)
                                 .HAlign(HorizontalAlignment.Left),
-                            BodyStrong("该周期暂无使用记录").FontSize(16).Foreground(Theme.PrimaryText),
-                            Body($"{report.FirstDay} 至 {report.LastDay} 期间尚未记录到活跃屏幕时间，请切换其他周期查看。")
+                            BodyStrong(L10n.T("该周期暂无使用记录")).FontSize(16).Foreground(Theme.PrimaryText),
+                            Body(L10n.F("{0} 至 {1} 期间尚未记录到活跃屏幕时间，请切换其他周期查看。", report.FirstDay, report.LastDay))
                                 .TextWrapping(TextWrapping.WrapWholeWords)
                                 .Foreground(Theme.SecondaryText)
                         ))
@@ -466,27 +499,47 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             }
             else
             {
-                bodyChildren.Add(RenderExportableReportCard(report, maskPrivacy, isWide, isMedium, cardRef)
+                bodyChildren.Add(RenderExportableReportCard(
+                        report,
+                        maskPrivacy,
+                        exporting,
+                        isWide,
+                        isMedium,
+                        cardRef,
+                        cardActionsRef,
+                        () => setMaskPrivacy(!maskPrivacy),
+                        () => _ = ExportCardPngAsync(),
+                        OpenAppDetail,
+                        OpenDay)
                     .WithKey("rep-canvas-card"));
             }
         }
 
         return ScrollViewer(
-            (FlexColumn(bodyChildren.ToArray()) with { RowGap = 16 })
-                .FlexPadding(pageInset, 24, pageInset, 36)
+            PageChrome.PageLayout(
+                pageInset,
+                headerSection,
+                isReady: report is not null || !string.IsNullOrWhiteSpace(errorText),
+                bodyChildren)
         )
         .Landmark(AutomationLandmarkType.Main)
-        .Set(ConfigureVerticalScroll);
+        .Set(PageChrome.ConfigureVerticalScroll);
     }
 
     private Element RenderExportableReportCard(
         ReportOverviewDto rep,
         bool maskPrivacy,
+        bool exporting,
         bool isWide,
         bool isMedium,
-        Ref<Border?> cardRef)
+        Ref<Border?> cardRef,
+        Ref<Border?> cardActionsRef,
+        Action onToggleMask,
+        Action onExportPng,
+        Action<long, string, string?> onOpenAppDetail,
+        Action<string> onOpenDay)
     {
-        // 1. 报告头部抬头（严格左缘 x=0）
+        // 1. 报告头部抬头（左侧周期元信息 + 右上角卡片级操作：分享脱敏 & 导出 PNG）
         var headerBadges = new List<Element>
         {
             Border(Caption($"{rep.FirstDay} – {rep.LastDay}").Set(SetTabularNumerals).Foreground(Theme.SecondaryText))
@@ -501,7 +554,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 Border(
                     HStack(4,
                         FluentSystemIcons.Glyph(FluentSystemIcons.Shield, size: 12, foreground: Theme.AccentText),
-                        Caption("已脱敏隐藏应用信息").Foreground(Theme.AccentText)))
+                        Caption(L10n.T("已脱敏隐藏应用信息")).Foreground(Theme.AccentText)))
                     .Background(Theme.SubtleFill)
                     .WithBorder(UsageCharts.CardStroke, 1)
                     .CornerRadius(4)
@@ -512,7 +565,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             headerBadges.Add(deltaBadge);
         }
 
-        var reportHeader = VStack(8,
+        var reportHeaderInfo = VStack(8,
             HStack(8,
                 FluentSystemIcons.Glyph(FluentSystemIcons.DataBarVerticalFilled, size: 20, foreground: Theme.AccentText),
                 Subtitle(rep.Title).Foreground(Theme.PrimaryText)
@@ -524,6 +577,64 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     .Foreground(Theme.SecondaryText)
                 : Empty()
         );
+
+        var privacyButton = PageChrome.GlyphTextButton(
+                maskPrivacy ? FluentSystemIcons.EyeOff : FluentSystemIcons.Eye,
+                maskPrivacy ? L10n.T("已开启脱敏") : L10n.T("分享脱敏"),
+                onToggleMask,
+                iconSize: 14,
+                fontSize: 14,
+                spacing: 6,
+                filled: maskPrivacy)
+            .SubtleButton()
+            .MinHeight(32)
+            .Padding(10, 4, 10, 4)
+            .CornerRadius(4)
+            .Background(maskPrivacy ? Theme.SubtleFill : FluentThemeResources.SubtleTransparent)
+            .Foreground(maskPrivacy ? Theme.AccentText : Theme.PrimaryText)
+            .WithBorder(maskPrivacy ? Theme.Accent : FluentThemeResources.SubtleTransparent, 1)
+            .VAlign(VerticalAlignment.Center)
+            .ToolTip(L10n.T("开启后隐藏所有真实应用名称与图标，安全截图或导出分享"))
+            .AutomationName(maskPrivacy ? L10n.T("已开启分享脱敏，点击关闭") : L10n.T("分享脱敏（隐藏应用名与图标）"))
+            .WithKey("rep-card-mask");
+
+        var exportButton = PageChrome.GlyphTextButton(
+                FluentSystemIcons.Share,
+                exporting ? L10n.T("正在导出…") : L10n.T("导出 PNG"),
+                onExportPng,
+                iconSize: 14,
+                fontSize: 14,
+                spacing: 6)
+            .AccentButton()
+            .MinHeight(32)
+            .Padding(12, 4, 12, 4)
+            .VAlign(VerticalAlignment.Center)
+            .IsEnabled(!exporting)
+            .ToolTip(L10n.T("将当前报告卡片导出为 PNG 图片"))
+            .AutomationName(L10n.T("导出当前报告为 PNG 图片"))
+            .WithKey("rep-card-export");
+
+        var cardActions = Border(
+                HStack(6, privacyButton, exportButton)
+                    .VAlign(VerticalAlignment.Center))
+            .Set(b => cardActionsRef.Current = b)
+            .OnUnmount(_ => cardActionsRef.Current = null);
+
+        Element reportHeader = isMedium
+            ? (Grid(
+                columns: [GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto],
+                reportHeaderInfo.Grid(column: 0),
+                cardActions
+                    .HAlign(HorizontalAlignment.Right)
+                    .VAlign(VerticalAlignment.Top)
+                    .Grid(column: 1)) with
+            {
+                ColumnSpacing = 16
+            })
+            : VStack(12,
+                reportHeaderInfo,
+                cardActions.HAlign(HorizontalAlignment.Left));
 
         // 2. 4 列大数字（严格左缘 x=0，自适应字号避免长中文时长截断 + 垂直细分隔线）
         Element StatCol(string label, string val, string sub, string key)
@@ -548,17 +659,17 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             ).Padding(0, 4, 0, 4).WithKey(key);
         }
 
-        var s0 = StatCol("屏幕总时长", rep.TotalDurationText, $"活跃 {rep.ActiveDays} 天", "rs-0");
-        var s1 = StatCol("日均活跃", rep.DailyAvgText, "周期内有记录天数均值", "rs-1");
+        var s0 = StatCol(L10n.T("屏幕总时长"), rep.TotalDurationText, L10n.F("活跃 {0} 天", rep.ActiveDays), "rs-0");
+        var s1 = StatCol(L10n.T("日均活跃"), rep.DailyAvgText, L10n.T("周期内有记录天数均值"), "rs-1");
         var s2 = StatCol(
-            "键盘按键",
+            L10n.T("键盘按键"),
             rep.Input.KeysText,
-            rep.TopKeyLabel is not null ? $"最常按键：{rep.TopKeyLabel}" : "仅计数，不记录内容",
+            rep.TopKeyLabel is not null ? L10n.F("最常按键：{0}", rep.TopKeyLabel) : L10n.T("仅计数，不记录内容"),
             "rs-2");
         var s3 = StatCol(
-            "鼠标交互",
-            $"{rep.Input.ClicksText} 点击",
-            $"鼠标里程 {rep.Input.MouseDistanceText}",
+            L10n.T("鼠标交互"),
+            L10n.F("{0} 点击", rep.Input.ClicksText),
+            L10n.F("鼠标里程 {0}", rep.Input.MouseDistanceText),
             "rs-3");
 
         Element VerticalRule(string key) =>
@@ -606,7 +717,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         {
             highlights.Add(HighlightTile(
                 FluentSystemIcons.Calendar,
-                "最活跃的一天",
+                L10n.T("最活跃的一天"),
                 rep.BusiestDayDuration ?? "—",
                 rep.BusiestDayLabel!,
                 "hl-busy"));
@@ -614,10 +725,10 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
 
         if (!string.IsNullOrWhiteSpace(rep.LongestFocusDuration))
         {
-            var appLabel = maskPrivacy ? "常用应用 A" : (rep.LongestFocusApp ?? "单应用");
+            var appLabel = maskPrivacy ? L10n.F("常用应用 {0}", 'A') : (rep.LongestFocusApp ?? L10n.T("单应用"));
             highlights.Add(HighlightTile(
                 FluentSystemIcons.Timer,
-                "最长连续专注",
+                L10n.T("最长连续专注"),
                 rep.LongestFocusDuration!,
                 appLabel,
                 "hl-focus"));
@@ -630,9 +741,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     VStack(8,
                         HStack(6,
                             FluentSystemIcons.Glyph(FluentSystemIcons.Keyboard, size: 14, foreground: Theme.AccentText),
-                            Caption("高频快捷键").Foreground(Theme.SecondaryText)),
+                            Caption(L10n.T("高频快捷键")).Foreground(Theme.SecondaryText)),
                         UsageCharts.ShortcutKeyCapCombo(rep.TopShortcutCombo!),
-                        Caption($"{rep.TopShortcutCountText ?? ""} 次")
+                        Caption(L10n.F("{0} 次", rep.TopShortcutCountText ?? ""))
                             .Set(SetTabularNumerals)
                             .Foreground(Theme.TertiaryText)
                     )
@@ -649,9 +760,9 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         {
             highlights.Add(HighlightTile(
                 FluentSystemIcons.WeatherMoon,
-                "最晚活跃时间",
+                L10n.T("最晚活跃时间"),
                 rep.LatestUseLabel!,
-                "本周期最晚使用记录",
+                L10n.T("本周期最晚使用记录"),
                 "hl-late"));
         }
 
@@ -673,11 +784,11 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         // 4. 周期趋势柱图（16px SemiBold 标题，左缘 x=0）
         var trendBlock = rep.Daily.Count > 0
             ? VStack(12,
-                UsageCharts.SwissSectionHeader(rep.Kind == "year" ? "年度活跃分布" : "周期每日趋势"),
+                UsageCharts.SwissSectionHeader(rep.Kind == "year" ? L10n.T("年度活跃分布") : L10n.T("周期每日趋势")),
                 UsageCharts.WeekBarChart(
                     rep.Daily,
                     maxBarHeight: 132,
-                    onSelectDay: maskPrivacy ? null : Props.OnOpenDay))
+                    onSelectDay: maskPrivacy ? null : onOpenDay))
             : null;
 
         // 5. Top 应用排行（定宽瑞士表列，严格对齐左缘 x=0 与右缘）
@@ -685,7 +796,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         for (var i = 0; i < Math.Min(6, rep.TopApps.Count); i++)
         {
             var app = rep.TopApps[i];
-            var alias = $"常用应用 {(char)('A' + i)}";
+            var alias = L10n.F("常用应用 {0}", (char)('A' + i));
             var displayName = maskPrivacy ? alias : app.Name;
             var pctText = $"{Math.Round(app.Share * 100, 1):0.#}%";
             var share = Math.Clamp(app.Share, 0.02, 1.0);
@@ -717,7 +828,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 VStack(4,
                     HStack(6,
                         BodyStrong(displayName).TextTrimming(TextTrimming.CharacterEllipsis),
-                        UsageCharts.CategoryPill(app.Category)
+                        UsageCharts.CategoryPill(string.IsNullOrWhiteSpace(app.Category) ? L10n.Category("其他") : L10n.Category(app.Category))
                     ),
                     bar
                 ).VAlign(VerticalAlignment.Center).Grid(column: 2),
@@ -741,13 +852,13 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             var detailMode = rep.Kind == "month" ? "month" : "week";
             Element rowEl = maskPrivacy
                 ? Border(rowContent).Padding(0, 8, 0, 8)
-                : Button(rowContent, () => Props.OnOpenAppDetail(capturedId, detailMode, rep.LastDay))
+                : Button(rowContent, () => onOpenAppDetail(capturedId, detailMode, rep.LastDay))
                     .SubtleButton()
                     .Padding(8, 8, 8, 8)
                     .Margin(-8, 0, -8, 0)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
-                    .AutomationName($"第 {i + 1} 名：{displayName}，{app.DurationText}，占比 {pctText}，点击查看应用详情");
+                    .AutomationName(L10n.F("第 {0} 名：{1}，{2}，占比 {3}，点击查看应用详情", i + 1, displayName, app.DurationText, pctText));
 
             topAppRows.Add(rowEl.WithKey($"rep-app-{i}-{app.AppId}"));
         }
@@ -755,8 +866,8 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         var footerBrand = Grid(
             columns: [GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
-            Caption("FluentTime · 本地离线屏幕使用时间统计").Foreground(Theme.TertiaryText).Grid(column: 0),
-            Caption(!string.IsNullOrWhiteSpace(rep.MouseLine) ? rep.MouseLine : "零云端上传 · 仅本机记录")
+            Caption(L10n.T("FluentTime · 本地离线屏幕使用时间统计")).Foreground(Theme.TertiaryText).Grid(column: 0),
+            Caption(!string.IsNullOrWhiteSpace(rep.MouseLine) ? rep.MouseLine : L10n.T("零云端上传 · 仅本机记录"))
                 .Foreground(Theme.TertiaryText)
                 .Grid(column: 1))
             .Margin(0, 4, 0, 0);
@@ -781,7 +892,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         if (topAppRows.Count > 0)
         {
             cardItems.Add(VStack(12,
-                UsageCharts.SwissSectionHeader(maskPrivacy ? "高频应用构成（已脱敏）" : "高频应用构成"),
+                UsageCharts.SwissSectionHeader(maskPrivacy ? L10n.T("高频应用构成（已脱敏）") : L10n.T("高频应用构成")),
                 VStack(2, topAppRows.ToArray())));
         }
 
@@ -819,7 +930,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         .WithKey(key);
 
     private static string SanitizeSummaryLine(ReportOverviewDto rep) =>
-        $"本周期累计屏幕活跃 {rep.TotalDurationText}，活跃 {rep.ActiveDays} 天，日均 {rep.DailyAvgText}，共敲击键盘 {rep.Input.KeysText} 次。";
+        L10n.F("本周期累计屏幕活跃 {0}，活跃 {1} 天，日均 {2}，共敲击键盘 {3} 次。", rep.TotalDurationText, rep.ActiveDays, rep.DailyAvgText, rep.Input.KeysText);
 
     private static string BuildExportFileName(string kind, ReportOverviewDto? rep, bool masked)
     {
@@ -828,16 +939,8 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         return $"FluentTime-{kind}-{range}{suffix}";
     }
 
-    private static void ConfigureVerticalScroll(ScrollViewer sv)
-    {
-        sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        sv.HorizontalScrollMode = ScrollMode.Disabled;
-        sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-    }
-
     private static void SetTabularNumerals(TextBlock tb) =>
-        Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
+        PageChrome.SetTabularNumerals(tb);
 
     private static string NormalizeKind(string? raw) => raw switch
     {
@@ -845,6 +948,56 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
         "year" => "year",
         _ => "week"
     };
+
+    private static DateOnly LatestReportEndDate(string kind, DateOnly today)
+    {
+        return kind switch
+        {
+            "month" => new DateOnly(today.Year, today.Month, 1).AddDays(-1),
+            "year" => new DateOnly(today.Year, 1, 1),
+            _ =>
+                // 上一完整自然周的周日（todayMonday - 1 天）
+                today.AddDays(-(((int)today.DayOfWeek + 6) % 7) - 1)
+        };
+    }
+
+    private static string ResolveToolbarRangeLabel(
+        string kind,
+        string? anchor,
+        ReportOverviewDto? report,
+        (string Kind, string? Anchor)? loadedRequest)
+    {
+        if (report is not null
+            && loadedRequest is { } loaded
+            && string.Equals(loaded.Kind, kind, StringComparison.Ordinal)
+            && string.Equals(loaded.Anchor ?? string.Empty, anchor ?? string.Empty, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(report.Title))
+        {
+            return report.Title;
+        }
+
+        if (PageDataCache.TryGetReport(kind, anchor) is { } cached && !string.IsNullOrWhiteSpace(cached.Title))
+        {
+            return cached.Title;
+        }
+
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var target = TryParseDayKey(anchor) ?? LatestReportEndDate(kind, today);
+
+        return kind switch
+        {
+            "month" => L10n.F("{0} 年 {1} 月", target.Year, target.Month),
+            "year" => L10n.F("{0} 年度总结", target.Year),
+            _ => FormatWeekRange(target)
+        };
+    }
+
+    private static string FormatWeekRange(DateOnly date)
+    {
+        var mon = date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
+        var sun = mon.AddDays(6);
+        return L10n.F("{0} 月 {1} 日 – {2} 月 {3} 日", mon.Month, mon.Day, sun.Month, sun.Day);
+    }
 
     private static DateOnly? TryParseDayKey(string? key) =>
         !string.IsNullOrWhiteSpace(key)

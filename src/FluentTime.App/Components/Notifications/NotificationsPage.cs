@@ -13,7 +13,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Windows.System;
 using FluentTime.App.Components.Charts;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.State;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
@@ -27,10 +29,29 @@ internal sealed record NotificationsPageProps(
     Action OnOpenSettings,
     Action<long> OnOpenAppDetail,
     string? TargetSection = null,
-    int HighlightNonce = 0);
+    int HighlightNonce = 0,
+    DaemonStatusDto? FallbackDaemon = null,
+    bool IsActive = true,
+    int RefreshEpoch = 0);
 
 internal sealed class NotificationsPage : Component<NotificationsPageProps>
 {
+    private (int DataVersion, bool IsDark, string? TargetSection, int HighlightNonce, int RefreshEpoch, bool? FallbackRunning, bool? FallbackPaused) _lastRendered;
+    private bool _hasOpenConfirm;
+
+    protected override bool ShouldUpdate(NotificationsPageProps? oldProps, NotificationsPageProps? newProps)
+    {
+        if (newProps is null) return false;
+        if (!newProps.IsActive) return _hasOpenConfirm;
+        return _lastRendered != (
+            newProps.DataVersion,
+            newProps.IsDark,
+            newProps.TargetSection,
+            newProps.HighlightNonce,
+            newProps.RefreshEpoch,
+            newProps.FallbackDaemon?.Running,
+            newProps.FallbackDaemon?.Paused);
+    }
     private sealed record NoticeBanner(
         InfoBarSeverity Severity,
         string Title,
@@ -38,7 +59,6 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
     private sealed record MinutesOption(uint Minutes, string Label);
     private sealed record TimeOption(string Value, string Label);
-    private sealed record CategoryFilter(string Key, string Label);
 
     private static readonly uint[] PresetSedentaryMinutes = [30, 45, 50, 60, 90, 120];
     private static readonly uint[] PresetBreakMinutes = [3, 5, 10, 15, 20];
@@ -58,17 +78,10 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         "20:00", "20:30", "21:00", "21:30", "22:00", "22:30", "23:00"
     ];
 
-    private static readonly CategoryFilter[] HistoryFilters =
-    [
-        new("all", "全部"),
-        new("health", "健康"),
-        new("app_limit", "限额"),
-        new("ritual", "汇总"),
-        new("milestone", "里程碑"),
-    ];
+    private static readonly string[] HistoryFilterKeys = ["all", "health", "app_limit", "ritual", "milestone"];
 
-    private static readonly string[] HistoryFilterLabels =
-        HistoryFilters.Select(f => f.Label).ToArray();
+    private static string[] GetHistoryFilterLabels() =>
+        [L10n.T("全部"), L10n.T("健康"), L10n.T("限额"), L10n.T("汇总"), L10n.T("里程碑")];
 
     private static readonly IReadOnlySet<string> EmptyExpandedRules =
         new HashSet<string>(StringComparer.Ordinal);
@@ -82,8 +95,18 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
     public override Element Render()
     {
+        _lastRendered = (
+            Props.DataVersion,
+            Props.IsDark,
+            Props.TargetSection,
+            Props.HighlightNonce,
+            Props.RefreshEpoch,
+            Props.FallbackDaemon?.Running,
+            Props.FallbackDaemon?.Paused);
+
         // 所有 Hooks 严格位于顶部无条件调用
-        var (overview, setOverview) = UseState<NotificationsOverviewDto?>(null, threadSafe: true);
+        var cachedOverview = PageDataCache.GetNotifications(out var cacheFresh) is { } cached ? CloneOverview(cached) : null;
+        var (overview, setOverview) = UseState<NotificationsOverviewDto?>(cachedOverview, threadSafe: true);
         var (loadError, setLoadError) = UseState<string?>(null, threadSafe: true);
         var (reloadTick, setReloadTick) = UseState(0);
         var (isBusy, setIsBusy) = UseState(false, threadSafe: true);
@@ -99,12 +122,25 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var (confirmClearHistory, setConfirmClearHistory) = UseState(false, threadSafe: true);
         var (highlightedSection, setHighlightedSection) = UseState<string?>(null);
         var sectionRefs = UseRef(new Dictionary<string, FrameworkElement>(StringComparer.Ordinal));
+        var saveGateRef = UseRef(new SemaphoreSlim(1, 1));
+        var hasLoadedOnceRef = UseRef(false);
+        var initialCacheFreshRef = UseRef(cachedOverview is not null && cacheFresh);
         var mountedRef = UseRef(true);
 
+        _hasOpenConfirm = confirmClearHistory;
+
         var isTwoCol = UseBreakpoint(980);
-        var isWide = UseBreakpoint(880);
-        var isMedium = UseBreakpoint(640);
+        var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
+        var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
         var reducedMotion = UseReducedMotion();
+
+        UseEffect(() =>
+        {
+            if (!Props.IsActive && confirmClearHistory)
+            {
+                setConfirmClearHistory(false);
+            }
+        }, Props.IsActive);
 
         UseEffect(() =>
         {
@@ -129,7 +165,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                         el.StartBringIntoView(new BringIntoViewOptions
                         {
                             VerticalAlignmentRatio = 0.35,
-                            AnimationDesired = !reducedMotion
+                            AnimationDesired = !PageChrome.ShouldReduceMotion(reducedMotion)
                         });
                     }
                     catch { }
@@ -153,6 +189,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
         UseEffect(() =>
         {
+            var isFirstEffect = !hasLoadedOnceRef.Current;
+            hasLoadedOnceRef.Current = true;
+            if (isFirstEffect && initialCacheFreshRef.Current && overview is not null)
+            {
+                return () => { };
+            }
+
             var cts = new CancellationTokenSource();
             var ct = cts.Token;
 
@@ -165,12 +208,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
                     if (res.IsOk && res.Data is not null)
                     {
+                        PageDataCache.SetNotifications(CloneOverview(res.Data));
                         setOverview(CloneOverview(res.Data));
                         setLoadError(null);
                     }
                     else
                     {
-                        setLoadError(res.ErrorMessage ?? "无法读取提醒与通知配置");
+                        setLoadError(res.ErrorMessage ?? L10n.T("无法读取提醒与通知配置"));
                     }
                 }
                 catch (OperationCanceledException) { }
@@ -178,7 +222,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 {
                     if (!ct.IsCancellationRequested && mountedRef.Current)
                     {
-                        setLoadError($"加载提醒配置时发生异常：{ex.Message}");
+                        setLoadError(L10n.F("加载提醒配置时发生异常：{0}", ex.Message));
                     }
                 }
             }
@@ -190,7 +234,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 cts.Cancel();
                 cts.Dispose();
             };
-        }, Props.DataVersion, reloadTick);
+        }, Props.DataVersion, Props.RefreshEpoch, reloadTick);
 
         // ── 异步操作（严格不可变快照 + 失败回滚） ──
 
@@ -203,9 +247,9 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             Func<Task>? toastOnAction = null)
         {
             if (isBusy) return;
-            setIsBusy(true);
             setOverview(updated);
 
+            await saveGateRef.Current.WaitAsync();
             try
             {
                 var req = BuildSaveRequest(updated);
@@ -214,23 +258,17 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
                 if (!res.IsOk || res.Data is null || !res.Data.Saved)
                 {
+                    PageDataCache.SetNotifications(CloneOverview(previous));
                     setOverview(previous);
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        "保存提醒规则失败，已恢复原配置",
-                        res.ErrorMessage ?? "写入配置文件失败，请检查配置权限或格式。"));
+                        L10n.T("保存提醒规则失败，已恢复原配置"),
+                        res.ErrorMessage ?? L10n.T("写入配置文件失败，请检查配置权限或格式。")));
                     return;
                 }
 
-                if (!string.IsNullOrWhiteSpace(res.Data.Warning))
-                {
-                    setNotice(new NoticeBanner(InfoBarSeverity.Warning, successTitle, res.Data.Warning));
-                }
-                else
-                {
-                    setNotice(null);
-                }
-
+                setNotice(null);
+                PageDataCache.SetNotifications(CloneOverview(updated));
                 ToastStore.Show(successTitle, toastActionLabel, toastOnAction);
 
                 if (reloadAfter)
@@ -242,15 +280,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             catch (Exception ex)
             {
                 if (!mountedRef.Current) return;
+                PageDataCache.SetNotifications(CloneOverview(previous));
                 setOverview(previous);
-                setNotice(new NoticeBanner(InfoBarSeverity.Error, "保存提醒规则失败，已恢复原配置", ex.Message));
+                setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("保存提醒规则失败，已恢复原配置"), ex.Message));
             }
             finally
             {
-                if (mountedRef.Current)
-                {
-                    setIsBusy(false);
-                }
+                saveGateRef.Current.Release();
             }
         }
 
@@ -266,22 +302,22 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 if (res.IsOk && res.Data is not null && res.Data.Sent)
                 {
                     setNotice(null);
-                    ToastStore.Show("系统测试通知已发送");
+                    ToastStore.Show(L10n.T("系统测试通知已发送"));
                     setReloadTick(reloadTick + 1);
                 }
                 else
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Warning,
-                        "未能发送测试通知",
-                        res.ErrorMessage ?? "请确认后台记录服务正在运行并允许系统通知。"));
+                        L10n.T("未能发送测试通知"),
+                        res.ErrorMessage ?? L10n.T("请确认后台记录服务正在运行并允许系统通知。")));
                 }
             }
             catch (Exception ex)
             {
                 if (mountedRef.Current)
                 {
-                    setNotice(new NoticeBanner(InfoBarSeverity.Error, "发送测试通知失败", ex.Message));
+                    setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("发送测试通知失败"), ex.Message));
                 }
             }
             finally
@@ -305,12 +341,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 setConfirmClearHistory(false);
                 if (!res.IsOk || res.Data is null)
                 {
-                    setNotice(new NoticeBanner(InfoBarSeverity.Error, "清空通知历史失败", res.ErrorMessage ?? "无法清空本地通知日志。"));
+                    setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("清空通知历史失败"), res.ErrorMessage ?? L10n.T("无法清空本地通知日志。")));
                     return;
                 }
 
                 setNotice(null);
-                ToastStore.Show($"已清空 {res.Data.ClearedCount} 条通知历史");
+                ToastStore.Show(L10n.F("已清空 {0} 条通知历史", res.Data.ClearedCount));
                 setVisibleHistoryCount(HistoryPageSize);
                 setReloadTick(reloadTick + 1);
             }
@@ -318,7 +354,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             {
                 if (!mountedRef.Current) return;
                 setConfirmClearHistory(false);
-                setNotice(new NoticeBanner(InfoBarSeverity.Error, "清空通知历史失败", ex.Message));
+                setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("清空通知历史失败"), ex.Message));
             }
             finally
             {
@@ -335,13 +371,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             var normalized = NormalizeExeInput(newLimitExe);
             if (string.IsNullOrEmpty(normalized))
             {
-                setAddLimitError("请输入进程名（如 msedge.exe）或从上方列表选择应用");
+                setAddLimitError(L10n.T("请输入进程名（如 msedge.exe）或从上方列表选择应用"));
                 return;
             }
 
             if (current.AppLimits.Any(l => l.ExeName.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
             {
-                setAddLimitError($"{normalized} 已在限额列表中，可直接调整时长或开关");
+                setAddLimitError(L10n.F("{0} 已在限额列表中，可直接调整时长或开关", normalized));
                 return;
             }
 
@@ -362,7 +398,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 Enabled = true,
                 ExcludedByFilter = known?.Excluded ?? false,
                 UsedSecs = 0,
-                UsedText = "0 分钟",
+                UsedText = L10n.F("{0} 分钟", 0),
                 Ratio = 0,
                 Percent = 0,
             });
@@ -373,7 +409,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             await SaveWithRollbackAsync(
                 prev,
                 next,
-                $"已为 {known?.Name ?? normalized} 设置每日 {FormatMinutesDuration(newLimitMinutes)} 限额",
+                L10n.F("已为 {0} 设置每日 {1} 限额", known?.Name ?? normalized, FormatMinutesDuration(newLimitMinutes)),
                 reloadAfter: true);
         }
 
@@ -395,16 +431,16 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             await SaveWithRollbackAsync(
                 prev,
                 next,
-                $"已移除 {deletedDisplayName} 限额",
+                L10n.F("已移除 {0} 限额", deletedDisplayName),
                 reloadAfter: false,
-                toastActionLabel: "撤销",
+                toastActionLabel: L10n.T("撤销"),
                 toastOnAction: async () =>
                 {
                     var latestRes = await CoreBridge.GetNotificationsAsync().ConfigureAwait(false);
                     if (!latestRes.IsOk || latestRes.Data is null)
                     {
                         ToastStore.Show(
-                            $"撤销删除限额失败：{latestRes.ErrorMessage ?? "无法读取最新配置"}",
+                            L10n.F("撤销删除限额失败：{0}", latestRes.ErrorMessage ?? L10n.T("无法读取最新配置")),
                             kind: ToastKind.Warning);
                         return;
                     }
@@ -432,12 +468,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                     if (saveRes.IsOk && saveRes.Data?.Saved == true)
                     {
                         onDataMutated();
-                        ToastStore.Show($"已恢复 {deletedDisplayName} 每日限额");
+                        ToastStore.Show(L10n.F("已恢复 {0} 每日限额", deletedDisplayName));
                     }
                     else
                     {
                         ToastStore.Show(
-                            $"撤销删除限额失败：{saveRes.ErrorMessage ?? "无法写回最新配置"}",
+                            L10n.F("撤销删除限额失败：{0}", saveRes.ErrorMessage ?? L10n.T("无法写回最新配置")),
                             kind: ToastKind.Warning);
                     }
                 });
@@ -452,42 +488,29 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             catch { }
         }
 
-        var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
+        var pageInset = PageChrome.PageInset(isWide, isMedium);
         var daemonRunning = overview?.Daemon.Running ?? false;
 
         // Fluent 2 页头：28px SemiBold 标题 + 状态徽标与刷新按钮垂直居中对齐
-        var dndPill = overview is not null ? BuildHeaderDndBadge(overview) : Empty();
-        var headerRow = (Grid(
-            columns: [GridSize.Star(), GridSize.Auto],
-            rows: [GridSize.Auto],
-            VStack(4,
-                Title("提醒与通知")
-                    .FontSize(28)
-                    .SemiBold()
-                    .HeadingLevel(AutomationHeadingLevel.Level1),
-                Caption("管理健康提醒、每日汇总、免打扰策略与应用限额，全部基于 Windows 11 原生通知")
-                    .Foreground(Theme.SecondaryText)
-            ).Grid(column: 0),
-            HStack(8,
+        var dndPill = overview is not null
+            ? BuildHeaderDndBadge(overview)
+            : Props.FallbackDaemon is { } fallbackDaemon
+                ? BuildFallbackDaemonDndBadge(fallbackDaemon)
+                : Empty();
+        var headerRow = PageChrome.PageHeader(
+            L10n.T("提醒与通知"),
+            L10n.T("管理健康提醒、每日汇总、免打扰策略与应用限额，全部基于 Windows 11 原生通知"),
+            trailing: HStack(8,
                 dndPill,
-                Button(
-                    FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 16, foreground: Theme.PrimaryText),
-                    () => setReloadTick(reloadTick + 1))
-                    .SubtleButton()
-                    .Size(32, 32)
-                    .Padding(0)
-                    .IsEnabled(!isBusy)
-                    .ToolTip("刷新限额进度与通知历史")
-                    .AutomationName("刷新提醒与通知")
-            ).VAlign(VerticalAlignment.Center).Grid(column: 1)
-        ) with
-        {
-            ColumnSpacing = 16
-        })
-        .Margin(0, 0, 0, 16)
-        .HAlign(HorizontalAlignment.Stretch);
+                PageChrome.RefreshButton(
+                    () => setReloadTick(reloadTick + 1),
+                    tooltip: L10n.T("刷新限额进度与通知历史"),
+                    automationName: L10n.T("刷新提醒与通知"),
+                    isEnabled: !isBusy)
+            ).VAlign(VerticalAlignment.Center),
+            isWide: isWide);
 
-        var pageItems = new List<Element> { headerRow.WithKey("notif-header") };
+        var pageItems = new List<Element>();
 
         if (notice is not null)
         {
@@ -499,7 +522,6 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                     IsClosable = true
                 })
                 .Closed(() => setNotice(null))
-                .Margin(0, 0, 0, 16)
                 .WithKey("notif-banner"));
         }
 
@@ -508,12 +530,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             if (!string.IsNullOrWhiteSpace(loadError))
             {
                 pageItems.Add(
-                    (InfoBar("无法加载提醒与通知配置", loadError) with
+                    (InfoBar(L10n.T("无法加载提醒与通知配置"), loadError) with
                     {
                         IsOpen = true,
                         Severity = InfoBarSeverity.Error,
                         IsClosable = false,
-                        ActionButtonContent = "重试"
+                        ActionButtonContent = L10n.T("重试")
                     })
                     .ActionButtonClick(() =>
                     {
@@ -525,13 +547,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             else
             {
                 pageItems.Add(
-                    HStack(12,
-                        ProgressRing().IsActive(true).Size(20, 20),
-                        Body("正在读取提醒规则与通知记录…").Foreground(Theme.SecondaryText)
-                    )
-                    .VAlign(VerticalAlignment.Center)
-                    .Padding(0, 12, 0, 12)
-                    .WithKey("notif-loading"));
+                    PageChrome.PageLoadingState(L10n.T("正在读取提醒与通知配置…"))
+                        .WithKey("notif-loading"));
             }
         }
         else
@@ -552,32 +569,30 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             {
                 pageItems.Add(
                     (InfoBar(
-                        "后台记录未运行",
-                        "桌面通知依赖后台记录触发；你仍可先编辑并保存规则，启动后立即生效。") with
+                        L10n.T("后台记录未运行"),
+                        L10n.T("桌面通知依赖后台记录触发；你仍可先编辑并保存规则，启动后立即生效。")) with
                     {
                         IsOpen = true,
                         Severity = InfoBarSeverity.Informational,
                         IsClosable = false,
-                        ActionButtonContent = "前往设置"
+                        ActionButtonContent = L10n.T("前往设置")
                     })
                     .ActionButtonClick(Props.OnOpenSettings)
-                    .Margin(0, 0, 0, 16)
                     .WithKey("notif-daemon-off"));
             }
             else if (current.Daemon.Paused)
             {
                 pageItems.Add(
                     (InfoBar(
-                        "后台记录已暂停",
-                        $"{current.Daemon.PauseStatusText} · 暂停期间不会弹出任何提醒通知。") with
+                        L10n.T("后台记录已暂停"),
+                        L10n.F("{0} · 暂停期间不会弹出任何提醒通知。", current.Daemon.PauseStatusText)) with
                     {
                         IsOpen = true,
                         Severity = InfoBarSeverity.Warning,
                         IsClosable = false,
-                        ActionButtonContent = "管理状态"
+                        ActionButtonContent = L10n.T("管理状态")
                     })
                     .ActionButtonClick(Props.OnOpenSettings)
-                    .Margin(0, 0, 0, 16)
                     .WithKey("notif-daemon-paused"));
             }
 
@@ -610,7 +625,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 .VAlign(VerticalAlignment.Top);
 
             var rightColumn = VStack(0,
-                GroupTitle("限额与近期动态", firstGroup: true),
+                GroupTitle(L10n.T("限额与近期动态"), firstGroup: true),
                 VStack(16,
                     WrapAnchor("limits", BuildAppLimitsCard(
                         current,
@@ -671,19 +686,50 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             }
         }
 
-        var contentColumn = FlexColumn(pageItems.ToArray())
-            .FlexPadding(pageInset, 24, pageInset, 36)
-            .HAlign(HorizontalAlignment.Stretch);
+        var contentColumn = PageChrome.PageLayout(
+            pageInset,
+            headerRow,
+            isReady: overview is not null || !string.IsNullOrWhiteSpace(loadError),
+            pageItems,
+            skipEntrance: !string.IsNullOrWhiteSpace(Props.TargetSection));
 
         return ScrollViewer(contentColumn)
-            .HorizontalScrollMode(ScrollMode.Disabled)
             .Landmark(AutomationLandmarkType.Main)
-            .Set(sv =>
-            {
-                sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-                sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            });
+            .Set(PageChrome.ConfigureVerticalScroll);
+    }
+
+    private static Element BuildFallbackDaemonDndBadge(DaemonStatusDto daemon)
+    {
+        ThemeRef dot;
+        string text;
+        if (!daemon.Running)
+        {
+            dot = Theme.SystemNeutral;
+            text = L10n.T("后台未连接");
+        }
+        else if (daemon.Paused)
+        {
+            dot = Theme.SystemCaution;
+            text = L10n.T("记录已暂停");
+        }
+        else
+        {
+            dot = Theme.SystemSuccess;
+            text = L10n.T("正常推送");
+        }
+
+        return Border(
+            HStack(8,
+                Border(Empty()).Size(8, 8).CornerRadius(4).Background(dot).VAlign(VerticalAlignment.Center),
+                Caption(text).Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center)
+            )
+        )
+        .MinHeight(32)
+        .Background(UsageCharts.CardBackground)
+        .WithBorder(UsageCharts.CardStroke, 1)
+        .CornerRadius(16)
+        .Padding(12, 4, 12, 4)
+        .VAlign(VerticalAlignment.Center);
     }
 
     private static Element BuildHeaderDndBadge(NotificationsOverviewDto current)
@@ -693,22 +739,22 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         if (!current.Daemon.Running)
         {
             dot = Theme.SystemNeutral;
-            text = "后台未连接";
+            text = L10n.T("后台未连接");
         }
         else if (current.Daemon.Paused)
         {
             dot = Theme.SystemCaution;
-            text = "记录已暂停";
+            text = L10n.T("记录已暂停");
         }
         else if (current.InQuietHours)
         {
             dot = Theme.SystemCaution;
-            text = $"安静时段 {current.Dnd.QuietStart}–{current.Dnd.QuietEnd}";
+            text = L10n.F("安静时段 {0}–{1}", current.Dnd.QuietStart, current.Dnd.QuietEnd);
         }
         else
         {
             dot = Theme.SystemSuccess;
-            text = current.Dnd.WhenFullscreen ? "正常推送 · 全屏推迟" : "正常推送";
+            text = current.Dnd.WhenFullscreen ? L10n.T("正常推送 · 全屏推迟") : L10n.T("正常推送");
         }
 
         return Border(
@@ -744,8 +790,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var sedentaryCard = BuildExpandableRuleCard(
             ruleKey: "sedentary",
             iconGlyph: FluentSystemIcons.Timer,
-            title: "久坐提醒",
-            description: $"连续活跃 {current.Sedentary.Minutes} 分钟且无超过 {current.Sedentary.BreakMinutes} 分钟离开时提醒",
+            title: L10n.T("久坐提醒"),
+            description: L10n.F("连续活跃 {0} 分钟且无超过 {1} 分钟离开时提醒", current.Sedentary.Minutes, current.Sedentary.BreakMinutes),
             isOn: current.Sedentary.Enabled,
             isExpanded: expandedRules.Contains("sedentary"),
             onExpandedChanged: open => setRuleExpanded("sedentary", open),
@@ -755,13 +801,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Sedentary.Enabled = enabled;
-                onSave(prev, next, enabled ? "已开启久坐提醒" : "已关闭久坐提醒");
+                onSave(prev, next, enabled ? L10n.T("已开启久坐提醒") : L10n.T("已关闭久坐提醒"));
             },
             subRows:
             [
                 SubSettingRow(
-                    "连续活跃时长阈值",
-                    "达到此时长后弹出起身活动提醒",
+                    L10n.T("连续活跃时长阈值"),
+                    L10n.T("达到此时长后弹出起身活动提醒"),
                     ComboBox(
                         sedMinutesOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: sedMinutesIdx,
@@ -771,12 +817,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Sedentary.Minutes = sedMinutesOpts[idx].Minutes;
-                            onSave(prev, next, $"久坐提醒阈值已调整为 {sedMinutesOpts[idx].Label}");
+                            onSave(prev, next, L10n.F("久坐提醒阈值已调整为 {0}", sedMinutesOpts[idx].Label));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("久坐提醒时长阈值")),
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("久坐提醒时长阈值"))),
                 SubSettingRow(
-                    "判定休息的离开时长",
-                    "无操作达到此时长后重置连续计时",
+                    L10n.T("判定休息的离开时长"),
+                    L10n.T("无操作达到此时长后重置连续计时"),
                     ComboBox(
                         breakOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: breakIdx,
@@ -786,9 +832,9 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Sedentary.BreakMinutes = breakOpts[idx].Minutes;
-                            onSave(prev, next, $"休息重置阈值已调整为 {breakOpts[idx].Label}");
+                            onSave(prev, next, L10n.F("休息重置阈值已调整为 {0}", breakOpts[idx].Label));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("休息重置阈值"))
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("休息重置阈值")))
             ]);
 
         // 2. 护眼 20-20-20
@@ -798,8 +844,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var eyeCard = BuildExpandableRuleCard(
             ruleKey: "eye",
             iconGlyph: FluentSystemIcons.Eye,
-            title: "护眼 20-20-20",
-            description: $"每 {current.Eye.IntervalMinutes} 分钟提醒远眺 6 米外景物 20 秒",
+            title: L10n.T("护眼 20-20-20"),
+            description: L10n.F("每 {0} 分钟提醒远眺 6 米外景物 20 秒", current.Eye.IntervalMinutes),
             isOn: current.Eye.Enabled,
             isExpanded: expandedRules.Contains("eye"),
             onExpandedChanged: open => setRuleExpanded("eye", open),
@@ -809,13 +855,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Eye.Enabled = enabled;
-                onSave(prev, next, enabled ? "已开启护眼提醒" : "已关闭护眼提醒");
+                onSave(prev, next, enabled ? L10n.T("已开启护眼提醒") : L10n.T("已关闭护眼提醒"));
             },
             subRows:
             [
                 SubSettingRow(
-                    "提醒间隔",
-                    "持续活跃时每隔设定时长提醒一次",
+                    L10n.T("提醒间隔"),
+                    L10n.T("持续活跃时每隔设定时长提醒一次"),
                     ComboBox(
                         eyeOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: eyeIdx,
@@ -825,9 +871,9 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Eye.IntervalMinutes = eyeOpts[idx].Minutes;
-                            onSave(prev, next, $"护眼间隔已调整为 {eyeOpts[idx].Label}");
+                            onSave(prev, next, L10n.F("护眼间隔已调整为 {0}", eyeOpts[idx].Label));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("护眼提醒间隔"))
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("护眼提醒间隔")))
             ]);
 
         // 3. 深夜提醒
@@ -837,8 +883,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var lateNightCard = BuildExpandableRuleCard(
             ruleKey: "late",
             iconGlyph: FluentSystemIcons.WeatherMoon,
-            title: "深夜使用提醒",
-            description: $"过了 {current.LateNight.After} 至逻辑日切换（{current.DayStartLabel}）间仍在使用时提醒",
+            title: L10n.T("深夜使用提醒"),
+            description: L10n.F("过了 {0} 至逻辑日切换（{1}）间仍在使用时提醒", current.LateNight.After, current.DayStartLabel),
             isOn: current.LateNight.Enabled,
             isExpanded: expandedRules.Contains("late"),
             onExpandedChanged: open => setRuleExpanded("late", open),
@@ -848,13 +894,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.LateNight.Enabled = enabled;
-                onSave(prev, next, enabled ? "已开启深夜提醒" : "已关闭深夜提醒");
+                onSave(prev, next, enabled ? L10n.T("已开启深夜提醒") : L10n.T("已关闭深夜提醒"));
             },
             subRows:
             [
                 SubSettingRow(
-                    "触发时刻",
-                    "过了该时刻仍在操作即发出当晚提醒",
+                    L10n.T("触发时刻"),
+                    L10n.T("过了该时刻仍在操作即发出当晚提醒"),
                     ComboBox(
                         lateOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: lateIdx,
@@ -864,17 +910,17 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.LateNight.After = lateOpts[idx].Value;
-                            onSave(prev, next, $"深夜提醒时刻已调整为 {lateOpts[idx].Value}");
+                            onSave(prev, next, L10n.F("深夜提醒时刻已调整为 {0}", lateOpts[idx].Value));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("深夜提醒时刻"))
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("深夜提醒时刻")))
             ]);
 
         // 4. 早安概览
         var morningCard = BuildExpandableRuleCard(
             ruleKey: "morning",
             iconGlyph: FluentSystemIcons.WeatherSunny,
-            title: "早安概览",
-            description: "每天首次开机或解锁时推送起始摘要",
+            title: L10n.T("早安概览"),
+            description: L10n.T("每天首次开机或解锁时推送起始摘要"),
             isOn: current.Rituals.Morning,
             isExpanded: expandedRules.Contains("morning"),
             onExpandedChanged: open => setRuleExpanded("morning", open),
@@ -884,13 +930,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Rituals.Morning = enabled;
-                onSave(prev, next, enabled ? "已开启早安概览" : "已关闭早安概览");
+                onSave(prev, next, enabled ? L10n.T("已开启早安概览") : L10n.T("已关闭早安概览"));
             },
             subRows:
             [
                 SubSettingRow(
-                    "周一附带周期报告",
-                    "每周一早安概览中附带上周周报入口",
+                    L10n.T("周一附带周期报告"),
+                    L10n.T("每周一早安概览中附带上周周报入口"),
                     ToggleSwitch(
                         isOn: current.Rituals.WeeklyReport,
                         onIsOnChanged: enabled =>
@@ -899,14 +945,14 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Rituals.WeeklyReport = enabled;
-                            onSave(prev, next, enabled ? "已开启周一周期报告提示" : "已关闭周一周期报告提示");
+                            onSave(prev, next, enabled ? L10n.T("已开启周一周期报告提示") : L10n.T("已关闭周一周期报告提示"));
                         },
                         onContent: "",
                         offContent: "")
-                        .MinWidth(0).Width(42).IsEnabled(!isBusy).AutomationName("周一附带周期报告")),
+                        .MinWidth(0).Width(42).IsEnabled(!isBusy).AutomationName(L10n.T("周一附带周期报告"))),
                 SubSettingRow(
-                    "补发未触发的昨日回顾",
-                    "前日未触发收工总结时在次日早安中附带",
+                    L10n.T("补发未触发的昨日回顾"),
+                    L10n.T("前日未触发收工总结时在次日早安中附带"),
                     ToggleSwitch(
                         isOn: current.Rituals.RecapMissedWrapUp,
                         onIsOnChanged: enabled =>
@@ -915,11 +961,11 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Rituals.RecapMissedWrapUp = enabled;
-                            onSave(prev, next, enabled ? "已开启补发昨日回顾" : "已关闭补发昨日回顾");
+                            onSave(prev, next, enabled ? L10n.T("已开启补发昨日回顾") : L10n.T("已关闭补发昨日回顾"));
                         },
                         onContent: "",
                         offContent: "")
-                        .MinWidth(0).Width(42).IsEnabled(!isBusy).AutomationName("补发昨日回顾"))
+                        .MinWidth(0).Width(42).IsEnabled(!isBusy).AutomationName(L10n.T("补发昨日回顾")))
             ]);
 
         // 5. 收工总结
@@ -929,8 +975,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var wrapUpCard = BuildExpandableRuleCard(
             ruleKey: "wrap",
             iconGlyph: FluentSystemIcons.DrinkCoffee,
-            title: "收工总结",
-            description: $"晚于 {current.Rituals.WrapUpAfter} 首次锁屏时回顾当日使用情况",
+            title: L10n.T("收工总结"),
+            description: L10n.F("晚于 {0} 首次锁屏时回顾当日使用情况", current.Rituals.WrapUpAfter),
             isOn: current.Rituals.WrapUp,
             isExpanded: expandedRules.Contains("wrap"),
             onExpandedChanged: open => setRuleExpanded("wrap", open),
@@ -940,13 +986,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Rituals.WrapUp = enabled;
-                onSave(prev, next, enabled ? "已开启收工总结" : "已关闭收工总结");
+                onSave(prev, next, enabled ? L10n.T("已开启收工总结") : L10n.T("已关闭收工总结"));
             },
             subRows:
             [
                 SubSettingRow(
-                    "起始触发时刻",
-                    "晚于该时刻首次锁屏才推送当日小结",
+                    L10n.T("起始触发时刻"),
+                    L10n.T("晚于该时刻首次锁屏才推送当日小结"),
                     ComboBox(
                         wrapOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: wrapIdx,
@@ -956,16 +1002,16 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Rituals.WrapUpAfter = wrapOpts[idx].Value;
-                            onSave(prev, next, $"收工总结时刻已调整为 {wrapOpts[idx].Value}");
+                            onSave(prev, next, L10n.F("收工总结时刻已调整为 {0}", wrapOpts[idx].Value));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("收工总结起始时刻"))
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("收工总结起始时刻")))
             ]);
 
         // 6. 里程碑达成
         var milestonesCard = BuildRuleCard(
             FluentSystemIcons.Trophy,
-            "里程碑达成通知",
-            "达成长期累计天数或关键使用节点时发出通知",
+            L10n.T("里程碑达成通知"),
+            L10n.T("达成长期累计天数或关键使用节点时发出通知"),
             isOn: current.Rituals.Milestones,
             isBusy: isBusy,
             onToggle: enabled =>
@@ -973,14 +1019,14 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Rituals.Milestones = enabled;
-                onSave(prev, next, enabled ? "已开启里程碑通知" : "已关闭里程碑通知");
+                onSave(prev, next, enabled ? L10n.T("已开启里程碑通知") : L10n.T("已关闭里程碑通知"));
             });
 
         // 7. 免打扰策略
         var fullscreenDndCard = BuildRuleCard(
             FluentSystemIcons.FullScreenMaximize,
-            "全屏与演示时自动推迟",
-            "全屏播放、游戏或投影期间暂缓弹窗，退出后未过期再补发",
+            L10n.T("全屏与演示时自动推迟"),
+            L10n.T("全屏播放、游戏或投影期间暂缓弹窗，退出后未过期再补发"),
             isOn: current.Dnd.WhenFullscreen,
             isBusy: isBusy,
             onToggle: enabled =>
@@ -988,13 +1034,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Dnd.WhenFullscreen = enabled;
-                onSave(prev, next, enabled ? "已开启全屏推迟" : "已关闭全屏推迟");
+                onSave(prev, next, enabled ? L10n.T("已开启全屏推迟") : L10n.T("已关闭全屏推迟"));
             });
 
         var focusAssistCard = BuildRuleCard(
             FluentSystemIcons.Prohibited,
-            "遵从 Windows 专注状态",
-            "系统处于勿扰模式时自动暂缓主动弹出提醒",
+            L10n.T("遵从 Windows 专注状态"),
+            L10n.T("系统处于勿扰模式时自动暂缓主动弹出提醒"),
             isOn: current.Dnd.FollowFocusAssist,
             isBusy: isBusy,
             onToggle: enabled =>
@@ -1002,7 +1048,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Dnd.FollowFocusAssist = enabled;
-                onSave(prev, next, enabled ? "已开启遵从专注状态" : "已关闭遵从专注状态");
+                onSave(prev, next, enabled ? L10n.T("已开启遵从专注状态") : L10n.T("已关闭遵从专注状态"));
             });
 
         var allDayTimes = BuildHalfHourDayTimes();
@@ -1014,10 +1060,10 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var quietHoursCard = BuildExpandableRuleCard(
             ruleKey: "quiet",
             iconGlyph: FluentSystemIcons.Sleep,
-            title: "固定安静时段",
+            title: L10n.T("固定安静时段"),
             description: current.Dnd.QuietHours
-                ? $"每日 {current.Dnd.QuietStart} – {current.Dnd.QuietEnd} 暂停推送（支持跨午夜）"
-                : "设定固定免打扰时段，期间暂停所有健康与限额通知",
+                ? L10n.F("每日 {0} – {1} 暂停推送（支持跨午夜）", current.Dnd.QuietStart, current.Dnd.QuietEnd)
+                : L10n.T("设定固定免打扰时段，期间暂停所有健康与限额通知"),
             isOn: current.Dnd.QuietHours,
             isExpanded: expandedRules.Contains("quiet"),
             onExpandedChanged: open => setRuleExpanded("quiet", open),
@@ -1027,13 +1073,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var prev = CloneOverview(current);
                 var next = CloneOverview(current);
                 next.Dnd.QuietHours = enabled;
-                onSave(prev, next, enabled ? "已开启固定安静时段" : "已关闭固定安静时段");
+                onSave(prev, next, enabled ? L10n.T("已开启固定安静时段") : L10n.T("已关闭固定安静时段"));
             },
             subRows:
             [
                 SubSettingRow(
-                    "开始时间",
-                    "进入免打扰的时刻",
+                    L10n.T("开始时间"),
+                    L10n.T("进入免打扰的时刻"),
                     ComboBox(
                         quietStartOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: quietStartIdx,
@@ -1043,12 +1089,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Dnd.QuietStart = quietStartOpts[idx].Value;
-                            onSave(prev, next, $"安静时段已更新为 {next.Dnd.QuietStart} – {next.Dnd.QuietEnd}");
+                            onSave(prev, next, L10n.F("安静时段已更新为 {0} – {1}", next.Dnd.QuietStart, next.Dnd.QuietEnd));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("安静时段开始")),
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("安静时段开始"))),
                 SubSettingRow(
-                    "结束时间",
-                    "早于开始时间自动按跨午夜处理",
+                    L10n.T("结束时间"),
+                    L10n.T("早于开始时间自动按跨午夜处理"),
                     ComboBox(
                         quietEndOpts.Select(o => o.Label).ToArray(),
                         selectedIndex: quietEndIdx,
@@ -1058,9 +1104,9 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             var prev = CloneOverview(current);
                             var next = CloneOverview(current);
                             next.Dnd.QuietEnd = quietEndOpts[idx].Value;
-                            onSave(prev, next, $"安静时段已更新为 {next.Dnd.QuietStart} – {next.Dnd.QuietEnd}");
+                            onSave(prev, next, L10n.F("安静时段已更新为 {0} – {1}", next.Dnd.QuietStart, next.Dnd.QuietEnd));
                         })
-                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName("安静时段结束"))
+                        .Width(RuleComboWidth).IsEnabled(!isBusy).AutomationName(L10n.T("安静时段结束")))
             ]);
 
         var deferOpts = BuildMinutesOptions(PresetMaxDeferMinutes, current.Dnd.MaxDeferMinutes, 30);
@@ -1068,8 +1114,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
         var maxDeferCard = BuildControlRuleCard(
             FluentSystemIcons.History,
-            "推迟提醒有效期",
-            "免打扰积压超过此时长后自动作废，避免弹出过时提醒",
+            L10n.T("推迟提醒有效期"),
+            L10n.T("免打扰积压超过此时长后自动作废，避免弹出过时提醒"),
             trailing: ComboBox(
                 deferOpts.Select(o => o.Label).ToArray(),
                 selectedIndex: deferIdx,
@@ -1079,18 +1125,18 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                     var prev = CloneOverview(current);
                     var next = CloneOverview(current);
                     next.Dnd.MaxDeferMinutes = deferOpts[idx].Minutes;
-                    onSave(prev, next, $"推迟有效期已更新为 {deferOpts[idx].Label}");
+                    onSave(prev, next, L10n.F("推迟有效期已更新为 {0}", deferOpts[idx].Label));
                 })
                 .Width(RuleComboWidth)
                 .IsEnabled(!isBusy)
-                .AutomationName("推迟提醒有效期"));
+                .AutomationName(L10n.T("推迟提醒有效期")));
 
         return VStack(0,
-            GroupTitle("健康提醒", firstGroup: true),
+            GroupTitle(L10n.T("健康提醒"), firstGroup: true),
             VStack(4, wrapAnchor("sedentary", sedentaryCard), wrapAnchor("eye", eyeCard), wrapAnchor("late", lateNightCard)),
-            GroupTitle("每日汇总与里程碑"),
+            GroupTitle(L10n.T("每日汇总与里程碑")),
             VStack(4, wrapAnchor("morning", morningCard), wrapAnchor("wrap", wrapUpCard), wrapAnchor("milestone", milestonesCard)),
-            GroupTitle("免打扰策略"),
+            GroupTitle(L10n.T("免打扰策略")),
             VStack(4, fullscreenDndCard, focusAssistCard, wrapAnchor("quiet", quietHoursCard), maxDeferCard)
         ).HAlign(HorizontalAlignment.Stretch);
     }
@@ -1109,17 +1155,17 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             (FlexRow(
                 HStack(6,
                     FluentSystemIcons.Glyph(FluentSystemIcons.Info, size: 14, foreground: Theme.SecondaryText),
-                    Caption("收不到桌面提醒？")
+                    Caption(L10n.T("收不到桌面提醒？"))
                         .Foreground(Theme.SecondaryText)
                         .VAlign(VerticalAlignment.Center)),
-                Button(isTesting ? "正在发送…" : "测试系统通知", onTest)
+                Button(isTesting ? L10n.T("正在发送…") : L10n.T("测试系统通知"), onTest)
                     .SubtleButton()
                     .Padding(10, 4, 10, 4)
                     .IsEnabled(daemonRunning && !isBusy && !isTesting)
-                    .ToolTip(daemonRunning ? "发送一条原生 Windows 通知以检查系统通道" : "请先启动后台记录服务")
-                    .AutomationName("发送测试系统通知"),
-                HyperlinkButton("打开 Windows 通知设置", onClick: onOpenSystemSettings)
-                    .AutomationName("打开 Windows 通知设置")
+                    .ToolTip(daemonRunning ? L10n.T("发送一条原生 Windows 通知以检查系统通道") : L10n.T("请先启动后台记录服务"))
+                    .AutomationName(L10n.T("发送测试系统通知")),
+                HyperlinkButton(L10n.T("打开 Windows 通知设置"), onClick: onOpenSystemSettings)
+                    .AutomationName(L10n.T("打开 Windows 通知设置"))
             ) with
             {
                 Wrap = FlexWrap.Wrap,
@@ -1153,17 +1199,19 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
     {
         var enabledCount = current.AppLimits.Count(l => l.Enabled);
         var header = UsageCharts.SwissSectionHeader(
-            title: enabledCount > 0 ? $"应用每日限额（{enabledCount}）" : "应用每日限额",
-            subtitle: "达 80% / 100% 时推送带该应用图标的原生系统通知",
-            trailing: Button(
-                HStack(4,
-                    FluentSystemIcons.Glyph(showAddForm ? FluentSystemIcons.Dismiss : FluentSystemIcons.Add, size: 12),
-                    Caption(showAddForm ? "收起" : "添加限额")),
-                () => setShowAddForm(!showAddForm))
+            title: enabledCount > 0 ? L10n.F("应用每日限额（{0}）", enabledCount) : L10n.T("应用每日限额"),
+            subtitle: L10n.T("达 80% / 100% 时推送带该应用图标的原生系统通知"),
+            trailing: PageChrome.GlyphTextButton(
+                showAddForm ? FluentSystemIcons.Dismiss : FluentSystemIcons.Add,
+                showAddForm ? L10n.T("收起") : L10n.T("添加限额"),
+                () => setShowAddForm(!showAddForm),
+                iconSize: 12,
+                fontSize: 12,
+                spacing: 4)
                 .SubtleButton()
                 .MinHeight(28)
                 .Padding(10, 4, 10, 4)
-                .AutomationName(showAddForm ? "收起添加应用限额表单" : "添加应用每日限额"));
+                .AutomationName(showAddForm ? L10n.T("收起添加应用限额表单") : L10n.T("添加应用每日限额")));
 
         var items = new List<Element> { header };
 
@@ -1176,7 +1224,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
             var knownLabels = new List<string>(availableKnown.Count + 1)
             {
-                availableKnown.Count > 0 ? "从已知应用快速选择…" : "暂无未配置限额的已知应用"
+                availableKnown.Count > 0 ? L10n.T("从已知应用快速选择…") : L10n.T("暂无未配置限额的已知应用")
             };
             foreach (var app in availableKnown)
             {
@@ -1200,13 +1248,13 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                     })
                     .HAlign(HorizontalAlignment.Stretch)
                     .IsEnabled(!isBusy && availableKnown.Count > 0)
-                    .AutomationName("从已知应用选择目标应用"),
+                    .AutomationName(L10n.T("从已知应用选择目标应用")),
                 (Grid(
                     columns: [GridSize.Star(), GridSize.Auto, GridSize.Auto],
                     rows: [GridSize.Auto],
-                    TextBox(newLimitExe, setNewLimitExe, placeholderText: "或输入进程名如 msedge.exe")
+                    TextBox(newLimitExe, setNewLimitExe, placeholderText: L10n.T("或输入进程名如 msedge.exe"))
                         .IsEnabled(!isBusy)
-                        .AutomationName("输入目标应用进程名")
+                        .AutomationName(L10n.T("输入目标应用进程名"))
                         .OnKeyDown((_, e) =>
                         {
                             if (e.Key == VirtualKey.Enter) { e.Handled = true; onAdd(); }
@@ -1221,12 +1269,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                         })
                         .Width(104)
                         .IsEnabled(!isBusy)
-                        .AutomationName("选择新增每日限额时长")
+                        .AutomationName(L10n.T("选择新增每日限额时长"))
                         .Grid(column: 1),
-                    Button("保存", onAdd)
+                    Button(L10n.T("保存"), onAdd)
                         .AccentButton()
                         .IsEnabled(!isBusy)
-                        .AutomationName("保存应用每日限额")
+                        .AutomationName(L10n.T("保存应用每日限额"))
                         .Grid(column: 2)) with
                 {
                     ColumnSpacing = 6
@@ -1254,7 +1302,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         if (current.AppLimits.Count == 0)
         {
             items.Add(
-                Caption("尚未配置应用限额。点击右上角「添加限额」，或在任意应用详情页就地开启。")
+                Caption(L10n.T("尚未配置应用限额。点击右上角「添加限额」，或在任意应用详情页就地开启。"))
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.SecondaryText)
                     .Margin(0, 4, 0, 4));
@@ -1278,8 +1326,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                 var limitIdx = Math.Max(0, limitOpts.FindIndex(o => o.Minutes == item.MinutesPerDay));
                 var progressBar = BuildLimitProgressBar(item);
                 var usageDesc = item.UsedSecs > 0
-                    ? $"今日 {item.UsedText} / {item.LimitText}（{item.Percent}%）"
-                    : $"今日尚未使用 · 上限 {item.LimitText}";
+                    ? L10n.F("今日 {0} / {1}（{2}%）", item.UsedText, item.LimitText, item.Percent)
+                    : L10n.F("今日尚未使用 · 上限 {0}", item.LimitText);
 
                 Element iconPart = UsageCharts.AppIcon(item.IconPath, item.ColorIndex, size: 28);
                 Element namePart;
@@ -1290,8 +1338,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                         .SubtleButton()
                         .Padding(2)
                         .CornerRadius(4)
-                        .ToolTip($"查看 {item.DisplayName} 详情")
-                        .AutomationName($"查看 {item.DisplayName} 应用详情");
+                        .ToolTip(L10n.F("查看 {0} 详情", item.DisplayName))
+                        .AutomationName(L10n.F("查看 {0} 应用详情", item.DisplayName));
                     namePart = Button(
                         BodyStrong(item.DisplayName)
                             .TextTrimming(TextTrimming.CharacterEllipsis)
@@ -1300,8 +1348,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                         .SubtleButton()
                         .Padding(4, 0, 4, 0)
                         .MinHeight(24)
-                        .ToolTip($"查看 {item.DisplayName} 详情")
-                        .AutomationName($"查看 {item.DisplayName} 应用详情");
+                        .ToolTip(L10n.F("查看 {0} 详情", item.DisplayName))
+                        .AutomationName(L10n.F("查看 {0} 应用详情", item.DisplayName));
                 }
                 else
                 {
@@ -1328,11 +1376,11 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             if (target is null) return;
                             target.MinutesPerDay = newMins;
                             target.LimitText = FormatMinutesDuration(newMins);
-                            onSave(prev, next, $"已调整 {item.DisplayName} 每日限额", true);
+                            onSave(prev, next, L10n.F("已调整 {0} 每日限额", item.DisplayName), true);
                         })
                         .Width(112)
                         .IsEnabled(!isBusy)
-                        .AutomationName($"调整 {item.DisplayName} 每日限额时长")
+                        .AutomationName(L10n.F("调整 {0} 每日限额时长", item.DisplayName))
                         .Grid(column: 0),
                     Empty().Grid(column: 1),
                     HStack(8,
@@ -1345,7 +1393,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                                     x.ExeName.Equals(exeName, StringComparison.OrdinalIgnoreCase));
                                 if (target is null) return;
                                 target.Enabled = enabled;
-                                onSave(prev, next, enabled ? $"已启用 {item.DisplayName} 限额" : $"已暂停 {item.DisplayName} 限额", false);
+                                onSave(prev, next, enabled ? L10n.F("已启用 {0} 限额", item.DisplayName) : L10n.F("已暂停 {0} 限额", item.DisplayName), false);
                             },
                             onContent: "",
                             offContent: "")
@@ -1353,16 +1401,18 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                             .Width(42)
                             .VAlign(VerticalAlignment.Center)
                             .IsEnabled(!isBusy)
-                            .AutomationName($"启停 {item.DisplayName} 每日限额"),
-                        Button(
-                            FluentSystemIcons.Glyph(FluentSystemIcons.Delete, size: 16, foreground: Theme.SecondaryText),
-                            () => onDeleteLimit(item))
+                            .AutomationName(L10n.F("启停 {0} 每日限额", item.DisplayName)),
+                        PageChrome.IconButton(
+                            FluentSystemIcons.Delete,
+                            () => onDeleteLimit(item),
+                            iconSize: 16)
                             .SubtleButton()
+                            .Foreground(Theme.SecondaryText)
                             .Size(32, 32)
                             .Padding(0)
                             .IsEnabled(!isBusy)
-                            .ToolTip("删除限额")
-                            .AutomationName($"删除 {item.DisplayName} 限额")
+                            .ToolTip(L10n.T("删除限额"))
+                            .AutomationName(L10n.F("删除 {0} 限额", item.DisplayName))
                     ).VAlign(VerticalAlignment.Center).Grid(column: 2)) with
                 {
                     ColumnSpacing = 8
@@ -1415,26 +1465,26 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var items = new List<Element>();
 
         var clearAction = confirmClear
-            ? Button("取消", () => setConfirmClear(false))
+            ? Button(L10n.T("取消"), () => setConfirmClear(false))
                 .SubtleButton()
                 .MinHeight(28)
                 .Padding(10, 4, 10, 4)
-                .AutomationName("取消清空通知历史")
+                .AutomationName(L10n.T("取消清空通知历史"))
                 .WithKey("hist-clear-cancel")
-            : Button("清空", () => setConfirmClear(true))
+            : Button(L10n.T("清空"), () => setConfirmClear(true))
                 .SubtleButton()
                 .MinHeight(28)
                 .Padding(10, 4, 10, 4)
                 .IsEnabled(!isBusy && current.TotalNotificationCount > 0)
-                .ToolTip("清空本地通知历史")
-                .AutomationName("清空本地通知历史")
+                .ToolTip(L10n.T("清空本地通知历史"))
+                .AutomationName(L10n.T("清空本地通知历史"))
                 .WithKey("hist-clear-open");
 
         items.Add(UsageCharts.SwissSectionHeader(
-            title: "最近的提醒",
+            title: L10n.T("最近的提醒"),
             subtitle: current.TotalNotificationCount > 0
-                ? $"今日 {current.TodayNotificationCount} 条 · 仅存本机"
-                : "仅存本机，最多保留最近 500 条",
+                ? L10n.F("今日 {0} 条 · 仅存本机", current.TodayNotificationCount)
+                : L10n.T("仅存本机，最多保留最近 500 条"),
             trailing: clearAction));
 
         // 正在推迟或稍后提醒的队列提示
@@ -1443,7 +1493,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             var qItems = current.Queued.Select(q =>
                 HStack(8,
                     FluentSystemIcons.Glyph(IconForNotificationKind(q.Kind), size: 13, foreground: Theme.SystemCaution),
-                    Caption($"{q.Label} · {(q.State == "snoozed" ? "稍后提醒" : "免打扰推迟")}")
+                    Caption(L10n.F("{0} · {1}", q.Label, q.State == "snoozed" ? L10n.T("稍后提醒") : L10n.T("免打扰推迟")))
                         .TextTrimming(TextTrimming.CharacterEllipsis)
                         .Foreground(Theme.PrimaryText)
                 ).WithKey($"q-{q.State}-{q.Kind}-{q.DueTs}")).ToArray();
@@ -1466,18 +1516,18 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
         // 零闪烁、零颜色残留分段切换器（彻底根除 AccentButton / SubtleButton 动态切态残色 bug）
         var activeFilterIdx = Math.Max(0, Array.FindIndex(
-            HistoryFilters,
-            f => activeFilter.Equals(f.Key, StringComparison.Ordinal)));
+            HistoryFilterKeys,
+            k => activeFilter.Equals(k, StringComparison.Ordinal)));
 
         items.Add(
             UsageCharts.SegmentedSwitch(
-                HistoryFilterLabels,
+                GetHistoryFilterLabels(),
                 activeFilterIdx,
                 idx =>
                 {
-                    if (idx >= 0 && idx < HistoryFilters.Length)
+                    if (idx >= 0 && idx < HistoryFilterKeys.Length)
                     {
-                        onSelectFilter(HistoryFilters[idx].Key);
+                        onSelectFilter(HistoryFilterKeys[idx]);
                     }
                 },
                 keyPrefix: "notif-hf")
@@ -1491,8 +1541,8 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         {
             items.Add(
                 Caption(current.History.Count == 0
-                    ? "暂无通知记录。提醒触发后将按时间倒序展示在这里。"
-                    : "该分类下暂无记录，可切换为「全部」查看。")
+                    ? L10n.T("暂无通知记录。提醒触发后将按时间倒序展示在这里。")
+                    : L10n.T("该分类下暂无记录，可切换为「全部」查看。"))
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.SecondaryText)
                     .Margin(0, 8, 0, 8));
@@ -1561,10 +1611,10 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             if (remaining > 0)
             {
                 items.Add(
-                    Button($"展开更多（还有 {remaining} 条）", onLoadMore)
+                    Button(L10n.F("展开更多（还有 {0} 条）", remaining), onLoadMore)
                         .SubtleButton()
                         .HAlign(HorizontalAlignment.Center)
-                        .AutomationName($"展开更多通知记录，还有 {remaining} 条"));
+                        .AutomationName(L10n.F("展开更多通知记录，还有 {0} 条", remaining)));
             }
         }
 
@@ -1798,11 +1848,11 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
     private static Element BuildLimitStatusBadge(AppLimitItemDto item)
     {
-        if (!item.Enabled) return PillTag("已停用", Theme.SecondaryText, Theme.SubtleFill);
-        if (item.ExcludedByFilter) return PillTag("已排除", Theme.SystemCaution, Theme.SystemCautionBackground);
-        if (item.Reached100) return PillTag("已达上限", UsageCharts.SystemCritical, Theme.SystemCriticalBackground);
-        if (item.Reached80) return PillTag("接近上限", Theme.SystemCaution, Theme.SystemCautionBackground);
-        return PillTag("监控中", Theme.SecondaryText, Theme.SubtleFill);
+        if (!item.Enabled) return PillTag(L10n.T("已停用"), Theme.SecondaryText, Theme.SubtleFill);
+        if (item.ExcludedByFilter) return PillTag(L10n.T("已排除"), Theme.SystemCaution, Theme.SystemCautionBackground);
+        if (item.Reached100) return PillTag(L10n.T("已达上限"), UsageCharts.SystemCritical, Theme.SystemCriticalBackground);
+        if (item.Reached80) return PillTag(L10n.T("接近上限"), Theme.SystemCaution, Theme.SystemCautionBackground);
+        return PillTag(L10n.T("监控中"), Theme.SecondaryText, Theme.SubtleFill);
     }
 
     private static Element BuildLimitProgressBar(AppLimitItemDto item)
@@ -1848,12 +1898,12 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
     {
         return Border(
             VStack(8,
-                Caption($"确认清空全部 {totalCount} 条通知历史？仅清理通知日志，不影响屏幕使用数据与提醒规则。")
+                Caption(L10n.F("确认清空全部 {0} 条通知历史？仅清理通知日志，不影响屏幕使用数据与提醒规则。", totalCount))
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.PrimaryText),
                 HStack(8,
-                    Button("取消", onCancel).IsEnabled(!isBusy).AutomationName("取消清空通知历史"),
-                    Button("确认清空", onConfirm).AccentButton().IsEnabled(!isBusy).AutomationName("确认清空全部通知历史")
+                    Button(L10n.T("取消"), onCancel).IsEnabled(!isBusy).AutomationName(L10n.T("取消清空通知历史")),
+                    Button(L10n.T("确认清空"), onConfirm).AccentButton().IsEnabled(!isBusy).AutomationName(L10n.T("确认清空全部通知历史"))
                 ).HAlign(HorizontalAlignment.Right)
             )
         )
@@ -1892,11 +1942,11 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var list = new List<MinutesOption>(presets.Length + 1);
         foreach (var m in presets)
         {
-            list.Add(new MinutesOption(m, m == defaultMinutes ? $"{m} 分钟（默认）" : $"{m} 分钟"));
+            list.Add(new MinutesOption(m, m == defaultMinutes ? L10n.F("{0} 分钟（默认）", m) : L10n.F("{0} 分钟", m)));
         }
         if (current > 0 && !list.Any(o => o.Minutes == current))
         {
-            list.Add(new MinutesOption(current, $"{current} 分钟"));
+            list.Add(new MinutesOption(current, L10n.F("{0} 分钟", current)));
             list.Sort((a, b) => a.Minutes.CompareTo(b.Minutes));
         }
         return list;
@@ -1932,7 +1982,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
         var list = new List<TimeOption>(presets.Length + 1);
         foreach (var t in presets)
         {
-            list.Add(new TimeOption(t, t.Equals(defaultTime, StringComparison.Ordinal) ? $"{t}（默认）" : t));
+            list.Add(new TimeOption(t, t.Equals(defaultTime, StringComparison.Ordinal) ? L10n.F("{0}（默认）", t) : t));
         }
         if (!string.IsNullOrWhiteSpace(current)
             && !list.Any(o => o.Value.Equals(current, StringComparison.Ordinal)))
@@ -1944,10 +1994,10 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
 
     private static string FormatMinutesDuration(uint minutes)
     {
-        if (minutes < 60) return $"{minutes} 分钟";
+        if (minutes < 60) return L10n.F("{0} 分钟", minutes);
         var h = minutes / 60;
         var m = minutes % 60;
-        return m == 0 ? $"{h} 小时" : $"{h} 小时 {m} 分";
+        return m == 0 ? L10n.F("{0} 小时", h) : L10n.F("{0} 小时 {1} 分", h, m);
     }
 
     private static string NormalizeExeInput(string raw)
@@ -2012,7 +2062,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             },
         };
 
-    private static NotificationsOverviewDto CloneOverview(NotificationsOverviewDto src) =>
+    internal static NotificationsOverviewDto CloneOverview(NotificationsOverviewDto src) =>
         new()
         {
             Sedentary = new SedentaryConfigDto

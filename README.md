@@ -1,61 +1,69 @@
-# FluentTime
+<p align="center">
+  <img src="assets/logo.svg" width="84" height="84" alt="FluentTime" />
+</p>
 
-**Windows 11 原生屏幕使用时间工具** —— 基于 **Rust 双进程内核** 与 **Microsoft.UI.Reactor（.NET 10 Native AOT）** 构建，纯正 **Fluent 2** 视觉语言，完全离线、隐私优先，以 **GPL-3.0-only** 开源。
+<h1 align="center">FluentTime</h1>
 
----
+<p align="center">
+  Windows 11 本地屏幕使用时间与键鼠统计工具。
+</p>
 
-## 核心特性
+基于 [Mystic-Stars/echo](https://github.com/Mystic-Stars/echo) 重构，保留了 Rust 后台采集与统计核心，界面换成纯 C# 写的 WinUI 3（`Microsoft.UI.Reactor` + `.NET 10 Native AOT` + Win2D），样式跟着 Windows 11 的 Mica 和系统主题色走。
 
-- **原生轻量化双进程**：后台采集进程 `FluentTimeDaemon.exe` 采用纯单线程 Win32 消息循环（零 Tokio、零 UI 框架，常驻内存目标 `< 8 MB`）；界面进程 `FluentTime.exe` 按需启动、关闭即退出，采用 `.NET 10 Native AOT` 编译，零 XAML、零 WebView2。
-- **纯正 Fluent 2 体验**：完整跟随 Windows 11 系统强调色、Mica 背景材质与浅/深色主题，搭配 Microsoft Fluent System Icons 与 Win2D 硬件加速图表。
-- **清晰数据洞察**：今日 24 小时时间色带、屏幕使用日/周/月视图、应用排行与单应用详情、键鼠活跃统计、排除名单 / 白名单规则、CSV / JSON 只读快照导出与安全清库。
-- **离线隐私底线**：只计数，绝不记录按键内容、按键顺序或窗口标题；数据仅存于本机 SQLite WAL（`%LOCALAPPDATA%\FluentTime\fluenttime.db`），无账号、无遥测。
+## 能做什么
 
----
+- **屏幕使用时间**：按日、周、月看前台应用时长、24 小时时间轴、日历热力图和应用详情。
+- **键鼠统计**：104 / 87 键位热力图、常用快捷键（`Ctrl+C`/`V`/`Z`/`S` 等白名单组合）、点击、滚轮和鼠标移动距离。
+- **提醒与报告**：久坐、护眼（20-20-20）、深夜、应用每日限额，以及周报 / 月报 / 年报导出图片（支持隐藏应用名脱敏）。
+- **多语言**：支持简体中文、繁體中文、English、日本語、한국어、Русский。
+- **后台轻、界面按需开**：后台采集进程 `FluentTimeDaemon.exe` 是纯 Win32 单线程 Rust 程序（不带 Tokio 和 UI）；主窗口 `FluentTime.exe` 关闭即退出。
 
-## 架构总览
+## 隐私
 
-| 模块 | 路径 | 职责与技术栈 |
-| :--- | :--- | :--- |
-| **Rust 核心库** | `crates/fluenttime-core` | SQLite WAL 存储与迁移、统计聚合、日期换算、TOML 配置、命名管道协议、导出（100% 脱机单测） |
-| **Rust 后台守护** | `crates/fluenttime-daemon` | `FluentTimeDaemon.exe`：单线程 Win32 前台窗口追踪、Raw Input 键鼠计数、空闲/电源/锁屏处理、托盘与提醒、命名管道服务端 |
-| **Rust FFI 桥接** | `crates/fluenttime-ffi` | `fluenttime_ffi.dll`：UTF-8 JSON 命令分发、`csbindgen` 自动生成 C# P/Invoke 绑定（`NativeMethods.g.cs`） |
-| **Reactor 原生壳层** | `src/FluentTime.App` | `FluentTime.exe`：Microsoft.UI.Reactor + WinAppSDK 2.7 + Win2D，System.Text.Json Source Generator 零反射 Native AOT |
-| **工程脚本** | `scripts/` | `Run-Dev.ps1`（隔离开发启动）、`demo.ps1`（200 天演示数据）、`check.ps1`（全仓质量门禁） |
+数据全部存在本机 SQLite（`%LOCALAPPDATA%\FluentTime\fluenttime.db`），没有账号，也不上传任何使用记录。
 
-更多技术边界与设计规范见 [TECH_SPEC.md](TECH_SPEC.md) 与 [DESIGN.md](DESIGN.md)。
+只做计数和时长统计，不记录按键内容、输入顺序、窗口标题、网页 URL 或截屏。具体说明见 [PRIVACY.md](PRIVACY.md)。
 
----
+## 目录结构
 
-## 环境准备
+- `crates/fluenttime-core`：SQLite 存储、统计聚合、配置、导出、多语言逻辑
+- `crates/fluenttime-daemon`：后台采集、托盘和系统通知守护进程（`FluentTimeDaemon.exe`）
+- `crates/fluenttime-ffi`：给 C# 调的 FFI 桥接库（`fluenttime_ffi.dll`，用 `csbindgen` 生成绑定）
+- `src/FluentTime.App`：WinUI 3 / Reactor 桌面界面（`FluentTime.exe`）
+- `packaging/`、`installer/`：MSIX 商店打包与 Inno Setup 单用户安装脚本
+- `docs/`：[产品说明](docs/PRODUCT.md)、[架构文档](docs/ARCHITECTURE.md)
 
-- **Windows 10 1903+ / Windows 11**（`x64` 或 `ARM64`）
-- **Rust 1.95+**（`msvc` 工具链，支持 edition 2024）
-- **.NET 10 SDK**（含 Native AOT 编译所需的 Visual Studio C++ 构建工具）
+## 从源码构建
 
----
+需要 Windows 10 1903+ / Windows 11、Rust 1.101+（`msvc` 工具链）和 .NET 10 SDK（含 Native AOT 所需的 VC++ 工具链）。
 
-## 开发、演示与验收命令
+开发运行不要直接 `dotnet run`，用 `scripts/` 下的脚本会自动隔离开正式数据目录（`FLUENTTIME_DATA_DIR`）：
 
-> **重要**：开发与联调请统一使用 `scripts/` 下的 Windows PowerShell 5.1 脚本，**不要直接执行裸 `dotnet run`**。默认通过 `FLUENTTIME_DATA_DIR` 自动隔离数据目录、命名管道与单实例锁，避免污染本机正式记录。
+```powershell
+# 隔离开发启动（加 -WithDaemon 会一并拉起后台）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Run-Dev.ps1
 
-| 场景 | 命令（Windows PowerShell 5.1） | 说明 |
-| :--- | :--- | :--- |
-| **隔离开发启动** | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Run-Dev.ps1` | 默认使用 `%LOCALAPPDATA%\FluentTime-dev`，自动构建 Rust + C# 并清理同路径旧实例 |
-| **开发启动 + 后台守护** | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Run-Dev.ps1 -WithDaemon` | 同时拉起同目录 `FluentTimeDaemon.exe` 与 `FluentTime.exe` |
-| **仅重编 C#（跳过 Rust）** | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Run-Dev.ps1 -SkipRust` | Rust 未改动时加速增量启动；亦支持 `-NoBuild` / `-Release` / `-Platform ARM64` / `-UseProdData` |
-| **200 天演示数据一键体验** | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1` | 在 `%LOCALAPPDATA%\FluentTime-demo` 生成 200 天逼真演示库并隔离启动界面（可加 `-NoSeed` / `-WithDaemon` / `-NoLaunch`） |
-| **全仓提交门禁** | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1` | 依次执行 `cargo test`、`cargo clippy -D warnings`、`dotnet publish`（win-x64 Native AOT），硬断言 0 条 `IL2*/IL3*` 警告且无 `fluenttime_ffi.pdb` |
+# 生成 200 天演示数据看看效果
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1
 
----
+# 跑单测、clippy 和 Native AOT 零警告检查
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1
+```
 
-## 开源许可与致谢
+打包：
 
-FluentTime 依据 [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE) 开源。
+```powershell
+# MSIX（需 winapp CLI；默认依赖商店 WindowsAppRuntime 框架包，本地测用 -GenerateDevCert，上架用 -Store）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -GenerateDevCert
 
-- 核心采集与统计逻辑承继自 [Mystic-Stars/echo](https://github.com/Mystic-Stars/echo)（GPL-3.0-only）
-- 界面框架：[Microsoft.UI.Reactor](https://github.com/microsoft/microsoft-ui-reactor)（MIT）
-- 界面图标：[Microsoft Fluent System Icons](https://github.com/microsoft/fluentui-system-icons)（MIT）
-- 嵌入式数据库：[SQLite](https://sqlite.org)（Public Domain）
+# 传统单用户安装包（需 Inno Setup 6.3+）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
+```
 
-完整第三方组件与许可声明请见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
+商店提审和安装器细节分别在 [packaging/STORE_SUBMISSION.md](packaging/STORE_SUBMISSION.md) 和 [installer/README.md](installer/README.md)。
+
+## 开源协议
+
+本项目按 [GNU GPL-3.0-only](LICENSE) 开源，不提供任何担保。
+
+FluentTime 由 `diave971` 基于 [Mystic-Stars/echo](https://github.com/Mystic-Stars/echo)（Copyright © Mystic-Stars and contributors，GPL-3.0-only）于 2026 年修改派生，保留并改动了其 Rust 后台采集与统计核心，重写了桌面界面与 FFI 层。完整第三方依赖声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。

@@ -4,8 +4,7 @@ FluentTime 使用 [Inno Setup](https://jrsoftware.org/isinfo.php) 6 打包为单
 
 | 文件 | 说明 |
 | --- | --- |
-| `fluenttime.iss` | 安装脚本（UTF-8 带 BOM，CRLF；改动时请保持编码） |
-| `THIRD-PARTY-NOTICES.txt` | 第三方组件与开源许可声明，随 `LICENSE` 一并安装到 `{app}` |
+| `fluenttime.iss` | 安装脚本（UTF-8 带 BOM，CRLF；改动时请保持编码），打包时自动引用根目录 `LICENSE` 与 `THIRD-PARTY-NOTICES.txt` |
 
 ## 打包
 
@@ -32,7 +31,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
 ## 安装程序行为
 
 - 安装目录：`%LOCALAPPDATA%\Programs\FluentTime`。递归复制整个 WinAppSDK 自包含 publish 目录（排除 `*.pdb`），并附带 `LICENSE` 与 `THIRD-PARTY-NOTICES.txt`。
-- 开始菜单快捷方式：`FluentTime` → `FluentTime.exe`，绑定 AUMID `FluentTime.App`（系统 Toast 通知依赖）。
+- 开始菜单快捷方式与 AUMID：`FluentTime` → `FluentTime.exe`，绑定 AUMID `FluentTime.App`，并同步写入 `HKCU\Software\Classes\AppUserModelId\FluentTime.App`（`DisplayName` = `FluentTime`、`IconUri` = `{app}\Assets\logo-256.png`），供 Windows 11 系统 Toast 显示应用名称与图标。
 - 可选任务：创建桌面快捷方式（默认不勾选）；开机自动启动（默认勾选）→ `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入 `FluentTime` = `"<安装目录>\FluentTimeDaemon.exe"`。
 - 协议注册：`HKCU\Software\Classes\fluenttime`（含 `URL Protocol` 与 `shell\open\command` = `"<安装目录>\FluentTime.exe" "%1"`），卸载时整个键清除。
 - 覆盖安装：复制文件前执行旧版 `FluentTimeDaemon.exe --quit`；运行中的 `FluentTime.exe` 由 Restart Manager（`CloseApplications`）关闭。保留 `%LOCALAPPDATA%\FluentTime` 数据目录。

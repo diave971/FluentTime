@@ -1026,7 +1026,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let p = args.out.join(format!("{}{suffix}", paths::DB_FILE));
             if p.exists() {
                 std::fs::remove_file(&p).map_err(|e| {
-                    format!("删除 {} 失败（演示版 FluentTime 还开着？）：{e}", p.display())
+                    format!(
+                        "删除 {} 失败（演示版 FluentTime 还开着？）：{e}",
+                        p.display()
+                    )
                 })?;
             }
         }
@@ -1069,13 +1072,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         apps.push((id, def));
     }
 
-    // 「相处第 N 天」从第一天算起；欢迎卡片视为已经看过
+    // 「相处第 N 天」从第一天算起；欢迎卡片与主页首次说明卡视为已经看过
     let installed = daytime::day_start_ts(first_day, start, &tz) + 5 * 3600;
     db.meta_set("installed_at", &installed.to_string())?;
     db.meta_set(
         fluenttime_core::reminder::card::META_WELCOME,
         &installed.to_string(),
     )?;
+    db.meta_set(fluenttime_core::export::META_HOME_INTRO_DISMISSED, "1")?;
     db.conn()
         .execute("UPDATE app SET first_seen = ?1", [installed])?;
 

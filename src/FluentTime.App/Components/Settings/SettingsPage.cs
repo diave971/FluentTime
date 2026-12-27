@@ -12,7 +12,10 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.System;
 using FluentTime.App.Components.Charts;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
+using FluentTime.App.Platform;
 using FluentTime.App.State;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
@@ -23,10 +26,21 @@ internal sealed record SettingsPageProps(
     int DataVersion,
     Action OnDataMutated,
     string? TargetSection = null,
-    int HighlightNonce = 0);
+    int HighlightNonce = 0,
+    bool IsDark = false,
+    bool IsActive = true);
 
 internal sealed class SettingsPage : Component<SettingsPageProps>
 {
+    private (int DataVersion, bool IsDark, string? TargetSection, int HighlightNonce) _lastRendered;
+    private bool _hasOpenConfirm;
+
+    protected override bool ShouldUpdate(SettingsPageProps? oldProps, SettingsPageProps? newProps)
+    {
+        if (newProps is null) return false;
+        if (!newProps.IsActive) return _hasOpenConfirm;
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.TargetSection, newProps.HighlightNonce);
+    }
     private sealed record NoticeBanner(
         InfoBarSeverity Severity,
         string Title,
@@ -40,33 +54,57 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     private const double ControlColumnWidth = 216.0;
 
     private static readonly string[] ThemeValues = ["system", "light", "dark"];
-    private static readonly string[] ThemeLabels = ["跟随系统", "浅色", "深色"];
+    private static readonly string[] LanguageValues = ["system", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "ru-RU"];
+    private static readonly string[] KeyboardLayoutValues = ["full104", "tkl87"];
 
-    private static readonly TimezoneOption[] PresetTimezones =
+    private static string[] GetThemeLabels() =>
+        [L10n.T("跟随系统"), L10n.T("浅色"), L10n.T("深色")];
+
+    private static string[] GetLanguageLabels() =>
     [
-        new(null, "跟随系统"),
-        new(480, "UTC+08:00（北京 / 上海）"),
-        new(0, "UTC+00:00（协调世界时）"),
-        new(540, "UTC+09:00（东京 / 首尔）"),
-        new(60, "UTC+01:00（柏林 / 巴黎）"),
-        new(-300, "UTC-05:00（纽约 / 多伦多）"),
-        new(-480, "UTC-08:00（洛杉矶 / 温哥华）"),
+        L10n.T("跟随系统"),
+        "简体中文",
+        "繁體中文",
+        "English",
+        "日本語",
+        "한국어",
+        "Русский",
+    ];
+
+    private static string[] GetKeyboardLayoutLabels() =>
+        [L10n.T("104 全键盘（默认）"), L10n.T("87 键 TKL")];
+
+    private static string[] GetKeyboardLayoutShortLabels() =>
+        [L10n.T("104 全键盘"), L10n.T("87 键 TKL")];
+
+    private static TimezoneOption[] GetPresetTimezones() =>
+    [
+        new(null, L10n.T("跟随系统")),
+        new(480, L10n.T("UTC+08:00（北京 / 上海）")),
+        new(0, L10n.T("UTC+00:00（协调世界时）")),
+        new(540, L10n.T("UTC+09:00（东京 / 首尔）")),
+        new(60, L10n.T("UTC+01:00（柏林 / 巴黎）")),
+        new(-300, L10n.T("UTC-05:00（纽约 / 多伦多）")),
+        new(-480, L10n.T("UTC-08:00（洛杉矶 / 温哥华）")),
     ];
 
     private static readonly uint[] PresetIdleMinutes = [3, 5, 10, 15, 30];
 
-    private static readonly ThirdPartyCredit[] Credits =
+    private static ThirdPartyCredit[] GetCredits() =>
     [
-        new("Mystic-Stars/echo", "GPL-3.0", "核心窗口采集与屏幕统计模型承继"),
-        new("Microsoft.UI.Reactor", "MIT", ".NET 10 Native AOT 声明式 WinUI 3 UI 框架"),
-        new("Microsoft Fluent System Icons", "MIT", "微软原生 Fluent 2 系统矢量图标集"),
-        new("SQLite", "Public Domain", "本地 WAL 模式轻量持久化存储引擎"),
+        new("Mystic-Stars/echo", "GPL-3.0-only", L10n.T("上游项目（2026 年修改派生，承继 Rust 核心采集与统计逻辑）")),
+        new("Microsoft.UI.Reactor", "MIT", L10n.T(".NET 10 Native AOT 声明式 WinUI 3 UI 框架")),
+        new("Microsoft Fluent System Icons", "MIT", L10n.T("微软原生 Fluent 2 系统矢量图标集")),
+        new("SQLite", "Public Domain", L10n.T("本地 WAL 模式轻量持久化存储引擎")),
     ];
 
     public override Element Render()
     {
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.TargetSection, Props.HighlightNonce);
+
         // 所有 Hooks 严格位于顶部无条件调用
-        var (settings, setSettings) = UseState<SettingsDto?>(null, threadSafe: true);
+        var cachedSettings = PageDataCache.GetSettings(out var cacheFresh) is { } cached ? CloneSettings(cached) : null;
+        var (settings, setSettings) = UseState<SettingsDto?>(cachedSettings, threadSafe: true);
         var (loadError, setLoadError) = UseState<string?>(null, threadSafe: true);
         var (reloadTick, setReloadTick) = UseState(0);
         var (isBusy, setIsBusy) = UseState(false, threadSafe: true);
@@ -76,15 +114,32 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var (manualExe, setManualExe) = UseState(string.Empty);
         var (manualExeError, setManualExeError) = UseState<string?>(null);
         var (notice, setNotice) = UseState<NoticeBanner?>(null, threadSafe: true);
+        var (packagedStartup, setPackagedStartup) = UseState<PackageIdentity.PackagedStartupState?>(null, threadSafe: true);
         var (aboutExpanded, setAboutExpanded) = UseState(false);
         var (showDaemonDetails, setShowDaemonDetails) = UseState(false);
         var (highlightedSection, setHighlightedSection) = UseState<string?>(null);
         var sectionRefs = UseRef(new Dictionary<string, FrameworkElement>(StringComparer.Ordinal));
+        var saveGateRef = UseRef(new SemaphoreSlim(1, 1));
+        var daemonActionRef = UseRef(false);
+        var refreshingStatusRef = UseRef(false);
+        var hasLoadedOnceRef = UseRef(false);
+        var initialCacheFreshRef = UseRef(cachedSettings is not null && cacheFresh);
         var mountedRef = UseRef(true);
 
-        var isWide = UseBreakpoint(880);
-        var isMedium = UseBreakpoint(640);
+        _hasOpenConfirm = confirmClear || confirmEmptyAllowlist;
+
+        var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
+        var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
         var reducedMotion = UseReducedMotion();
+
+        UseEffect(() =>
+        {
+            if (!Props.IsActive)
+            {
+                if (confirmClear) setConfirmClear(false);
+                if (confirmEmptyAllowlist) setConfirmEmptyAllowlist(false);
+            }
+        }, Props.IsActive);
 
         UseEffect(() =>
         {
@@ -108,7 +163,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         el.StartBringIntoView(new BringIntoViewOptions
                         {
                             VerticalAlignmentRatio = 0.35,
-                            AnimationDesired = !reducedMotion
+                            AnimationDesired = !PageChrome.ShouldReduceMotion(reducedMotion)
                         });
                     }
                     catch { }
@@ -132,6 +187,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
         UseEffect(() =>
         {
+            var isFirstEffect = !hasLoadedOnceRef.Current;
+            hasLoadedOnceRef.Current = true;
+            if (isFirstEffect && initialCacheFreshRef.Current && settings is not null && !PackageIdentity.IsPackaged)
+            {
+                return () => { };
+            }
+
             var cts = new CancellationTokenSource();
             var ct = cts.Token;
 
@@ -140,16 +202,27 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 try
                 {
                     var res = await CoreBridge.GetSettingsAsync(ct).ConfigureAwait(false);
+                    PackageIdentity.PackagedStartupState? startupState = null;
+                    if (PackageIdentity.IsPackaged)
+                    {
+                        startupState = await PackageIdentity.GetStartupTaskStatusAsync().ConfigureAwait(false);
+                    }
                     if (ct.IsCancellationRequested || !mountedRef.Current) return;
+
+                    if (startupState is not null)
+                    {
+                        setPackagedStartup(startupState);
+                    }
 
                     if (res.IsOk && res.Data is not null)
                     {
+                        PageDataCache.SetSettings(CloneSettings(res.Data));
                         setSettings(CloneSettings(res.Data));
                         setLoadError(null);
                     }
                     else
                     {
-                        setLoadError(res.ErrorMessage ?? "无法读取本地设置");
+                        setLoadError(res.ErrorMessage ?? L10n.T("无法读取本地设置"));
                     }
                 }
                 catch (OperationCanceledException) { }
@@ -157,7 +230,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     if (!ct.IsCancellationRequested && mountedRef.Current)
                     {
-                        setLoadError($"读取设置时发生异常：{ex.Message}");
+                        setLoadError(L10n.F("读取设置时发生异常：{0}", ex.Message));
                     }
                 }
             }
@@ -178,17 +251,19 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             SettingsDto updated,
             string successTitle,
             bool themeChanged = false,
+            bool languageChanged = false,
             string? toastActionLabel = null,
-            Func<Task>? toastOnAction = null)
+            Func<Task>? toastOnAction = null,
+            Func<string>? getSuccessTitle = null)
         {
             if (isBusy) return;
-            setIsBusy(true);
             setSettings(updated);
             if (themeChanged)
             {
                 AppThemeStore.SetThemeMode(updated.Theme);
             }
 
+            await saveGateRef.Current.WaitAsync();
             try
             {
                 var req = BuildSaveRequest(updated);
@@ -205,24 +280,20 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        "保存设置失败，已恢复原配置",
-                        res.ErrorMessage ?? "写入配置文件失败，请检查文件权限或配置格式。"));
+                        L10n.T("保存设置失败，已恢复原配置"),
+                        res.ErrorMessage ?? L10n.T("写入配置文件失败，请检查文件权限或配置格式。")));
                     return;
                 }
 
-                if (!string.IsNullOrWhiteSpace(res.Data.Warning))
+                if (languageChanged)
                 {
-                    setNotice(new NoticeBanner(
-                        InfoBarSeverity.Warning,
-                        successTitle,
-                        res.Data.Warning));
-                }
-                else
-                {
-                    setNotice(null);
+                    AppLanguageStore.SetLanguageMode(updated.Language);
                 }
 
-                ToastStore.Show(successTitle, toastActionLabel, toastOnAction);
+                var resolvedSuccessTitle = getSuccessTitle?.Invoke() ?? successTitle;
+                setNotice(null);
+                ToastStore.Show(resolvedSuccessTitle, toastActionLabel, toastOnAction);
+                PageDataCache.SetSettings(CloneSettings(updated));
                 Props.OnDataMutated();
             }
             catch (Exception ex)
@@ -235,28 +306,73 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 }
                 setNotice(new NoticeBanner(
                     InfoBarSeverity.Error,
-                    "保存设置失败，已恢复原配置",
+                    L10n.T("保存设置失败，已恢复原配置"),
                     ex.Message));
             }
             finally
             {
-                if (mountedRef.Current)
-                {
-                    setIsBusy(false);
-                }
+                saveGateRef.Current.Release();
             }
         }
 
         async Task ToggleAutostartAsync(SettingsDto current, bool enabled)
         {
-            if (isBusy || !current.AutostartAvailable || enabled == current.AutostartEnabled) return;
+            if (isBusy) return;
+
+            if (PackageIdentity.IsPackaged)
+            {
+                var currentState = packagedStartup;
+                if (currentState is null || !currentState.Available || enabled == currentState.Enabled) return;
+
+                await saveGateRef.Current.WaitAsync();
+                try
+                {
+                    var nextState = await PackageIdentity.SetStartupTaskEnabledAsync(enabled);
+                    if (!mountedRef.Current) return;
+
+                    setPackagedStartup(nextState);
+                    if (enabled && nextState.DisabledByUser)
+                    {
+                        setNotice(new NoticeBanner(
+                            InfoBarSeverity.Warning,
+                            L10n.T("需要在 Windows 系统设置中重新开启"),
+                            nextState.Description));
+                        return;
+                    }
+
+                    if (enabled && !nextState.Enabled)
+                    {
+                        setNotice(new NoticeBanner(
+                            InfoBarSeverity.Warning,
+                            L10n.T("未能开启开机自动启动"),
+                            nextState.Description));
+                        return;
+                    }
+
+                    setNotice(null);
+                    ToastStore.Show(nextState.Enabled ? L10n.T("已开启开机自动启动") : L10n.T("已关闭开机自动启动"));
+                }
+                catch (Exception ex)
+                {
+                    if (!mountedRef.Current) return;
+                    setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("修改开机自启失败"), ex.Message));
+                }
+                finally
+                {
+                    saveGateRef.Current.Release();
+                }
+
+                return;
+            }
+
+            if (!current.AutostartAvailable || enabled == current.AutostartEnabled) return;
             var previous = CloneSettings(current);
             var optimistic = CloneSettings(current);
             optimistic.AutostartEnabled = enabled;
 
-            setIsBusy(true);
             setSettings(optimistic);
 
+            await saveGateRef.Current.WaitAsync();
             try
             {
                 var res = await CoreBridge.SetAutostartAsync(enabled);
@@ -267,30 +383,28 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     setSettings(previous);
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        "修改开机自启失败",
-                        res.ErrorMessage ?? "无法更新 Windows 登录自启配置，已恢复原状态。"));
+                        L10n.T("修改开机自启失败"),
+                        res.ErrorMessage ?? L10n.T("无法更新 Windows 登录自启配置，已恢复原状态。")));
                     return;
                 }
 
                 var synced = CloneSettings(optimistic);
                 synced.AutostartEnabled = res.Data.Enabled;
                 synced.AutostartAvailable = res.Data.Available;
+                PageDataCache.SetSettings(CloneSettings(synced));
                 setSettings(synced);
                 setNotice(null);
-                ToastStore.Show(synced.AutostartEnabled ? "已开启开机自动启动" : "已关闭开机自动启动");
+                ToastStore.Show(synced.AutostartEnabled ? L10n.T("已开启开机自动启动") : L10n.T("已关闭开机自动启动"));
             }
             catch (Exception ex)
             {
                 if (!mountedRef.Current) return;
                 setSettings(previous);
-                setNotice(new NoticeBanner(InfoBarSeverity.Error, "修改开机自启失败", ex.Message));
+                setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("修改开机自启失败"), ex.Message));
             }
             finally
             {
-                if (mountedRef.Current)
-                {
-                    setIsBusy(false);
-                }
+                saveGateRef.Current.Release();
             }
         }
 
@@ -300,8 +414,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             string successTitle,
             string failureTitle)
         {
-            if (isBusy) return;
-            setIsBusy(true);
+            if (isBusy || daemonActionRef.Current) return;
+            daemonActionRef.Current = true;
             try
             {
                 var res = await action();
@@ -312,12 +426,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
                         failureTitle,
-                        res.ErrorMessage ?? "后台记录服务操作失败。"));
+                        res.ErrorMessage ?? L10n.T("后台记录服务操作失败。")));
                     return;
                 }
 
                 var updated = CloneSettings(current);
                 updated.Daemon = CloneDaemon(res.Data);
+                PageDataCache.SetSettings(CloneSettings(updated));
                 setSettings(updated);
 
                 if (res.Data.Running)
@@ -329,8 +444,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Warning,
-                        "后台服务尚未就绪",
-                        "已发出指令，但尚未检测到运行中的后台进程，可稍候点击刷新重试。"));
+                        L10n.T("后台服务尚未就绪"),
+                        L10n.T("已发出指令，但尚未检测到运行中的后台进程，可稍候点击刷新重试。")));
                 }
 
                 Props.OnDataMutated();
@@ -342,17 +457,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             }
             finally
             {
-                if (mountedRef.Current)
-                {
-                    setIsBusy(false);
-                }
+                daemonActionRef.Current = false;
             }
         }
 
         async Task RefreshDaemonStatusAsync(SettingsDto current)
         {
-            if (isBusy) return;
-            setIsBusy(true);
+            if (isBusy || refreshingStatusRef.Current) return;
+            refreshingStatusRef.Current = true;
             try
             {
                 var res = await CoreBridge.GetDaemonStatusAsync();
@@ -362,6 +474,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     var updated = CloneSettings(current);
                     updated.Daemon = CloneDaemon(res.Data);
+                    PageDataCache.SetSettings(CloneSettings(updated));
                     setSettings(updated);
                     Props.OnDataMutated();
                 }
@@ -369,21 +482,18 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        "刷新后台状态失败",
-                        res.ErrorMessage ?? "无法读取后台服务状态。"));
+                        L10n.T("刷新后台状态失败"),
+                        res.ErrorMessage ?? L10n.T("无法读取后台服务状态。")));
                 }
             }
             catch (Exception ex)
             {
                 if (!mountedRef.Current) return;
-                setNotice(new NoticeBanner(InfoBarSeverity.Error, "刷新后台状态失败", ex.Message));
+                setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("刷新后台状态失败"), ex.Message));
             }
             finally
             {
-                if (mountedRef.Current)
-                {
-                    setIsBusy(false);
-                }
+                refreshingStatusRef.Current = false;
             }
         }
 
@@ -393,14 +503,16 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             var normalized = NormalizeExeInput(rawExe);
             if (string.IsNullOrEmpty(normalized))
             {
-                setManualExeError("请输入有效的进程名，例如 Code.exe、msedge.exe");
+                setManualExeError(L10n.T("请输入有效的进程名，例如 Code.exe、msedge.exe"));
                 return;
             }
 
             var activeList = current.AllowlistEnabled ? current.AllowedApps : current.ExcludedApps;
             if (activeList.Any(x => x.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
             {
-                setManualExeError($"{normalized} 已在当前{(current.AllowlistEnabled ? "白名单" : "排除名单")}中");
+                setManualExeError(current.AllowlistEnabled
+                    ? L10n.F("{0} 已在当前白名单中", normalized)
+                    : L10n.F("{0} 已在当前排除名单中", normalized));
                 return;
             }
 
@@ -418,11 +530,12 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             setManualExeError(null);
             if (clearInput) setManualExe(string.Empty);
 
-            var modeLabel = updated.AllowlistEnabled ? "白名单" : "排除名单";
             await SaveSettingsWithRollbackAsync(
                 previous,
                 updated,
-                $"已将 {normalized} 加入{modeLabel}");
+                updated.AllowlistEnabled
+                    ? L10n.F("已将 {0} 加入白名单", normalized)
+                    : L10n.F("已将 {0} 加入排除名单", normalized));
         }
 
         async Task RemoveAppFromActiveFilterAsync(SettingsDto current, string exeName)
@@ -436,21 +549,22 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             if (removed <= 0) return;
 
             var removedExe = exeName;
-            var modeLabel = wasAllowlist ? "白名单" : "排除名单";
             var onDataMutated = Props.OnDataMutated;
 
             await SaveSettingsWithRollbackAsync(
                 previous,
                 updated,
-                $"已从{modeLabel}移除 {removedExe}",
-                toastActionLabel: "撤销",
+                wasAllowlist
+                    ? L10n.F("已从白名单移除 {0}", removedExe)
+                    : L10n.F("已从排除名单移除 {0}", removedExe),
+                toastActionLabel: L10n.T("撤销"),
                 toastOnAction: async () =>
                 {
                     var latestRes = await CoreBridge.GetSettingsAsync().ConfigureAwait(false);
                     if (!latestRes.IsOk || latestRes.Data is null)
                     {
                         ToastStore.Show(
-                            $"撤销移除失败：{latestRes.ErrorMessage ?? "无法读取最新配置"}",
+                            L10n.F("撤销移除失败：{0}", latestRes.ErrorMessage ?? L10n.T("无法读取最新配置")),
                             kind: ToastKind.Warning);
                         return;
                     }
@@ -466,12 +580,14 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     if (saveRes.IsOk && saveRes.Data?.Saved == true)
                     {
                         onDataMutated();
-                        ToastStore.Show($"已将 {removedExe} 恢复至{modeLabel}");
+                        ToastStore.Show(wasAllowlist
+                            ? L10n.F("已将 {0} 恢复至白名单", removedExe)
+                            : L10n.F("已将 {0} 恢复至排除名单", removedExe));
                     }
                     else
                     {
                         ToastStore.Show(
-                            $"撤销移除失败：{saveRes.ErrorMessage ?? "无法写回最新配置"}",
+                            L10n.F("撤销移除失败：{0}", saveRes.ErrorMessage ?? L10n.T("无法写回最新配置")),
                             kind: ToastKind.Warning);
                     }
                 });
@@ -481,21 +597,37 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         {
             try
             {
-                var res = await CoreBridge.OpenFolderAsync(kind, path);
+                CoreResult<bool> res;
+                if (PackageIdentity.IsPackaged
+                    && !AppDataPaths.IsIsolated
+                    && string.IsNullOrWhiteSpace(path)
+                    && (string.Equals(kind, "data", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(kind, "logs", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var physical = PackageIdentity.ResolveExternalFolderPath(kind);
+                    res = !string.IsNullOrWhiteSpace(physical)
+                        ? await CoreBridge.OpenFolderAsync("path", physical)
+                        : await CoreBridge.OpenFolderAsync(kind, path);
+                }
+                else
+                {
+                    res = await CoreBridge.OpenFolderAsync(kind, path);
+                }
+
                 if (!mountedRef.Current) return;
                 if (!res.IsOk)
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        "无法打开目录",
-                        res.ErrorMessage ?? "目标目录不存在或无法启动资源管理器。"));
+                        L10n.T("无法打开目录"),
+                        res.ErrorMessage ?? L10n.T("目标目录不存在或无法启动资源管理器。")));
                 }
             }
             catch (Exception ex)
             {
                 if (mountedRef.Current)
                 {
-                    setNotice(new NoticeBanner(InfoBarSeverity.Error, "无法打开目录", ex.Message));
+                    setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("无法打开目录"), ex.Message));
                 }
             }
         }
@@ -508,8 +640,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 var folder = await PickFolderAsync(new()
                 {
                     Title = format.Equals("json", StringComparison.OrdinalIgnoreCase)
-                        ? "选择 JSON 导出目标文件夹"
-                        : "选择 CSV 导出目标文件夹"
+                        ? L10n.T("选择 JSON 导出目标文件夹")
+                        : L10n.T("选择 CSV 导出目标文件夹")
                 });
                 if (!mountedRef.Current || folder is null || string.IsNullOrWhiteSpace(folder.Path))
                 {
@@ -524,23 +656,23 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        $"导出 {format.ToUpperInvariant()} 失败",
-                        res.ErrorMessage ?? "导出数据时发生错误。"));
+                        L10n.F("导出 {0} 失败", format.ToUpperInvariant()),
+                        res.ErrorMessage ?? L10n.T("导出数据时发生错误。")));
                     return;
                 }
 
                 var outputPath = res.Data.OutputPath;
                 setNotice(null);
                 ToastStore.Show(
-                    $"已导出 {res.Data.Format.ToUpperInvariant()}（共 {res.Data.FileCount} 个文件）",
-                    actionLabel: "打开导出目录",
+                    L10n.F("已导出 {0}（共 {1} 个文件）", res.Data.Format.ToUpperInvariant(), res.Data.FileCount),
+                    actionLabel: L10n.T("打开导出目录"),
                     onAction: async () =>
                     {
                         var openRes = await CoreBridge.OpenFolderAsync("path", outputPath).ConfigureAwait(false);
                         if (!openRes.IsOk)
                         {
                             ToastStore.Show(
-                                $"无法打开导出目录：{openRes.ErrorMessage ?? "目标目录不存在"}",
+                                L10n.F("无法打开导出目录：{0}", openRes.ErrorMessage ?? L10n.T("目标目录不存在")),
                                 kind: ToastKind.Warning);
                         }
                     });
@@ -551,7 +683,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        $"导出 {format.ToUpperInvariant()} 失败",
+                        L10n.F("导出 {0} 失败", format.ToUpperInvariant()),
                         ex.Message));
                 }
             }
@@ -580,8 +712,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Error,
-                        "已取消或未能清除数据",
-                        res.ErrorMessage ?? "清除数据时发生异常，请稍后重试。"));
+                        L10n.T("已取消或未能清除数据"),
+                        res.ErrorMessage ?? L10n.T("清除数据时发生异常，请稍后重试。")));
                     return;
                 }
 
@@ -589,22 +721,23 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 {
                     setNotice(new NoticeBanner(
                         InfoBarSeverity.Warning,
-                        "数据库已清空，请注意后台状态",
+                        L10n.T("数据库已清空，请注意后台状态"),
                         res.Data.Warning));
                 }
                 else
                 {
                     setNotice(null);
-                    ToastStore.Show("已清除全部使用记录");
+                    ToastStore.Show(L10n.T("已清除全部使用记录"));
                 }
 
+                PageDataCache.ClearAll();
                 Props.OnDataMutated();
             }
             catch (Exception ex)
             {
                 if (!mountedRef.Current) return;
                 setConfirmClear(false);
-                setNotice(new NoticeBanner(InfoBarSeverity.Error, "清除全部数据失败", ex.Message));
+                setNotice(new NoticeBanner(InfoBarSeverity.Error, L10n.T("清除全部数据失败"), ex.Message));
             }
             finally
             {
@@ -616,23 +749,16 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             }
         }
 
-        var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
+        var pageInset = PageChrome.PageInset(isWide, isMedium);
 
         // ── 页面主体构建（全站一致 32px/24px/16px 页边距 + Fluent 2 28px SemiBold 页头） ──
 
-        var pageItems = new List<Element>
-        {
-            VStack(4,
-                Title("设置")
-                    .FontSize(28)
-                    .SemiBold()
-                    .HeadingLevel(AutomationHeadingLevel.Level1),
-                Caption("配置应用外观、采集规则、过滤名单与本机隐私数据")
-                    .Foreground(Theme.SecondaryText)
-            )
-            .Margin(0, 0, 0, 20)
-            .WithKey("settings-header")
-        };
+        var headerRow = PageChrome.PageHeader(
+            L10n.T("设置"),
+            L10n.T("配置应用外观、采集规则、过滤名单与本机隐私数据"),
+            isWide: isWide);
+
+        var pageItems = new List<Element>();
 
         if (notice is not null)
         {
@@ -643,7 +769,6 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 IsClosable = true
             })
             .Closed(() => setNotice(null))
-            .Margin(0, 0, 0, 16)
             .WithKey("settings-notice");
 
             pageItems.Add(bar);
@@ -654,12 +779,12 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             if (!string.IsNullOrWhiteSpace(loadError))
             {
                 pageItems.Add(
-                    (InfoBar("无法加载设置", loadError) with
+                    (InfoBar(L10n.T("无法加载设置"), loadError) with
                     {
                         IsOpen = true,
                         Severity = InfoBarSeverity.Error,
                         IsClosable = false,
-                        ActionButtonContent = "重试"
+                        ActionButtonContent = L10n.T("重试")
                     })
                     .ActionButtonClick(() =>
                     {
@@ -672,29 +797,33 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             else
             {
                 pageItems.Add(
-                    HStack(12,
-                        ProgressRing().IsActive(true).Size(20, 20),
-                        Body("正在读取配置与后台状态...").Foreground(Theme.SecondaryText)
-                    )
-                    .VAlign(VerticalAlignment.Center)
-                    .Padding(0, 12, 0, 12)
-                    .WithKey("settings-loading")
+                    PageChrome.PageLoadingState(L10n.T("正在读取本地设置…"))
+                        .WithKey("settings-loading")
                 );
             }
         }
         else
         {
             var current = settings;
+            var settingsGroups = new List<Element>();
 
             // ════════════════════════════════════════════════════════════════
             // 分组 1：外观与行为
             // ════════════════════════════════════════════════════════════════
-            pageItems.Add(GroupTitle("外观与行为", firstGroup: true));
+            settingsGroups.Add(GroupTitle(L10n.T("外观与行为"), firstGroup: true));
 
+            var themeLabels = GetThemeLabels();
             var themeIndex = Array.FindIndex(
                 ThemeValues,
                 v => v.Equals(current.Theme, StringComparison.OrdinalIgnoreCase));
             if (themeIndex < 0) themeIndex = 0;
+
+            var languageLabels = GetLanguageLabels();
+            var normalizedLang = AppLanguageStore.NormalizeLanguageMode(current.Language);
+            var languageIndex = Array.FindIndex(
+                LanguageValues,
+                v => v.Equals(normalizedLang, StringComparison.OrdinalIgnoreCase));
+            if (languageIndex < 0) languageIndex = 0;
 
             Element WrapAnchor(string id, Element card)
             {
@@ -706,12 +835,41 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     .Set(b => sectionRefs.Current[id] = b);
             }
 
+            var languageCard = WrapAnchor("language", SettingsRowCard(
+                FluentSystemIcons.Globe,
+                L10n.T("界面语言"),
+                L10n.T("选择界面、托盘菜单与通知的显示语言，默认跟随 Windows 系统语言"),
+                trailing: ComboBox(
+                    languageLabels,
+                    selectedIndex: languageIndex,
+                    onSelectedIndexChanged: idx =>
+                    {
+                        if (idx < 0 || idx >= LanguageValues.Length || idx == languageIndex || isBusy) return;
+                        var chosenIndex = idx;
+                        var prev = CloneSettings(current);
+                        var next = CloneSettings(current);
+                        next.Language = LanguageValues[chosenIndex];
+                        _ = SaveSettingsWithRollbackAsync(
+                            prev,
+                            next,
+                            string.Empty,
+                            languageChanged: true,
+                            getSuccessTitle: () =>
+                            {
+                                var nextLabel = chosenIndex == 0 ? L10n.T("跟随系统") : GetLanguageLabels()[chosenIndex];
+                                return L10n.F("界面语言已切换为「{0}」", nextLabel);
+                            });
+                    })
+                    .Width(ControlColumnWidth)
+                    .IsEnabled(!isBusy)
+                    .AutomationName(L10n.T("界面语言"))));
+
             var themeCard = WrapAnchor("theme", SettingsRowCard(
                 FluentSystemIcons.DarkTheme,
-                "应用主题",
-                "选择应用显示的外观模式，始终跟随 Windows 11 系统强调色",
+                L10n.T("应用主题"),
+                L10n.T("选择应用显示的外观模式，始终跟随 Windows 11 系统强调色"),
                 trailing: ComboBox(
-                    ThemeLabels,
+                    themeLabels,
                     selectedIndex: themeIndex,
                     onSelectedIndexChanged: idx =>
                     {
@@ -722,29 +880,92 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            $"已切换至「{ThemeLabels[idx]}」主题",
+                            L10n.F("已切换至「{0}」主题", themeLabels[idx]),
                             themeChanged: true);
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("应用主题")));
+                    .AutomationName(L10n.T("应用主题"))));
 
-            var autostartDesc = current.AutostartAvailable
-                ? "登录 Windows 后自动在后台启动记录"
-                : "未在程序同目录找到 FluentTimeDaemon.exe，当前不可配置开机自启";
+            var keyboardLayoutLabels = GetKeyboardLayoutLabels();
+            var keyboardLayoutShortLabels = GetKeyboardLayoutShortLabels();
+            var keyboardLayoutIndex = Array.FindIndex(
+                KeyboardLayoutValues,
+                v => v.Equals(current.KeyboardLayout, StringComparison.OrdinalIgnoreCase));
+            if (keyboardLayoutIndex < 0) keyboardLayoutIndex = 0;
+
+            var keyboardLayoutCard = WrapAnchor("keyboard-layout", SettingsRowCard(
+                FluentSystemIcons.Keyboard,
+                L10n.T("键盘热力图布局"),
+                L10n.T("选择「键盘与鼠标」页面展示的键位配列（默认 104 全键盘，窄窗口下自动折叠小键盘）"),
+                trailing: ComboBox(
+                    keyboardLayoutLabels,
+                    selectedIndex: keyboardLayoutIndex,
+                    onSelectedIndexChanged: idx =>
+                    {
+                        if (idx < 0 || idx >= KeyboardLayoutValues.Length || idx == keyboardLayoutIndex || isBusy) return;
+                        var prev = CloneSettings(current);
+                        var next = CloneSettings(current);
+                        next.KeyboardLayout = KeyboardLayoutValues[idx];
+                        _ = SaveSettingsWithRollbackAsync(
+                            prev,
+                            next,
+                            L10n.F("键盘热力图布局已切换为「{0}」", keyboardLayoutShortLabels[idx]));
+                    })
+                    .Width(ControlColumnWidth)
+                    .IsEnabled(!isBusy)
+                    .AutomationName(L10n.T("键盘热力图布局"))));
+
+            var isPackaged = PackageIdentity.IsPackaged;
+            var autostartEnabled = isPackaged
+                ? packagedStartup?.Enabled ?? false
+                : current.AutostartEnabled;
+            var autostartAvailable = isPackaged
+                ? packagedStartup?.Available ?? false
+                : current.AutostartAvailable;
+            var autostartDesc = isPackaged
+                ? (packagedStartup?.Description ?? L10n.T("正在读取 Windows 启动任务状态…"))
+                : (current.AutostartAvailable
+                    ? L10n.T("登录 Windows 后自动在后台启动记录")
+                    : L10n.T("未在程序同目录找到 FluentTimeDaemon.exe，当前不可配置开机自启"));
+
+            Element autostartTrailing = isPackaged && packagedStartup?.DisabledByUser == true
+                ? HStack(8,
+                    Button(L10n.T("系统启动设置"), () => _ = PackageIdentity.OpenWindowsStartupSettingsAsync())
+                        .IsEnabled(!isBusy)
+                        .AutomationName(L10n.T("打开 Windows 系统启动设置")),
+                    ToggleSwitch(
+                        isOn: false,
+                        onIsOnChanged: _ => { },
+                        onContent: L10n.T("开"),
+                        offContent: L10n.T("关"))
+                        .MinWidth(0)
+                        .IsEnabled(false)
+                        .AutomationName(L10n.T("开机自动启动")))
+                    .VAlign(VerticalAlignment.Center)
+                    .WithKey("settings-autostart-disabled-by-user")
+                : ToggleSwitch(
+                    isOn: autostartEnabled,
+                    onIsOnChanged: next => _ = ToggleAutostartAsync(current, next),
+                    onContent: L10n.T("开"),
+                    offContent: L10n.T("关"))
+                    .MinWidth(0)
+                    .IsEnabled(autostartAvailable && !isBusy)
+                    .AutomationName(L10n.T("开机自动启动"))
+                    .Set(ts =>
+                    {
+                        if (ts.IsOn != autostartEnabled)
+                        {
+                            ts.IsOn = autostartEnabled;
+                        }
+                    })
+                    .WithKey("settings-autostart-toggle");
 
             var autostartCard = WrapAnchor("autostart", SettingsRowCard(
                 FluentSystemIcons.Power,
-                "开机自动启动",
+                L10n.T("开机自动启动"),
                 autostartDesc,
-                trailing: ToggleSwitch(
-                    isOn: current.AutostartEnabled,
-                    onIsOnChanged: next => _ = ToggleAutostartAsync(current, next),
-                    onContent: "开",
-                    offContent: "关")
-                    .MinWidth(0)
-                    .IsEnabled(current.AutostartAvailable && !isBusy)
-                    .AutomationName("开机自动启动")));
+                trailing: autostartTrailing));
 
             var daemonCard = WrapAnchor("daemon", BuildDaemonCard(
                 current,
@@ -754,26 +975,26 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 onLaunch: () => _ = RunDaemonActionAsync(
                     current,
                     () => CoreBridge.LaunchDaemonAsync(),
-                    "后台记录已启动",
-                    "启动后台记录失败"),
+                    L10n.T("后台记录已启动"),
+                    L10n.T("启动后台记录失败")),
                 onResume: () => _ = RunDaemonActionAsync(
                     current,
                     () => CoreBridge.ResumeDaemonAsync(),
-                    "已恢复后台记录",
-                    "恢复后台记录失败"),
+                    L10n.T("已恢复后台记录"),
+                    L10n.T("恢复后台记录失败")),
                 onPause: (mins, untilTomorrow, label) => _ = RunDaemonActionAsync(
                     current,
                     () => CoreBridge.PauseDaemonAsync(mins, untilTomorrow),
-                    $"已暂停记录（{label}）",
-                    "暂停后台记录失败"),
+                    L10n.F("已暂停记录（{0}）", label),
+                    L10n.T("暂停后台记录失败")),
                 onRefresh: () => _ = RefreshDaemonStatusAsync(current)));
 
-            pageItems.Add(VStack(4, themeCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
+            settingsGroups.Add(VStack(4, languageCard, themeCard, keyboardLayoutCard, autostartCard, daemonCard).WithKey("settings-grp-appear"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 2：记录与统计
             // ════════════════════════════════════════════════════════════════
-            pageItems.Add(GroupTitle("记录与统计"));
+            settingsGroups.Add(GroupTitle(L10n.T("记录与统计")));
 
             var tzOptions = BuildTimezoneOptions(current.UtcOffsetMinutes);
             var tzIndex = tzOptions.FindIndex(o => o.OffsetMinutes == current.UtcOffsetMinutes);
@@ -781,8 +1002,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
             var tzCard = WrapAnchor("tz", SettingsRowCard(
                 FluentSystemIcons.Globe,
-                "统计与提醒时区",
-                "控制逻辑日切分、24 小时时间轴与统计汇总使用的时区",
+                L10n.T("统计与提醒时区"),
+                L10n.T("控制逻辑日切分、24 小时时间轴与统计汇总使用的时区"),
                 trailing: ComboBox(
                     tzOptions.Select(o => o.Label).ToArray(),
                     selectedIndex: tzIndex,
@@ -795,11 +1016,11 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            $"统计时区已更新为「{tzOptions[idx].Label}」");
+                            L10n.F("统计时区已更新为「{0}」", tzOptions[idx].Label));
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("统计与提醒时区")));
+                    .AutomationName(L10n.T("统计与提醒时区"))));
 
             var dayStartOptions = BuildDayStartOptions(current.DayStartHour, current.DayStartMinute);
             var dayStartIndex = dayStartOptions.FindIndex(o =>
@@ -808,8 +1029,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
             var dayStartCard = WrapAnchor("daystart", SettingsRowCard(
                 FluentSystemIcons.Clock,
-                "逻辑日切换起点",
-                "设定每天统计归属的分界时刻，凌晨使用可计入前一天（默认 04:00）",
+                L10n.T("逻辑日切换起点"),
+                L10n.T("设定每天统计归属的分界时刻，凌晨使用可计入前一天（默认 04:00）"),
                 trailing: ComboBox(
                     dayStartOptions.Select(o => o.Label).ToArray(),
                     selectedIndex: dayStartIndex,
@@ -824,11 +1045,11 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            $"逻辑日切换起点已更新为 {chosen.Label}");
+                            L10n.F("逻辑日切换起点已更新为 {0}", chosen.Label));
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("逻辑日切换起点")));
+                    .AutomationName(L10n.T("逻辑日切换起点"))));
 
             var idleOptions = BuildIdleOptions(current.IdleMinutes);
             var idleIndex = idleOptions.FindIndex(o => o.Minutes == current.IdleMinutes);
@@ -836,8 +1057,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
             var idleCard = WrapAnchor("idle", SettingsRowCard(
                 FluentSystemIcons.Timer,
-                "离开空闲判定",
-                "连续无键盘和鼠标操作达到设定时长后自动暂停计时（默认 5 分钟）",
+                L10n.T("离开空闲判定"),
+                L10n.T("连续无键盘和鼠标操作达到设定时长后自动暂停计时（默认 5 分钟）"),
                 trailing: ComboBox(
                     idleOptions.Select(o => o.Label).ToArray(),
                     selectedIndex: idleIndex,
@@ -851,19 +1072,19 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            $"离开空闲判定已更新为 {chosen.Label}");
+                            L10n.F("离开空闲判定已更新为 {0}", chosen.Label));
                     })
                     .Width(ControlColumnWidth)
                     .IsEnabled(!isBusy)
-                    .AutomationName("离开空闲判定")));
+                    .AutomationName(L10n.T("离开空闲判定"))));
 
             var filterModeDesc = current.AllowlistEnabled
-                ? "白名单模式：仅记录下方名单内的应用，其余应用均不参与统计"
-                : "排除名单（默认）：不记录下方名单内的应用，其余应用正常统计";
+                ? L10n.T("白名单模式：仅记录下方名单内的应用，其余应用均不参与统计")
+                : L10n.T("排除名单（默认）：不记录下方名单内的应用，其余应用正常统计");
 
             var filterModeCard = WrapAnchor("filter", SettingsRowCard(
                 FluentSystemIcons.Filter,
-                "应用统计过滤模式",
+                L10n.T("应用统计过滤模式"),
                 filterModeDesc,
                 trailing: ToggleSwitch(
                     isOn: current.AllowlistEnabled,
@@ -884,13 +1105,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            nextAllow ? "已切换为白名单模式" : "已切换为排除名单模式");
+                            nextAllow ? L10n.T("已切换为白名单模式") : L10n.T("已切换为排除名单模式"));
                     },
-                    onContent: "白名单",
-                    offContent: "排除名单")
+                    onContent: L10n.T("白名单"),
+                    offContent: L10n.T("排除名单"))
                     .MinWidth(0)
                     .IsEnabled(!isBusy && !confirmEmptyAllowlist)
-                    .AutomationName("应用统计过滤模式")
+                    .AutomationName(L10n.T("应用统计过滤模式"))
                     .Set(ts =>
                     {
                         if (ts.IsOn != current.AllowlistEnabled)
@@ -930,66 +1151,72 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         _ = SaveSettingsWithRollbackAsync(
                             prev,
                             next,
-                            "已切换为白名单模式");
+                            L10n.T("已切换为白名单模式"));
                     }));
             }
 
-            pageItems.Add(VStack(4, recordCards.ToArray()).WithKey("settings-grp-record"));
-            pageItems.Add(filterManagerCard.Margin(0, 12, 0, 0).WithKey("settings-filter-manager"));
+            settingsGroups.Add(VStack(4, recordCards.ToArray()).WithKey("settings-grp-record"));
+            settingsGroups.Add(filterManagerCard.Margin(0, 12, 0, 0).WithKey("settings-filter-manager"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 3：隐私与数据（右侧按钮总宽严格对齐 216px 列轴；危险按钮独立 Key 防资源串色）
             // ════════════════════════════════════════════════════════════════
-            pageItems.Add(GroupTitle("隐私与数据"));
+            settingsGroups.Add(GroupTitle(L10n.T("隐私与数据")));
 
-            var storageDesc =
-                $"{current.DataDir}\n" +
-                $"数据库体积 {FormatBytes(current.DbSizeBytes)} · 结构版本 v{current.SchemaVersion} · 仅存本机，不记录按键内容与窗口标题";
+            var displayDataDir = (isPackaged && !AppDataPaths.IsIsolated
+                ? PackageIdentity.ResolveExternalFolderPath("data")
+                : null) ?? current.DataDir;
+
+            var storageDesc = isPackaged
+                ? $"{displayDataDir}\n" +
+                  L10n.F("数据库体积 {0} · 结构版本 v{1} · 仅存本机，卸载商店应用前请先导出备份", FormatBytes(current.DbSizeBytes), current.SchemaVersion)
+                : $"{displayDataDir}\n" +
+                  L10n.F("数据库体积 {0} · 结构版本 v{1} · 仅存本机，不记录按键内容与窗口标题", FormatBytes(current.DbSizeBytes), current.SchemaVersion);
 
             var storageCard = WrapAnchor("storage", SettingsRowCard(
                 FluentSystemIcons.Database,
-                "本地存储",
+                L10n.T("本地存储"),
                 storageDesc,
                 trailing: HStack(8,
-                    Button("打开数据目录", () => _ = OpenFolderSafeAsync("data"))
-                        .Width(116)
+                    Button(L10n.T("打开数据目录"), () => _ = OpenFolderSafeAsync("data"))
+                        .MinWidth(116)
                         .IsEnabled(!isBusy)
-                        .AutomationName("打开本地数据目录"),
-                    Button("打开日志", () => _ = OpenFolderSafeAsync("logs"))
-                        .Width(92)
+                        .AutomationName(L10n.T("打开本地数据目录")),
+                    Button(L10n.T("打开日志"), () => _ = OpenFolderSafeAsync("logs"))
+                        .MinWidth(92)
                         .IsEnabled(!isBusy)
-                        .AutomationName("打开本地日志目录")
+                        .AutomationName(L10n.T("打开本地日志目录"))
                 ).VAlign(VerticalAlignment.Center)));
 
             var exportCard = WrapAnchor("export", SettingsRowCard(
                 FluentSystemIcons.ArrowExport,
-                "导出全部数据",
-                "基于 SQLite 只读一致性快照导出本地记录，用于个人备份或外部分析",
+                L10n.T("导出全部数据"),
+                L10n.T("基于 SQLite 只读一致性快照导出本地记录，用于个人备份或外部分析"),
                 trailing: HStack(8,
-                    Button("导出 CSV", () => _ = ExportDataAsync("csv"))
-                        .Width(104)
+                    Button(L10n.T("导出 CSV"), () => _ = ExportDataAsync("csv"))
+                        .MinWidth(104)
                         .IsEnabled(!isBusy)
-                        .AutomationName("导出全部数据为 CSV"),
-                    Button("导出 JSON", () => _ = ExportDataAsync("json"))
-                        .Width(104)
+                        .AutomationName(L10n.T("导出全部数据为 CSV")),
+                    Button(L10n.T("导出 JSON"), () => _ = ExportDataAsync("json"))
+                        .MinWidth(104)
                         .IsEnabled(!isBusy)
-                        .AutomationName("导出全部数据为 JSON")
+                        .AutomationName(L10n.T("导出全部数据为 JSON"))
                 ).VAlign(VerticalAlignment.Center)));
 
             var clearCard = WrapAnchor("clear", SettingsRowCard(
                 FluentSystemIcons.Delete,
-                "清除全部记录",
-                "永久清空数据库中的所有应用使用记录与键鼠汇总，保留配置文件与过滤名单",
+                L10n.T("清除全部记录"),
+                L10n.T("永久清空数据库中的所有应用使用记录与键鼠汇总，保留配置文件与过滤名单"),
                 trailing: confirmClear
-                    ? Button("取消", () => setConfirmClear(false))
-                        .Width(124)
+                    ? Button(L10n.T("取消"), () => setConfirmClear(false))
+                        .MinWidth(124)
                         .IsEnabled(!isBusy)
-                        .AutomationName("取消清除全部数据")
+                        .AutomationName(L10n.T("取消清除全部数据"))
                         .WithKey("settings-clear-cancel")
-                    : Button("删除全部数据", () => setConfirmClear(true))
-                        .Width(124)
+                    : Button(L10n.T("删除全部数据"), () => setConfirmClear(true))
+                        .MinWidth(124)
                         .IsEnabled(!isBusy)
-                        .AutomationName("删除全部使用记录")
+                        .AutomationName(L10n.T("删除全部使用记录"))
                         .Resources(r => r
                             .Set("ButtonBackground", UsageCharts.CardBackground)
                             .Set("ButtonBackgroundPointerOver", Theme.SystemCriticalBackground)
@@ -1012,29 +1239,31 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     onConfirm: () => _ = ExecuteClearAllAsync()));
             }
 
-            pageItems.Add(VStack(4, privacyCards.ToArray()).WithKey("settings-grp-privacy"));
+            settingsGroups.Add(VStack(4, privacyCards.ToArray()).WithKey("settings-grp-privacy"));
 
             // ════════════════════════════════════════════════════════════════
             // 分组 4：关于
             // ════════════════════════════════════════════════════════════════
-            pageItems.Add(GroupTitle("关于"));
-            pageItems.Add(WrapAnchor("about", BuildAboutCard(current.Version, aboutExpanded, setAboutExpanded))
+            settingsGroups.Add(GroupTitle(L10n.T("关于")));
+            settingsGroups.Add(WrapAnchor("about", BuildAboutCard(current.Version, aboutExpanded, setAboutExpanded))
                 .WithKey("settings-about"));
+
+            pageItems.Add(
+                VStack(0, settingsGroups.ToArray())
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .WithKey("settings-body"));
         }
 
-        var contentColumn = FlexColumn(pageItems.ToArray())
-            .FlexPadding(pageInset, 24, pageInset, 36)
-            .HAlign(HorizontalAlignment.Stretch);
+        var contentColumn = PageChrome.PageLayout(
+            pageInset,
+            headerRow,
+            isReady: settings is not null || !string.IsNullOrWhiteSpace(loadError),
+            pageItems,
+            skipEntrance: !string.IsNullOrWhiteSpace(Props.TargetSection));
 
         return ScrollViewer(contentColumn)
-            .HorizontalScrollMode(ScrollMode.Disabled)
             .Landmark(AutomationLandmarkType.Main)
-            .Set(sv =>
-            {
-                sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-                sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            });
+            .Set(PageChrome.ConfigureVerticalScroll);
     }
 
     // ── 分组标题与 Fluent 2 SettingsCard 行 ──
@@ -1044,7 +1273,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .SemiBold()
             .Foreground(Theme.PrimaryText)
             .HeadingLevel(AutomationHeadingLevel.Level2)
-            .Margin(0, firstGroup ? 0 : 24, 0, 8);
+            .Margin(0, firstGroup ? 0 : 20, 0, 8);
 
     private static Element SettingsRowCard(
         string iconGlyph,
@@ -1106,60 +1335,56 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         string? techDetail = null;
         Element primaryControls;
 
-        var refreshBtn = Button(
-            FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 16, foreground: Theme.PrimaryText),
-            onRefresh)
-            .SubtleButton()
-            .Size(32, 32)
-            .Padding(0)
-            .IsEnabled(!isBusy)
-            .ToolTip("刷新后台记录状态")
-            .AutomationName("刷新后台记录状态");
+        var refreshBtn = PageChrome.RefreshButton(
+            onRefresh,
+            tooltip: L10n.T("刷新后台记录状态"),
+            automationName: L10n.T("刷新后台记录状态"),
+            isEnabled: !isBusy);
 
         if (!daemon.Running)
         {
-            statusDesc = "未运行 · 启动后在后台低占用记录应用使用时长与键鼠统计";
+            statusDesc = L10n.T("未运行 · 启动后在后台低占用记录应用使用时长与键鼠统计");
             primaryControls = HStack(8,
-                Button("启动后台记录", onLaunch)
+                Button(L10n.T("启动后台记录"), onLaunch)
                     .AccentButton()
                     .IsEnabled(!isBusy)
-                    .AutomationName("启动后台记录"),
+                    .AutomationName(L10n.T("启动后台记录")),
                 refreshBtn
             ).VAlign(VerticalAlignment.Center);
         }
         else if (daemon.Paused)
         {
             var pauseText = string.IsNullOrWhiteSpace(daemon.PauseStatusText)
-                ? "已暂停记录"
+                ? L10n.T("已暂停记录")
                 : daemon.PauseStatusText;
-            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? "刚刚" : daemon.LastFlushLabel;
+            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? L10n.T("刚刚") : daemon.LastFlushLabel;
             statusDesc = pauseText;
-            techDetail = $"PID {daemon.Pid} · 上次落盘：{flushSuffix}";
+            techDetail = L10n.F("PID {0} · 上次落盘：{1}", daemon.Pid, flushSuffix);
             primaryControls = HStack(8,
-                Button("继续记录", onResume)
+                Button(L10n.T("继续记录"), onResume)
                     .AccentButton()
-                    .Width(104)
+                    .MinWidth(104)
                     .IsEnabled(!isBusy)
-                    .AutomationName("继续后台记录"),
+                    .AutomationName(L10n.T("继续后台记录")),
                 refreshBtn
             ).VAlign(VerticalAlignment.Center);
         }
         else
         {
             var verSuffix = string.IsNullOrWhiteSpace(daemon.Version) ? string.Empty : $" · v{daemon.Version}";
-            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? "刚刚" : daemon.LastFlushLabel;
-            statusDesc = "正在后台低占用记录本机活跃时长与键鼠次数";
-            techDetail = $"PID {daemon.Pid}{verSuffix} · 上次落盘：{flushSuffix}";
+            var flushSuffix = string.IsNullOrWhiteSpace(daemon.LastFlushLabel) ? L10n.T("刚刚") : daemon.LastFlushLabel;
+            statusDesc = L10n.T("正在后台低占用记录本机活跃时长与键鼠次数");
+            techDetail = L10n.F("PID {0}{1} · 上次落盘：{2}", daemon.Pid, verSuffix, flushSuffix);
             primaryControls = (FlexRow(
-                Button("暂停 30 分钟", () => onPause(30, false, "30 分钟"))
+                Button(L10n.T("暂停 30 分钟"), () => onPause(30, false, L10n.T("30 分钟")))
                     .IsEnabled(!isBusy)
-                    .AutomationName("暂停记录 30 分钟"),
-                Button("暂停 1 小时", () => onPause(60, false, "1 小时"))
+                    .AutomationName(L10n.T("暂停记录 30 分钟")),
+                Button(L10n.T("暂停 1 小时"), () => onPause(60, false, L10n.T("1 小时")))
                     .IsEnabled(!isBusy)
-                    .AutomationName("暂停记录 1 小时"),
-                Button("直到明天", () => onPause(null, true, "直到明天"))
+                    .AutomationName(L10n.T("暂停记录 1 小时")),
+                Button(L10n.T("直到明天"), () => onPause(null, true, L10n.T("直到明天")))
                     .IsEnabled(!isBusy)
-                    .AutomationName("暂停记录直到明天"),
+                    .AutomationName(L10n.T("暂停记录直到明天")),
                 refreshBtn
             ) with
             {
@@ -1178,7 +1403,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
         var descElements = new List<Element>
         {
-            BodyStrong("后台记录")
+            BodyStrong(L10n.T("后台记录"))
                 .TextWrapping(TextWrapping.WrapWholeWords)
                 .Foreground(Theme.PrimaryText),
             Caption(statusDesc)
@@ -1190,11 +1415,11 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         {
             descElements.Add(
                 HStack(8,
-                    Button(showDetails ? "收起详情" : "详情", () => setShowDetails(!showDetails))
+                    Button(showDetails ? L10n.T("收起详情") : L10n.T("详情"), () => setShowDetails(!showDetails))
                         .SubtleButton()
                         .Padding(6, 1, 6, 1)
                         .MinHeight(24)
-                        .AutomationName(showDetails ? "收起后台记录详情" : "查看后台记录详情"),
+                        .AutomationName(showDetails ? L10n.T("收起后台记录详情") : L10n.T("查看后台记录详情")),
                     showDetails
                         ? Caption(techDetail).Foreground(Theme.TertiaryText).VAlign(VerticalAlignment.Center)
                         : Empty()
@@ -1241,7 +1466,6 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     {
         var isAllowlist = current.AllowlistEnabled;
         var activeList = isAllowlist ? current.AllowedApps : current.ExcludedApps;
-        var modeName = isAllowlist ? "白名单" : "排除名单";
         var modeKey = isAllowlist ? "allow" : "exclude";
 
         var knownByExe = new Dictionary<string, KnownAppDto>(StringComparer.OrdinalIgnoreCase);
@@ -1260,7 +1484,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
         var knownLabels = new List<string>(availableKnown.Count + 1)
         {
-            availableKnown.Count > 0 ? "从已知应用快速添加..." : "暂无可添加的已知应用"
+            availableKnown.Count > 0 ? L10n.T("从已知应用快速添加...") : L10n.T("暂无可添加的已知应用")
         };
         foreach (var app in availableKnown)
         {
@@ -1271,9 +1495,11 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         }
 
         var headerSection = VStack(2,
-            BodyStrong($"{modeName}管理（共 {activeList.Count} 项）")
+            BodyStrong(isAllowlist
+                    ? L10n.F("白名单管理（共 {0} 项）", activeList.Count)
+                    : L10n.F("排除名单管理（共 {0} 项）", activeList.Count))
                 .Foreground(Theme.PrimaryText),
-            Caption("按进程可执行文件名大小写不敏感匹配；排除名单与白名单独立保存，互不覆盖。")
+            Caption(L10n.T("按进程可执行文件名大小写不敏感匹配；排除名单与白名单独立保存，互不覆盖。"))
                 .TextWrapping(TextWrapping.WrapWholeWords)
                 .Foreground(Theme.SecondaryText)
         );
@@ -1288,15 +1514,15 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             })
             .HAlign(HorizontalAlignment.Stretch)
             .IsEnabled(!isBusy && availableKnown.Count > 0)
-            .AutomationName($"从已知应用添加到{modeName}");
+            .AutomationName(isAllowlist ? L10n.T("从已知应用添加到白名单") : L10n.T("从已知应用添加到排除名单"));
 
         var manualTextBox = TextBox(
             manualExe,
             setManualExe,
-            placeholderText: "手动输入进程名，如 Code.exe")
+            placeholderText: L10n.T("手动输入进程名，如 Code.exe"))
             .IsEnabled(!isBusy)
             .HAlign(HorizontalAlignment.Stretch)
-            .AutomationName($"手动输入要添加到{modeName}的进程名")
+            .AutomationName(isAllowlist ? L10n.T("手动输入要添加到白名单的进程名") : L10n.T("手动输入要添加到排除名单的进程名"))
             .OnKeyDown((_, e) =>
             {
                 if (e.Key == VirtualKey.Enter)
@@ -1306,15 +1532,16 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 }
             });
 
-        var addButton = Button(
-            HStack(8,
-                FluentSystemIcons.Glyph(FluentSystemIcons.Add, size: 16),
-                Body("添加")
-            ).VAlign(VerticalAlignment.Center),
-            onAddManual)
+        var addButton = PageChrome.GlyphTextButton(
+            FluentSystemIcons.Add,
+            L10n.T("添加"),
+            onAddManual,
+            iconSize: 16,
+            fontSize: 14,
+            spacing: 8)
             .MinWidth(84)
             .IsEnabled(!isBusy)
-            .AutomationName($"添加到{modeName}");
+            .AutomationName(isAllowlist ? L10n.T("添加到白名单") : L10n.T("添加到排除名单"));
 
         Element errorHint = !string.IsNullOrEmpty(manualExeError)
             ? Caption(manualExeError)
@@ -1376,7 +1603,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     HStack(8,
                         FluentSystemIcons.Glyph(FluentSystemIcons.Warning, size: 16, foreground: Theme.SystemCaution)
                             .VAlign(VerticalAlignment.Center),
-                        Caption("白名单当前为空：在添加至少一个进程名之前，后台不会记录任何应用的使用数据。")
+                        Caption(L10n.T("白名单当前为空：在添加至少一个进程名之前，后台不会记录任何应用的使用数据。"))
                             .TextWrapping(TextWrapping.WrapWholeWords)
                             .Foreground(Theme.PrimaryText)
                             .VAlign(VerticalAlignment.Center)
@@ -1390,7 +1617,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             }
             else
             {
-                listContent = Caption("当前排除名单为空，所有前台应用都会正常参与屏幕时间统计。")
+                listContent = Caption(L10n.T("当前排除名单为空，所有前台应用都会正常参与屏幕时间统计。"))
                     .Foreground(Theme.SecondaryText)
                     .Margin(0, 12, 0, 0);
             }
@@ -1423,15 +1650,20 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         .TextTrimming(TextTrimming.CharacterEllipsis)
                         .Foreground(Theme.PrimaryText);
 
-                var removeBtn = Button(
-                    FluentSystemIcons.Glyph(FluentSystemIcons.Dismiss, size: 12, foreground: Theme.SecondaryText),
-                    () => onRemove(exe))
+                var removeLabel = isAllowlist
+                    ? L10n.F("从白名单移除 {0}", exe)
+                    : L10n.F("从排除名单移除 {0}", exe);
+                var removeBtn = PageChrome.IconButton(
+                    FluentSystemIcons.Dismiss,
+                    () => onRemove(exe),
+                    iconSize: 12)
                     .SubtleButton()
+                    .Foreground(Theme.SecondaryText)
                     .Padding(0)
                     .Size(32, 32)
                     .IsEnabled(!isBusy)
-                    .ToolTip($"从{modeName}移除 {exe}")
-                    .AutomationName($"从{modeName}移除 {exe}");
+                    .ToolTip(removeLabel)
+                    .AutomationName(removeLabel);
 
                 rows.Add(
                     (Grid(
@@ -1485,25 +1717,25 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .Margin(0, 2, 0, 0)
                 .Grid(column: 0),
             VStack(4,
-                BodyStrong("确认切换为白名单模式？")
+                BodyStrong(L10n.T("确认切换为白名单模式？"))
                     .Foreground(Theme.PrimaryText),
-                Caption("白名单当前为空，切换后将不记录任何应用。你可以确认切换后再添加进程，或取消并继续使用排除名单。")
+                Caption(L10n.T("白名单当前为空，切换后将不记录任何应用。你可以确认切换后再添加进程，或取消并继续使用排除名单。"))
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.SecondaryText)
             )
             .VAlign(VerticalAlignment.Center)
             .Grid(column: 1),
             HStack(8,
-                Button("取消", onCancel)
-                    .Width(84)
+                Button(L10n.T("取消"), onCancel)
+                    .MinWidth(84)
                     .IsEnabled(!isBusy)
-                    .AutomationName("取消切换为白名单模式")
+                    .AutomationName(L10n.T("取消切换为白名单模式"))
                     .WithKey("settings-allowlist-confirm-cancel"),
-                Button("确认切换", onConfirm)
+                Button(L10n.T("确认切换"), onConfirm)
                     .AccentButton()
-                    .Width(104)
+                    .MinWidth(104)
                     .IsEnabled(!isBusy)
-                    .AutomationName("确认切换为白名单模式")
+                    .AutomationName(L10n.T("确认切换为白名单模式"))
                     .WithKey("settings-allowlist-confirm-ok")
             )
             .VAlign(VerticalAlignment.Center)
@@ -1539,24 +1771,24 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .Margin(0, 2, 0, 0)
                 .Grid(column: 0),
             VStack(4,
-                BodyStrong("确认永久删除全部本地记录？")
+                BodyStrong(L10n.T("确认永久删除全部本地记录？"))
                     .Foreground(Theme.PrimaryText),
-                Caption("此操作不可撤销。删除期间系统会先确认暂停后台采集、事务清空数据库并重置后台内存缓存，确保旧记录不会回流。")
+                Caption(L10n.T("此操作不可撤销。删除期间系统会先确认暂停后台采集、事务清空数据库并重置后台内存缓存，确保旧记录不会回流。"))
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.SecondaryText)
             )
             .VAlign(VerticalAlignment.Center)
             .Grid(column: 1),
             HStack(8,
-                Button("取消", onCancel)
-                    .Width(84)
+                Button(L10n.T("取消"), onCancel)
+                    .MinWidth(84)
                     .IsEnabled(!isBusy)
-                    .AutomationName("取消永久删除")
+                    .AutomationName(L10n.T("取消永久删除"))
                     .WithKey("settings-confirm-cancel"),
-                Button(isClearing ? "正在清除..." : "确认永久删除", onConfirm)
-                    .Width(124)
+                Button(isClearing ? L10n.T("正在清除...") : L10n.T("确认永久删除"), onConfirm)
+                    .MinWidth(124)
                     .IsEnabled(!isBusy)
-                    .AutomationName("确认永久删除全部本地记录")
+                    .AutomationName(L10n.T("确认永久删除全部本地记录"))
                     .Resources(r => r
                         .Set("ButtonBackground", UsageCharts.SystemCritical)
                         .Set("ButtonBackgroundPointerOver", UsageCharts.SystemCritical)
@@ -1591,6 +1823,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var logoElement = BuildAppLogo(28);
         var versionText = string.IsNullOrWhiteSpace(version) ? "0.1.0" : version;
 
+        var versionBadge = PackageIdentity.IsPackaged ? $"v{versionText} · Store" : $"v{versionText}";
+
         var headerRow = (Grid(
             columns: [GridSize.Px(28), GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
@@ -1599,15 +1833,15 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .VAlign(VerticalAlignment.Center)
                 .Grid(column: 0),
             VStack(2,
-                BodyStrong("关于 FluentTime")
+                BodyStrong(L10n.T("关于 FluentTime"))
                     .Foreground(Theme.PrimaryText),
-                Caption("Windows 11 原生屏幕使用时间工具 · 完全离线 · GPL-3.0 开源许可")
+                Caption(L10n.T("Windows 11 原生屏幕使用时间工具 · 完全离线 · GPL-3.0 开源许可"))
                     .TextWrapping(TextWrapping.WrapWholeWords)
                     .Foreground(Theme.SecondaryText)
             )
             .VAlign(VerticalAlignment.Center)
             .Grid(column: 1),
-            Caption($"v{versionText}")
+            Caption(versionBadge)
                 .Foreground(Theme.SecondaryText)
                 .VAlign(VerticalAlignment.Center)
                 .Margin(0, 0, 4, 0)
@@ -1619,8 +1853,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         .Padding(0, 12, 0, 12)
         .HAlign(HorizontalAlignment.Stretch);
 
-        var creditRows = new List<Element>(Credits.Length * 2);
-        for (var i = 0; i < Credits.Length; i++)
+        var credits = GetCredits();
+        var creditRows = new List<Element>(credits.Length * 2);
+        for (var i = 0; i < credits.Length; i++)
         {
             if (i > 0)
             {
@@ -1630,7 +1865,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     .WithKey($"credit-sep-{i}"));
             }
 
-            var c = Credits[i];
+            var c = credits[i];
             creditRows.Add(
                 (Grid(
                     columns: [GridSize.Star(), GridSize.Auto],
@@ -1661,15 +1896,65 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                 .WithKey($"credit-{c.Name}"));
         }
 
+        static void OpenBundledDocOrUrl(string fileName, string fallbackUrl)
+        {
+            try
+            {
+                var localPath = Path.Combine(AppContext.BaseDirectory, fileName);
+                if (File.Exists(localPath))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(localPath)
+                    {
+                        UseShellExecute = true
+                    });
+                    return;
+                }
+            }
+            catch { }
+
+            try
+            {
+                _ = Launcher.LaunchUriAsync(new Uri(fallbackUrl));
+            }
+            catch { }
+        }
+
         var detailsBody = VStack(0,
-            VStack(4,
-                BodyStrong("隐私与开源说明").Foreground(Theme.PrimaryText),
-                Caption("FluentTime 基于 Rust 双进程内核与 Microsoft.UI.Reactor（.NET 10 Native AOT）构建，遵循 GPL-3.0-only 开源协议。所有统计仅保留在本机 SQLite 数据库中，绝不记录按键内容、按键顺序或窗口标题，无账号且无遥测。")
+            VStack(8,
+                BodyStrong(L10n.T("隐私与开源说明")).Foreground(Theme.PrimaryText),
+                Caption(L10n.T("FluentTime 基于 Rust 双进程内核与 Microsoft.UI.Reactor（.NET 10 Native AOT）构建，遵循 GPL-3.0-only 开源协议。所有统计仅保留在本机 SQLite 数据库中，绝不记录按键内容、按键顺序或窗口标题，无账号且无遥测。"))
                     .TextWrapping(TextWrapping.WrapWholeWords)
-                    .Foreground(Theme.SecondaryText)
+                    .Foreground(Theme.SecondaryText),
+                Caption(L10n.T("修改声明（GPL-3.0 §5(a)）：本软件基于上游项目 Mystic-Stars/echo（Copyright © Mystic-Stars 及贡献者，GPL-3.0-only）于 2026 年修改派生，保留并修改其 Rust 采集与统计核心，全新构建 Fluent 2 原生界面与 FFI 层。"))
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .Foreground(Theme.SecondaryText),
+                Caption(L10n.T("法律声明（GPL-3.0 §5(d)）：Copyright © 2026 diave971 & Mystic-Stars 贡献者。本程序不提供任何明示或默示担保（NO WARRANTY）。本软件为自由软件，您可依据 GNU General Public License v3.0（GPL-3.0-only）条款自由运行、学习、修改并再分发本程序及其对应源代码；完整协议文本随包附带（LICENSE）并公开托管于 GitHub。"))
+                    .TextWrapping(TextWrapping.WrapWholeWords)
+                    .Foreground(Theme.SecondaryText),
+                (FlexRow(
+                    HyperlinkButton(L10n.T("源代码（GitHub）"), new Uri("https://github.com/diave971/FluentTime"))
+                        .Padding(0, 2, 0, 2),
+                    HyperlinkButton(L10n.T("上游项目（Mystic-Stars/echo）"), new Uri("https://github.com/Mystic-Stars/echo"))
+                        .Padding(0, 2, 0, 2),
+                    HyperlinkButton(L10n.T("隐私政策"), new Uri("https://github.com/diave971/FluentTime/blob/main/PRIVACY.md"))
+                        .Padding(0, 2, 0, 2),
+                    HyperlinkButton(
+                        L10n.T("GPL-3.0 开源许可"),
+                        onClick: () => OpenBundledDocOrUrl("LICENSE", "https://github.com/diave971/FluentTime/blob/main/LICENSE"))
+                        .Padding(0, 2, 0, 2),
+                    HyperlinkButton(
+                        L10n.T("第三方许可声明"),
+                        onClick: () => OpenBundledDocOrUrl("THIRD-PARTY-NOTICES.txt", "https://github.com/diave971/FluentTime/blob/main/THIRD-PARTY-NOTICES.txt"))
+                        .Padding(0, 2, 0, 2)
+                ) with
+                {
+                    Wrap = FlexWrap.Wrap,
+                    ColumnGap = 16,
+                    RowGap = 4
+                })
             ).Padding(16, 14, 16, 14),
             Border(Empty()).Height(1).Background(Theme.DividerStroke),
-            BodyStrong("第三方开源致谢")
+            BodyStrong(L10n.T("第三方开源致谢"))
                 .Foreground(Theme.PrimaryText)
                 .Padding(16, 12, 16, 4),
             VStack(0, creditRows.ToArray())
@@ -1710,12 +1995,12 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
     private static List<TimezoneOption> BuildTimezoneOptions(int? currentOffset)
     {
-        var list = new List<TimezoneOption>(PresetTimezones);
+        var list = new List<TimezoneOption>(GetPresetTimezones());
         if (currentOffset.HasValue && !list.Any(o => o.OffsetMinutes == currentOffset.Value))
         {
             list.Add(new TimezoneOption(
                 currentOffset.Value,
-                $"自定义（{FormatUtcOffset(currentOffset.Value)}）"));
+                L10n.F("自定义（{0}）", FormatUtcOffset(currentOffset.Value))));
         }
         return list;
     }
@@ -1727,7 +2012,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         {
             var h = (byte)(mins / 60);
             var m = (byte)(mins % 60);
-            var label = mins == 240 ? "04:00（默认）" : $"{h:D2}:{m:D2}";
+            var label = mins == 240 ? L10n.T("04:00（默认）") : $"{h:D2}:{m:D2}";
             list.Add(new DayStartOption(h, m, label));
         }
 
@@ -1736,7 +2021,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             list.Add(new DayStartOption(
                 currentHour,
                 currentMinute,
-                $"{currentHour:D2}:{currentMinute:D2}（自定义）"));
+                L10n.F("{0:D2}:{1:D2}（自定义）", currentHour, currentMinute)));
         }
 
         return list;
@@ -1747,13 +2032,13 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         var list = new List<IdleOption>(PresetIdleMinutes.Length + 1);
         foreach (var mins in PresetIdleMinutes)
         {
-            var label = mins == 5 ? "5 分钟（默认）" : $"{mins} 分钟";
+            var label = mins == 5 ? L10n.T("5 分钟（默认）") : L10n.F("{0} 分钟", mins);
             list.Add(new IdleOption(mins, label));
         }
 
         if (currentMinutes > 0 && !list.Any(o => o.Minutes == currentMinutes))
         {
-            list.Add(new IdleOption(currentMinutes, $"{currentMinutes} 分钟（自定义）"));
+            list.Add(new IdleOption(currentMinutes, L10n.F("{0} 分钟（自定义）", currentMinutes)));
         }
 
         return list;
@@ -1792,6 +2077,8 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
         new()
         {
             Theme = dto.Theme,
+            Language = dto.Language,
+            KeyboardLayout = dto.KeyboardLayout,
             DayStartHour = dto.DayStartHour,
             DayStartMinute = dto.DayStartMinute,
             UtcOffsetMinutes = dto.UtcOffsetMinutes,
@@ -1814,10 +2101,12 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             Version = src.Version,
         };
 
-    private static SettingsDto CloneSettings(SettingsDto src) =>
+    internal static SettingsDto CloneSettings(SettingsDto src) =>
         new()
         {
             Theme = src.Theme,
+            Language = src.Language,
+            KeyboardLayout = src.KeyboardLayout,
             DayStartHour = src.DayStartHour,
             DayStartMinute = src.DayStartMinute,
             UtcOffsetMinutes = src.UtcOffsetMinutes,

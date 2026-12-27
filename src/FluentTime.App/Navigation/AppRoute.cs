@@ -1,4 +1,5 @@
 using System;
+using FluentTime.App.Localization;
 
 namespace FluentTime.App.Navigation;
 
@@ -59,14 +60,14 @@ internal abstract record AppRoute
 
     public string DisplayTitle => this switch
     {
-        Screen => "屏幕使用",
-        AppDetail => "应用详情",
-        Keyboard => "键盘与鼠标",
-        Reports => "周期报告",
-        Achievements => "里程碑",
-        Notifications => "提醒与通知",
-        Settings => "设置",
-        _ => "主页"
+        Screen => L10n.T("屏幕使用"),
+        AppDetail => L10n.T("应用详情"),
+        Keyboard => L10n.T("键盘与鼠标"),
+        Reports => L10n.T("周期报告"),
+        Achievements => L10n.T("里程碑"),
+        Notifications => L10n.T("提醒与通知"),
+        Settings => L10n.T("设置"),
+        _ => L10n.T("主页")
     };
 
     public static AppRoute FromNavTag(string? tag) => tag switch

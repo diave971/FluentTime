@@ -2,20 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Text;
+using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Reactor.Layout;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.UI;
 using FluentTime.App.Components.Charts;
+using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
+using FluentTime.App.Localization;
 using FluentTime.App.Styling;
+using static Microsoft.UI.Reactor.Advanced.Factories;
 using static Microsoft.UI.Reactor.Factories;
 
 namespace FluentTime.App.Components.Keyboard;
@@ -25,16 +36,47 @@ internal sealed record KeyboardPageProps(
     bool IsDark,
     string Mode,
     string? Anchor,
-    Action<string, string?> OnRouteStateChanged,
-    Action<long, string, string?> OnOpenAppDetail);
+    Action<long, string, string?> OnOpenAppDetail,
+    bool IsActive = true,
+    int RouteNonce = 0,
+    int RefreshEpoch = 0);
 
 internal sealed class KeyboardPage : Component<KeyboardPageProps>
 {
+    private (int DataVersion, bool IsDark, string Mode, string? Anchor, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
+
+    protected override bool ShouldUpdate(KeyboardPageProps? oldProps, KeyboardPageProps? newProps)
+    {
+        if (newProps is null || !newProps.IsActive) return false;
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Mode, newProps.Anchor, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
+    }
     private readonly record struct KeyCapSpec(int? Vk, string CapLabel, string FullName, double Units);
     private readonly record struct NumpadKeySpec(int Vk, string CapLabel, string FullName, int Row, int Col, int RowSpan = 1, int ColSpan = 1);
+    private readonly record struct KeyboardRouteKey(string Mode, string Anchor);
+    private readonly record struct SavedKeyboardState(string Mode, string? Anchor);
 
-    private static readonly string[] PeriodModeLabels = ["日", "周", "月"];
-    private static readonly string[] KeyboardLayoutLabels = ["104 全键盘", "87 键 TKL"];
+    private static readonly Dictionary<KeyboardRouteKey, SavedKeyboardState> ReturnSnapshotCache = new();
+
+    internal static void ClearReturnSnapshots() => ReturnSnapshotCache.Clear();
+
+    private static void SaveReturnSnapshot(KeyboardRouteKey key, SavedKeyboardState state)
+    {
+        if (ReturnSnapshotCache.Count >= 16 && !ReturnSnapshotCache.ContainsKey(key))
+        {
+            ReturnSnapshotCache.Clear();
+        }
+        ReturnSnapshotCache[key] = state;
+    }
+
+    private static bool TryConsumeReturnSnapshot(KeyboardRouteKey key, out SavedKeyboardState state)
+    {
+        if (ReturnSnapshotCache.TryGetValue(key, out state))
+        {
+            ReturnSnapshotCache.Remove(key);
+            return true;
+        }
+        return false;
+    }
 
     private const double ClusterGapUnits = 0.35;
     private const double KeyRowHeight = 40.0;
@@ -114,7 +156,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         ],
         // Row 4: ZXCV (2.25 + 10 * 1 + 2.75 = 15.0u)
         [
-            new(0xA0, "Shift", "左 Shift", 2.25),
+            new(0xA0, "Shift", "LShift", 2.25),
             new(0x5A, "Z", "Z", 1.0),
             new(0x58, "X", "X", 1.0),
             new(0x43, "C", "C", 1.0),
@@ -125,18 +167,18 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             new(0xBC, ",", ",", 1.0),
             new(0xBE, ".", ".", 1.0),
             new(0xBF, "/", "/", 1.0),
-            new(0xA1, "Shift", "右 Shift", 2.75),
+            new(0xA1, "Shift", "RShift", 2.75),
         ],
         // Row 5: Bottom row (1.25 * 3 + 6.25 + 1.25 * 4 = 15.0u)
         [
-            new(0xA2, "Ctrl", "左 Ctrl", 1.25),
-            new(0x5B, "Win", "左 Win", 1.25),
-            new(0xA4, "Alt", "左 Alt", 1.25),
-            new(0x20, "Space", "空格", 6.25),
-            new(0xA5, "Alt", "右 Alt", 1.25),
-            new(0x5C, "Win", "右 Win", 1.25),
+            new(0xA2, "Ctrl", "LCtrl", 1.25),
+            new(0x5B, "Win", "LWin", 1.25),
+            new(0xA4, "Alt", "LAlt", 1.25),
+            new(0x20, "Space", "Space", 6.25),
+            new(0xA5, "Alt", "RAlt", 1.25),
+            new(0x5C, "Win", "RWin", 1.25),
             new(0x5D, "Menu", "Menu", 1.25),
-            new(0xA3, "Ctrl", "右 Ctrl", 1.25),
+            new(0xA3, "Ctrl", "RCtrl", 1.25),
         ],
     ];
 
@@ -163,13 +205,13 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         ],
         [
             new(null, "", "", 1.1),
-            new(0x26, "↑", "上方向键", 1.1),
+            new(0x26, "↑", "Up", 1.1),
             new(null, "", "", 1.1),
         ],
         [
-            new(0x25, "←", "左方向键", 1.1),
-            new(0x28, "↓", "下方向键", 1.1),
-            new(0x27, "→", "右方向键", 1.1),
+            new(0x25, "←", "Left", 1.1),
+            new(0x28, "↓", "Down", 1.1),
+            new(0x27, "→", "Right", 1.1),
         ],
     ];
 
@@ -177,51 +219,81 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
     private static readonly NumpadKeySpec[] NumpadKeys =
     [
         new(0x90, "Num", "Num Lock", 0, 0),
-        new(0x6F, "/", "小键盘 /", 0, 1),
-        new(0x6A, "*", "小键盘 *", 0, 2),
-        new(0x6D, "-", "小键盘 -", 0, 3),
+        new(0x6F, "/", "Numpad /", 0, 1),
+        new(0x6A, "*", "Numpad *", 0, 2),
+        new(0x6D, "-", "Numpad -", 0, 3),
 
-        new(0x67, "7", "小键盘 7", 1, 0),
-        new(0x68, "8", "小键盘 8", 1, 1),
-        new(0x69, "9", "小键盘 9", 1, 2),
-        new(0x6B, "+", "小键盘 +", 1, 3, RowSpan: 2),
+        new(0x67, "7", "Numpad 7", 1, 0),
+        new(0x68, "8", "Numpad 8", 1, 1),
+        new(0x69, "9", "Numpad 9", 1, 2),
+        new(0x6B, "+", "Numpad +", 1, 3, RowSpan: 2),
 
-        new(0x64, "4", "小键盘 4", 2, 0),
-        new(0x65, "5", "小键盘 5", 2, 1),
-        new(0x66, "6", "小键盘 6", 2, 2),
+        new(0x64, "4", "Numpad 4", 2, 0),
+        new(0x65, "5", "Numpad 5", 2, 1),
+        new(0x66, "6", "Numpad 6", 2, 2),
 
-        new(0x61, "1", "小键盘 1", 3, 0),
-        new(0x62, "2", "小键盘 2", 3, 1),
-        new(0x63, "3", "小键盘 3", 3, 2),
-        new(0xE8, "Ent", "小键盘 Enter", 3, 3, RowSpan: 2),
+        new(0x61, "1", "Numpad 1", 3, 0),
+        new(0x62, "2", "Numpad 2", 3, 1),
+        new(0x63, "3", "Numpad 3", 3, 2),
+        new(0xE8, "Ent", "Numpad Enter", 3, 3, RowSpan: 2),
 
-        new(0x60, "0", "小键盘 0", 4, 0, ColSpan: 2),
-        new(0x6E, ".", "小键盘 .", 4, 2),
+        new(0x60, "0", "Numpad 0", 4, 0, ColSpan: 2),
+        new(0x6E, ".", "Numpad .", 4, 2),
     ];
 
     public override Element Render()
     {
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Mode, Props.Anchor, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
+
+        var routeKey = new KeyboardRouteKey(NormalizeMode(Props.Mode), Props.Anchor ?? string.Empty);
+        var restoredStateRef = UseRef<SavedKeyboardState?>(null);
+        var restoredCheckedRef = UseRef(false);
+        if (!restoredCheckedRef.Current)
+        {
+            restoredCheckedRef.Current = true;
+            if (TryConsumeReturnSnapshot(routeKey, out var saved))
+            {
+                restoredStateRef.Current = saved;
+            }
+        }
+
+        var initialMode = restoredStateRef.Current?.Mode ?? routeKey.Mode;
+        var initialAnchor = restoredStateRef.Current is { } restored ? restored.Anchor : Props.Anchor;
+
+        var cachedPeriod = PageDataCache.TryGetKeyboardPeriod(initialMode, initialAnchor, out var cacheFresh);
+
         // 所有 Hooks 严格位于顶部无条件调用
-        var (mode, setMode) = UseState(NormalizeMode(Props.Mode));
-        var (anchor, setAnchor) = UseState(Props.Anchor);
-        var (period, setPeriod) = UseState<KeyboardPeriodDto?>(null, threadSafe: true);
-        var (loading, setLoading) = UseState(true, threadSafe: true);
+        var (mode, setMode) = UseState(initialMode);
+        var (anchor, setAnchor) = UseState(initialAnchor);
+        var (period, setPeriod) = UseState<KeyboardPeriodDto?>(cachedPeriod, threadSafe: true);
+        var (loading, setLoading) = UseState(cachedPeriod is null, threadSafe: true);
         var (errorText, setErrorText) = UseState<string?>(null, threadSafe: true);
         var (selectedVk, setSelectedVk) = UseState<int?>(null);
-        var (full104Mode, setFull104Mode) = UseState(true);
         var (refreshTick, setRefreshTick) = UseState(0);
 
         var lastPropModeRef = UseRef(Props.Mode);
         var lastPropAnchorRef = UseRef(Props.Anchor);
+        var lastRouteNonceRef = UseRef(Props.RouteNonce);
+        var hasLoadedOnceRef = UseRef(false);
+        var initialCacheFreshRef = UseRef(cachedPeriod is not null && cacheFresh);
+        var loadedRequestRef = UseRef<(string Mode, string? Anchor)?>(
+            cachedPeriod is not null ? (initialMode, initialAnchor) : null);
 
         var isUltraWide = UseBreakpoint(1040);
-        var isWide = UseBreakpoint(880);
-        var isMedium = UseBreakpoint(640);
+        var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
+        var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
+        var isHighContrast = UseHighContrast();
 
         // 外部路由状态变化时同步本地 mode / anchor
         UseEffect(() =>
         {
-            if (!string.Equals(Props.Mode, lastPropModeRef.Current, StringComparison.Ordinal))
+            var routeForced = Props.RouteNonce != lastRouteNonceRef.Current;
+            if (routeForced)
+            {
+                lastRouteNonceRef.Current = Props.RouteNonce;
+            }
+
+            if (routeForced || !string.Equals(Props.Mode, lastPropModeRef.Current, StringComparison.Ordinal))
             {
                 lastPropModeRef.Current = Props.Mode;
                 var normalized = NormalizeMode(Props.Mode);
@@ -231,7 +303,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 }
             }
 
-            if (!string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
+            if (routeForced || !string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
             {
                 lastPropAnchorRef.Current = Props.Anchor;
                 if (!string.Equals(Props.Anchor, anchor, StringComparison.Ordinal))
@@ -239,10 +311,17 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     setAnchor(Props.Anchor);
                 }
             }
-        }, Props.Mode, Props.Anchor ?? string.Empty);
+        }, Props.Mode, Props.Anchor ?? string.Empty, Props.RouteNonce);
 
         UseEffect(() =>
         {
+            var isFirstEffect = !hasLoadedOnceRef.Current;
+            hasLoadedOnceRef.Current = true;
+            if (isFirstEffect && initialCacheFreshRef.Current && period is not null)
+            {
+                return () => { };
+            }
+
             var cts = new CancellationTokenSource();
             var disposed = false;
             var dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -268,23 +347,28 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 setLoading(true);
             }
 
+            var reqMode = mode;
+            var reqAnchor = anchor;
+
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    var res = await CoreBridge.GetKeyboardPeriodAsync(mode, anchor, cts.Token).ConfigureAwait(false);
+                    var res = await CoreBridge.GetKeyboardPeriodAsync(reqMode, reqAnchor, cts.Token).ConfigureAwait(false);
                     if (disposed || cts.IsCancellationRequested) return;
 
                     Dispatch(() =>
                     {
                         if (res.IsOk && res.Data is not null)
                         {
+                            PageDataCache.SetKeyboardPeriod(reqMode, reqAnchor, res.Data);
+                            loadedRequestRef.Current = (reqMode, reqAnchor);
                             setPeriod(res.Data);
                             setErrorText(null);
                         }
                         else
                         {
-                            setErrorText(res.ErrorMessage ?? "无法读取键鼠统计数据");
+                            setErrorText(res.ErrorMessage ?? L10n.T("无法读取键鼠统计数据"));
                         }
                         setLoading(false);
                     });
@@ -309,7 +393,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 try { cts.Cancel(); } catch { }
                 cts.Dispose();
             };
-        }, mode, anchor ?? string.Empty, Props.DataVersion, refreshTick);
+        }, mode, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
 
         var keyMap = UseMemo<IReadOnlyDictionary<int, KeyHeatDto>>(() =>
         {
@@ -326,7 +410,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             return dict;
         }, (object?)period ?? string.Empty);
 
-        var pageInset = isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
+        var pageInset = PageChrome.PageInset(isWide, isMedium);
         var modeIndex = mode switch
         {
             "week" => 1,
@@ -345,61 +429,92 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             if (!string.Equals(next, mode, StringComparison.Ordinal))
             {
                 setMode(next);
-                Props.OnRouteStateChanged(next, anchor);
             }
         }
 
+        var periodMatchesCurrent = period is not null
+            && loadedRequestRef.Current is { } loadedReq
+            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
+            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
+
+        var logicalToday = PageChrome.ResolveLogicalToday(
+            anchor,
+            periodMatchesCurrent ? period?.Anchor : null);
+        var selectedDate = TryParseDayKey(
+            periodMatchesCurrent && !string.IsNullOrWhiteSpace(period?.Anchor)
+                ? period!.Anchor
+                : anchor) ?? logicalToday;
+
         void StepPeriod(int direction)
         {
-            var baseKey = !string.IsNullOrWhiteSpace(period?.Anchor) ? period.Anchor : anchor;
-            var current = TryParseDayKey(baseKey) ?? DateOnly.FromDateTime(DateTime.Today);
             var nextDate = mode switch
             {
-                "week" => current.AddDays(direction * 7),
-                "month" => current.AddMonths(direction),
-                _ => current.AddDays(direction)
+                "week" => selectedDate.AddDays(direction * 7),
+                "month" => selectedDate.AddMonths(direction),
+                _ => selectedDate.AddDays(direction)
             };
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            var nextAnchor = direction > 0 && nextDate >= today
-                ? null
+            var nextAnchor = direction > 0
+                ? PageChrome.NormalizePeriodAnchor(mode, nextDate, logicalToday)
                 : nextDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             setAnchor(nextAnchor);
-            Props.OnRouteStateChanged(mode, nextAnchor);
+        }
+
+        void SelectDate(DateOnly picked)
+        {
+            setAnchor(PageChrome.NormalizePeriodAnchor(mode, picked, logicalToday));
         }
 
         void GoToday()
         {
             setAnchor(null);
-            Props.OnRouteStateChanged(mode, null);
+        }
+
+        void OpenAppDetail(long appId, string detailMode, string? detailAnchor)
+        {
+            SaveReturnSnapshot(routeKey, new SavedKeyboardState(mode, anchor));
+            Props.OnOpenAppDetail(appId, detailMode, detailAnchor);
         }
 
         void RefreshNow() => setRefreshTick(refreshTick + 1);
 
-        var rangeLabel = period?.RangeLabel ?? (string.IsNullOrWhiteSpace(anchor) ? "今天" : anchor);
-        var canGoNext = period?.CanGoNext ?? !string.IsNullOrWhiteSpace(anchor);
+        var rangeLabel = periodMatchesCurrent && !string.IsNullOrWhiteSpace(period!.RangeLabel)
+            ? period.RangeLabel
+            : PageChrome.FormatPeriodRangeLabel(mode, anchor);
+        var canGoNext = periodMatchesCurrent
+            ? period!.CanGoNext
+            : !string.IsNullOrWhiteSpace(anchor);
 
-        var headerBar = RenderCompactHeroHeader(
-            period,
-            modeIndex,
-            rangeLabel,
-            canGoNext,
-            isWide,
-            SwitchMode,
-            StepPeriod,
-            GoToday,
-            RefreshNow);
+        var headerBar = PageChrome.PageHeader(
+            L10n.T("键盘与鼠标"),
+            subtitle: null,
+            trailing: PageChrome.PeriodToolbar(
+                mode,
+                modeIndex,
+                rangeLabel,
+                canGoNext,
+                SwitchMode,
+                StepPeriod,
+                GoToday,
+                RefreshNow,
+                keyPrefix: "kb-mode",
+                refreshTooltip: L10n.T("刷新键鼠统计"),
+                refreshAutomationName: L10n.T("刷新键鼠统计"),
+                selectedDate: selectedDate,
+                maxDate: logicalToday,
+                onSelectDate: SelectDate),
+            isWide: isWide);
 
-        var bodyChildren = new List<Element> { headerBar.WithKey("kb-header") };
+        var bodyChildren = new List<Element>();
 
         if (!string.IsNullOrWhiteSpace(errorText))
         {
             bodyChildren.Add(
-                (InfoBar("加载键鼠统计数据失败", errorText) with
+                (InfoBar(L10n.T("加载键鼠统计数据失败"), errorText) with
                 {
                     IsOpen = true,
                     IsClosable = true,
                     Severity = InfoBarSeverity.Warning,
-                    ActionButtonContent = "重试",
+                    ActionButtonContent = L10n.T("重试"),
                     OnActionButtonClick = RefreshNow,
                     OnClosed = () => setErrorText(null)
                 })
@@ -409,17 +524,17 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         if (loading && period is null)
         {
             bodyChildren.Add(
-                VStack(12,
-                    ProgressRing().Size(32, 32).HAlign(HorizontalAlignment.Center),
-                    Body("正在汇总键盘与鼠标统计…").Foreground(Theme.SecondaryText).HAlign(HorizontalAlignment.Center)
-                )
-                .HAlign(HorizontalAlignment.Center)
-                .Margin(0, 72, 0, 0)
-                .WithKey("kb-loading"));
+                PageChrome.PageLoadingState(L10n.T("正在汇总键盘与鼠标统计…"))
+                    .WithKey("kb-loading"));
         }
         else if (period is not null)
         {
-            // 1. 首屏视觉主角：全尺寸 ANSI 104 键立体热力图（原生 SelectorBar 切换 87 键 TKL）
+            // 1. 首屏顶部紧凑 4 列无框瑞士键鼠汇总条（36px 按键总数 + 次按键 + 换算提示、鼠标点击、鼠标里程、最常按键）
+            bodyChildren.Add(RenderInputMetricsStrip(period, isWide).WithKey("kb-metrics-strip"));
+
+            // 2. 首屏视觉主角：ANSI 键盘立体热力图（配列偏好由「设置 -> 键盘热力图布局」持久化控制，默认 104 全键盘）
+            var layoutSetting = PageDataCache.GetSettings()?.KeyboardLayout ?? period.KeyboardLayout;
+            var full104Mode = !string.Equals(layoutSetting, "tkl87", StringComparison.OrdinalIgnoreCase);
             var showNumpad = full104Mode && isUltraWide;
             var showNavCluster = isWide;
 
@@ -429,133 +544,444 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 selectedVk,
                 vk => setSelectedVk(selectedVk == vk ? null : vk),
                 () => setSelectedVk(null),
-                full104Mode,
-                setFull104Mode,
-                isUltraWide,
                 showNavCluster,
-                showNumpad)
+                showNumpad,
+                isHighContrast)
                 .WithKey("kb-heatmap"));
 
-            // 2. 底部 2×2 严格等高双栏卡片（左：快捷键立体键帽 / 鼠标行为；右：24h 分布 / 应用输入排行）
+            // 3. 底部 2×2 严格等高双栏卡片（左：快捷键立体键帽 / 鼠标行为；右：24h 分布 / 应用输入排行）
             var shortcutsCard = RenderShortcutsCard(period);
             var hourlyCard = RenderHourlyKeysCard(period);
             bodyChildren.Add(TwoColumnOrStack(shortcutsCard, hourlyCard, isWide, "kb-mid-row"));
 
             var mouseCard = RenderMouseDetailCard(period);
-            var appInputsCard = RenderAppInputsCard(period);
+            var appInputsCard = RenderAppInputsCard(period, OpenAppDetail);
             bodyChildren.Add(TwoColumnOrStack(mouseCard, appInputsCard, isWide, "kb-bot-row"));
         }
 
         return ScrollViewer(
-            (FlexColumn(bodyChildren.ToArray()) with { RowGap = 16 })
-                .FlexPadding(pageInset, 24, pageInset, 36)
+            PageChrome.PageLayout(
+                pageInset,
+                headerBar,
+                isReady: period is not null || !string.IsNullOrWhiteSpace(errorText),
+                bodyChildren)
         )
         .Landmark(AutomationLandmarkType.Main)
-        .Set(ConfigureVerticalScroll);
+        .Set(PageChrome.ConfigureVerticalScroll);
     }
 
     /// <summary>
-    /// 紧凑页头：左 28px SemiBold 标题 + 日期步进，右原生 SelectorBar + 36px 等宽按键大数字，基线整齐。
+    /// 首屏顶部 4 列无框瑞士键鼠数值条（左缘 x=0 对齐）：突出 36px SemiBold 按键总数与换算提示，
+    /// 并排呈现鼠标点击、鼠标里程与最常按键，保持紧凑不挤占下方按键热力图首屏视野。
     /// </summary>
-    private static Element RenderCompactHeroHeader(
-        KeyboardPeriodDto? period,
-        int modeIndex,
-        string rangeLabel,
-        bool canGoNext,
-        bool isWide,
-        Action<int> onModeChanged,
-        Action<int> onStep,
-        Action onToday,
-        Action onRefresh)
+    private static Element RenderInputMetricsStrip(KeyboardPeriodDto period, bool isWide)
     {
-        var dateStepper = HStack(4,
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronLeft, size: 14), () => onStep(-1))
-                .SubtleButton().Size(32, 32).Padding(0).ToolTip("上一周期").AutomationName("上一周期"),
-            Border(
-                Caption(rangeLabel)
-                    .SemiBold()
-                    .Set(SetTabularNumerals)
-                    .Foreground(Theme.PrimaryText)
-                    .HAlign(HorizontalAlignment.Center)
-                    .VAlign(VerticalAlignment.Center)
-            )
-            .MinWidth(112)
-            .MinHeight(32)
-            .Padding(12, 4, 12, 4)
-            .CornerRadius(4)
-            .Background(Theme.SubtleFill)
-            .WithBorder(UsageCharts.CardStroke, 1)
-            .VAlign(VerticalAlignment.Center),
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ChevronRight, size: 14), () => onStep(1))
-                .SubtleButton().Size(32, 32).Padding(0).IsEnabled(canGoNext).ToolTip("下一周期").AutomationName("下一周期"),
-            Button("今天", onToday)
-                .MinHeight(32)
-                .Padding(12, 4, 12, 4)
-                .IsEnabled(canGoNext)
-                .Margin(4, 0, 0, 0)
-                .AutomationName("回到今天"),
-            Button(FluentSystemIcons.Glyph(FluentSystemIcons.ArrowSync, size: 14), onRefresh)
-                .SubtleButton().Size(32, 32).Padding(0).ToolTip("刷新键鼠统计").AutomationName("刷新键鼠统计")
-        ).VAlign(VerticalAlignment.Center);
+        var keysValue = period.Input.KeysText;
+        var hasConvert = !string.IsNullOrWhiteSpace(period.KeysConvertText);
+        var hasKeysDelta = !string.IsNullOrWhiteSpace(period.KeysDeltaText);
+        var keysHint = hasConvert
+            ? period.KeysConvertText
+            : (hasKeysDelta ? period.KeysDeltaText! : L10n.T("仅计数，不记录按键内容"));
 
-        var leftSide = VStack(8,
-            Title("键盘与鼠标")
-                .HeadingLevel(AutomationHeadingLevel.Level1),
-            dateStepper);
+        Element keysTopRow = hasConvert && hasKeysDelta
+            ? HStack(8,
+                Caption(L10n.T("键盘敲击")).Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center),
+                UsageCharts.NeutralDeltaBadge(period.KeysDeltaText!))
+            : Caption(L10n.T("键盘敲击")).Foreground(Theme.SecondaryText);
 
-        var modeSwitch = UsageCharts.SegmentedSwitch(
-            PeriodModeLabels,
-            modeIndex,
-            onModeChanged,
-            keyPrefix: "kb-mode")
-            .VAlign(VerticalAlignment.Center);
-
-        var keysValue = period?.Input.KeysText ?? "0";
-        var keysHint = !string.IsNullOrWhiteSpace(period?.KeysConvertText)
-            ? period!.KeysConvertText
-            : (!string.IsNullOrWhiteSpace(period?.KeysDeltaText) ? period!.KeysDeltaText! : "仅计数，不记录按键内容");
-
-        var heroReadout = VStack(2,
+        var mKeys = VStack(4,
+            keysTopRow,
             HStack(6,
                 TitleLarge(keysValue)
                     .FontSize(36)
                     .SemiBold()
-                    .Set(SetTabularNumerals)
+                    .TextTrimming(TextTrimming.CharacterEllipsis)
+                    .Set(PageChrome.SetTabularNumerals)
                     .Foreground(Theme.PrimaryText)
-                    .VAlign(VerticalAlignment.Bottom),
-                Body("次按键")
-                    .Foreground(Theme.SecondaryText)
-                    .Margin(0, 0, 0, 4)
                     .VAlign(VerticalAlignment.Bottom)
-            ).HAlign(HorizontalAlignment.Right),
+                    .ToolTip(L10n.F("{0} 次按键", keysValue)),
+                Body(L10n.T("次按键"))
+                    .Foreground(Theme.SecondaryText)
+                    .Margin(0, 0, 0, 5)
+                    .VAlign(VerticalAlignment.Bottom)
+            ).MinHeight(44),
             Caption(keysHint)
                 .TextTrimming(TextTrimming.CharacterEllipsis)
-                .Foreground(Theme.SecondaryText)
-                .HAlign(HorizontalAlignment.Right)
-                .MaxWidth(260)
-        ).VAlign(VerticalAlignment.Center);
+                .Foreground(Theme.TertiaryText)
+                .ToolTip(keysHint)
+        )
+        .Padding(0, 4, 0, 4)
+        .WithKey("kb-m-keys");
 
-        var rightSide = (FlexRow(modeSwitch, heroReadout) with
-        {
-            Wrap = FlexWrap.Wrap,
-            ColumnGap = 16,
-            RowGap = 8,
-            AlignItems = FlexAlign.Center
-        });
+        Element MetricColumn(string label, string value, string sub, string key) =>
+            VStack(4,
+                Caption(label).Foreground(Theme.SecondaryText),
+                Border(
+                    Subtitle(value)
+                        .FontSize(28)
+                        .SemiBold()
+                        .TextTrimming(TextTrimming.CharacterEllipsis)
+                        .Set(PageChrome.SetTabularNumerals)
+                        .Foreground(Theme.PrimaryText)
+                        .VAlign(VerticalAlignment.Bottom)
+                        .ToolTip(value)
+                ).MinHeight(44),
+                Caption(sub)
+                    .TextTrimming(TextTrimming.CharacterEllipsis)
+                    .Foreground(Theme.TertiaryText)
+                    .ToolTip(sub)
+            )
+            .Padding(0, 4, 0, 4)
+            .WithKey(key);
+
+        var clicksSub = !string.IsNullOrWhiteSpace(period.ClicksDeltaText)
+            ? period.ClicksDeltaText!
+            : L10n.F("左 {0} · 右 {1}", FormatCompactCount(period.Input.Lclick), FormatCompactCount(period.Input.Rclick));
+        var mouseSub = !string.IsNullOrWhiteSpace(period.MouseConvertText)
+            ? period.MouseConvertText
+            : (!string.IsNullOrWhiteSpace(period.MouseDeltaText) ? period.MouseDeltaText! : L10n.T("估算桌面指针移动距离"));
+        var topKeyValue = !string.IsNullOrWhiteSpace(period.TopKeyLabel) ? period.TopKeyLabel! : "—";
+        var topKeySub = !string.IsNullOrWhiteSpace(period.TopKeyCountText)
+            ? L10n.F("敲击 {0} 次", period.TopKeyCountText)
+            : (period.Mode == "day" ? L10n.T("当前周期最常按下") : L10n.F("日均 {0} 次", period.DailyAvgKeysText));
+
+        var mClicks = MetricColumn(L10n.T("鼠标点击"), period.Input.ClicksText, clicksSub, "kb-m-clicks");
+        var mMouse = MetricColumn(L10n.T("鼠标里程"), period.Input.MouseDistanceText, mouseSub, "kb-m-mouse");
+        var mTopKey = MetricColumn(L10n.T("最常按键"), topKeyValue, topKeySub, "kb-m-topkey");
+
+        Element VerticalRule(string key) =>
+            Border(Empty())
+                .Width(1)
+                .Background(UsageCharts.CardStroke)
+                .Margin(0, 6, 0, 6)
+                .VAlign(VerticalAlignment.Stretch)
+                .WithKey(key);
 
         if (isWide)
         {
             return (Grid(
-                columns: [GridSize.Star(), GridSize.Auto],
+                columns:
+                [
+                    GridSize.Star(1.35), GridSize.Px(1),
+                    GridSize.Star(1.0), GridSize.Px(1),
+                    GridSize.Star(1.0), GridSize.Px(1),
+                    GridSize.Star(1.0)
+                ],
                 rows: [GridSize.Auto],
-                leftSide.Grid(column: 0).VAlign(VerticalAlignment.Center),
-                rightSide.Grid(column: 1).HAlign(HorizontalAlignment.Right).VAlign(VerticalAlignment.Center)) with
+                mKeys.Grid(column: 0),
+                VerticalRule("kb-m-div-0").Grid(column: 1),
+                mClicks.Grid(column: 2),
+                VerticalRule("kb-m-div-1").Grid(column: 3),
+                mMouse.Grid(column: 4),
+                VerticalRule("kb-m-div-2").Grid(column: 5),
+                mTopKey.Grid(column: 6)) with
             {
                 ColumnSpacing = 16
             });
         }
 
-        return VStack(12, leftSide, rightSide);
+        return (Grid(
+            columns: [GridSize.Star(), GridSize.Star()],
+            rows: [GridSize.Auto, GridSize.Auto],
+            mKeys.Grid(row: 0, column: 0),
+            mClicks.Grid(row: 0, column: 1),
+            mMouse.Grid(row: 1, column: 0),
+            mTopKey.Grid(row: 1, column: 1)) with
+        {
+            ColumnSpacing = 16,
+            RowSpacing = 12
+        });
+    }
+
+    private readonly record struct KeyHitRect(
+        int Vk,
+        string CapLabel,
+        string FullName,
+        double Units,
+        float X,
+        float Y,
+        float W,
+        float H);
+
+    private sealed class KeyboardCanvasState
+    {
+        public IReadOnlyDictionary<int, KeyHeatDto> KeyMap = null!;
+        public int? SelectedVk;
+        public bool ShowNavCluster;
+        public bool ShowNumpad;
+        public bool IsDark;
+        public bool IsHighContrast;
+        public Action<int> OnToggleKey = null!;
+        public int HoveredVk = -1;
+        public float LastLayoutWidth = -1f;
+        public bool LastLayoutNav;
+        public bool LastLayoutNumpad;
+        public KeyHitRect[] HitRects = Array.Empty<KeyHitRect>();
+        public bool Bound;
+    }
+
+    private sealed class TopKeyChipHolder
+    {
+        public StackPanel? Row;
+        public TextBlock? LabelBlock;
+        public TextBlock? CountBlock;
+    }
+
+    private const double KeyboardCanvasHeight = 268.0; // Func(36+4) + Gap(8) + 5*Row(44) = 268
+
+    private static readonly ConditionalWeakTable<CanvasControl, KeyboardCanvasState> HeatmapCanvases = new();
+    private static readonly ConditionalWeakTable<Button, TopKeyChipHolder> TopChipHolders = new();
+
+    private static readonly CanvasTextFormat KeyFmt12Normal = CreateKeyTextFormat(12f, false);
+    private static readonly CanvasTextFormat KeyFmt12Semi = CreateKeyTextFormat(12f, true);
+    private static readonly CanvasTextFormat KeyFmt11Normal = CreateKeyTextFormat(11f, false);
+    private static readonly CanvasTextFormat KeyFmt11Semi = CreateKeyTextFormat(11f, true);
+    private static readonly CanvasTextFormat KeyFmt10Normal = CreateKeyTextFormat(10f, false);
+    private static readonly CanvasTextFormat KeyFmt10Semi = CreateKeyTextFormat(10f, true);
+
+    private static CanvasTextFormat CreateKeyTextFormat(float size, bool semiBold) => new()
+    {
+        FontFamily = "Segoe UI Variable Text, Segoe UI",
+        FontSize = size,
+        FontWeight = semiBold ? FontWeights.SemiBold : FontWeights.Normal,
+        HorizontalAlignment = CanvasHorizontalAlignment.Center,
+        VerticalAlignment = CanvasVerticalAlignment.Center,
+        WordWrapping = CanvasWordWrapping.NoWrap
+    };
+
+    private static float SnapEdge(float dip, float dpiScale) =>
+        MathF.Round(dip * dpiScale) / dpiScale;
+
+    private static Color ResolveBrushColor(Brush? brush, Color fallback) =>
+        brush is SolidColorBrush sb ? sb.Color : fallback;
+
+    private static KeyHitRect[] ComputeKeyHitRects(float width, bool showNavCluster, bool showNumpad)
+    {
+        if (width <= 8f) return Array.Empty<KeyHitRect>();
+
+        var includeNav = showNumpad || showNavCluster;
+        var totalUnits = showNumpad
+            ? (15.0 + ClusterGapUnits + 3.3 + ClusterGapUnits + 4.2)
+            : (includeNav ? (15.0 + ClusterGapUnits + 3.3) : 15.0);
+        var unitW = (float)(width / totalUnits);
+        const float margin = 2f;
+
+        var rects = new List<KeyHitRect>(108);
+
+        void AppendRowSpecs(KeyCapSpec[] specs, ref float curX, float rowY, float rowH)
+        {
+            for (var c = 0; c < specs.Length; c++)
+            {
+                var spec = specs[c];
+                var cellW = (float)(spec.Units * unitW);
+                if (spec.Vk is int vk)
+                {
+                    var rx = curX + margin;
+                    var ry = rowY + margin;
+                    var rw = MathF.Max(2f, cellW - margin * 2f);
+                    var rh = MathF.Max(2f, rowH - margin * 2f);
+                    rects.Add(new KeyHitRect(vk, spec.CapLabel, spec.FullName, spec.Units, rx, ry, rw, rh));
+                }
+                curX += cellW;
+            }
+        }
+
+        // Row 0 (Function row): 36px cap + 4px margin = 40px outer, followed by 8px gap
+        {
+            var curX = 0f;
+            AppendRowSpecs(MainRows[0], ref curX, 0f, 40f);
+            if (includeNav)
+            {
+                curX += (float)(ClusterGapUnits * unitW);
+                AppendRowSpecs(NavRows[0], ref curX, 0f, 40f);
+            }
+        }
+
+        // Rows 1..5: each 44px outer (40px cap + 4px margin), starting at Y = 48px
+        const float bodyStartY = 48f;
+        for (var r = 1; r <= 5; r++)
+        {
+            var rowY = bodyStartY + (r - 1) * (float)KeyRowOuterHeight;
+            var curX = 0f;
+            AppendRowSpecs(MainRows[r], ref curX, rowY, (float)KeyRowOuterHeight);
+            if (includeNav)
+            {
+                curX += (float)(ClusterGapUnits * unitW);
+                AppendRowSpecs(NavRows[r], ref curX, rowY, (float)KeyRowOuterHeight);
+            }
+        }
+
+        // Numpad (4 columns across 4.2u, 5 rows of 44px starting at Y = 48px)
+        if (showNumpad)
+        {
+            var numStartX = (float)((15.0 + ClusterGapUnits + 3.3 + ClusterGapUnits) * unitW);
+            var numColW = (float)(4.2 / 4.0 * unitW);
+            for (var i = 0; i < NumpadKeys.Length; i++)
+            {
+                var nk = NumpadKeys[i];
+                var rx = numStartX + nk.Col * numColW + margin;
+                var ry = bodyStartY + nk.Row * (float)KeyRowOuterHeight + margin;
+                var rw = MathF.Max(2f, nk.ColSpan * numColW - margin * 2f);
+                var rh = MathF.Max(2f, nk.RowSpan * (float)KeyRowOuterHeight - margin * 2f);
+                rects.Add(new KeyHitRect(nk.Vk, nk.CapLabel, nk.FullName, nk.ColSpan, rx, ry, rw, rh));
+            }
+        }
+
+        return rects.ToArray();
+    }
+
+    private static KeyHitRect[] EnsureHitRects(KeyboardCanvasState state, float width)
+    {
+        if (MathF.Abs(state.LastLayoutWidth - width) > 0.5f
+            || state.LastLayoutNav != state.ShowNavCluster
+            || state.LastLayoutNumpad != state.ShowNumpad)
+        {
+            state.LastLayoutWidth = width;
+            state.LastLayoutNav = state.ShowNavCluster;
+            state.LastLayoutNumpad = state.ShowNumpad;
+            state.HitRects = ComputeKeyHitRects(width, state.ShowNavCluster, state.ShowNumpad);
+        }
+        return state.HitRects;
+    }
+
+    private static int HitTestKey(KeyHitRect[] rects, float x, float y)
+    {
+        for (var i = 0; i < rects.Length; i++)
+        {
+            var r = rects[i];
+            if (x >= r.X && x <= r.X + r.W && y >= r.Y && y <= r.Y + r.H)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static void OnHeatmapPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not CanvasControl ctrl || !HeatmapCanvases.TryGetValue(ctrl, out var state)) return;
+        var w = (float)ctrl.ActualWidth;
+        if (w <= 8f) return;
+
+        var pt = e.GetCurrentPoint(ctrl).Position;
+        var rects = EnsureHitRects(state, w);
+        var idx = HitTestKey(rects, (float)pt.X, (float)pt.Y);
+        var nextVk = idx >= 0 ? rects[idx].Vk : -1;
+
+        if (state.HoveredVk != nextVk)
+        {
+            state.HoveredVk = nextVk;
+            if (idx >= 0)
+            {
+                var hit = rects[idx];
+                state.KeyMap.TryGetValue(hit.Vk, out var heat);
+                var count = heat?.Count ?? 0;
+                var countText = heat?.CountText ?? "0";
+                var pctText = heat is not null ? $"{Math.Round(heat.Share * 100, 1):0.#}%" : "0%";
+                var fullName = LocalizeKeyFullName(hit.FullName);
+                var tip = count > 0
+                    ? L10n.F("{0}\n{1} 次 · 占比 {2}", fullName, countText, pctText)
+                    : L10n.F("{0}\n当前周期未按下", fullName);
+                ToolTipService.SetToolTip(ctrl, tip);
+            }
+            else
+            {
+                ToolTipService.SetToolTip(ctrl, null);
+            }
+            ctrl.Invalidate();
+        }
+    }
+
+    private static void OnHeatmapPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not CanvasControl ctrl || !HeatmapCanvases.TryGetValue(ctrl, out var state)) return;
+        if (state.HoveredVk != -1)
+        {
+            state.HoveredVk = -1;
+            ToolTipService.SetToolTip(ctrl, null);
+            ctrl.Invalidate();
+        }
+    }
+
+    private static void OnHeatmapPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not CanvasControl ctrl || !HeatmapCanvases.TryGetValue(ctrl, out var state)) return;
+        if (!e.GetCurrentPoint(ctrl).Properties.IsLeftButtonPressed) return;
+        var w = (float)ctrl.ActualWidth;
+        if (w <= 8f) return;
+
+        var pt = e.GetCurrentPoint(ctrl).Position;
+        var rects = EnsureHitRects(state, w);
+        var idx = HitTestKey(rects, (float)pt.X, (float)pt.Y);
+        if (idx >= 0)
+        {
+            state.OnToggleKey(rects[idx].Vk);
+        }
+    }
+
+    private static void SyncNativeTopChip(Button nativeBtn, string label, string countText, Brush? countBrush)
+    {
+        var holder = TopChipHolders.GetOrCreateValue(nativeBtn);
+        var labelTb = holder.LabelBlock ??= new TextBlock
+        {
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (!string.Equals(labelTb.Text, label, StringComparison.Ordinal))
+        {
+            labelTb.Text = label;
+        }
+
+        var countTb = holder.CountBlock ??= CreateTabularCountBlock();
+        if (!string.Equals(countTb.Text, countText, StringComparison.Ordinal))
+        {
+            countTb.Text = countText;
+        }
+        if (!ReferenceEquals(countTb.Foreground, countBrush))
+        {
+            countTb.Foreground = countBrush;
+        }
+
+        var row = holder.Row ??= CreateTopChipRow(labelTb, countTb);
+        if (!ReferenceEquals(nativeBtn.Content, row))
+        {
+            nativeBtn.Content = row;
+        }
+    }
+
+    private static TextBlock CreateTabularCountBlock()
+    {
+        var tb = new TextBlock
+        {
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        PageChrome.SetTabularNumerals(tb);
+        return tb;
+    }
+
+    private static StackPanel CreateTopChipRow(TextBlock labelTb, TextBlock countTb)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(labelTb);
+        row.Children.Add(countTb);
+        return row;
+    }
+
+    private static void DetachNativeTopChip(FrameworkElement fe)
+    {
+        if (fe is Button nativeBtn
+            && TopChipHolders.TryGetValue(nativeBtn, out var holder)
+            && ReferenceEquals(nativeBtn.Content, holder.Row))
+        {
+            nativeBtn.Content = null;
+        }
     }
 
     private Element RenderKeyboardHeatmapCard(
@@ -564,219 +990,214 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         int? selectedVk,
         Action<int> onToggleKey,
         Action onClearSelection,
-        bool full104Mode,
-        Action<bool> setFull104Mode,
-        bool canShowNumpad,
         bool showNavCluster,
-        bool showNumpad)
+        bool showNumpad,
+        bool isHighContrast)
     {
+        var baseCapBg = FluentThemeResources.TryGetBrush(FluentThemeResources.KeyCapBackgroundKey, Props.IsDark, isHighContrast);
+        var baseCapStroke = FluentThemeResources.TryGetBrush(FluentThemeResources.KeyCapStrokeKey, Props.IsDark, isHighContrast);
+        var selectedCapStroke = isHighContrast
+            ? (FluentThemeResources.TryGetBrush(FluentThemeResources.CardHoverKey, Props.IsDark, isHighContrast) ?? baseCapStroke)
+            : new SolidColorBrush(DataVizPalette.ResolveSystemAccentColor(Props.IsDark));
+        var secondaryTextBrush = FluentThemeResources.TryGetBrush("TextFillColorSecondaryBrush", Props.IsDark, isHighContrast);
+
+        var heatLevel0 = new SolidColorBrush(DataVizPalette.HeatLevelColor(0, Props.IsDark));
+        var heatLevel1 = new SolidColorBrush(DataVizPalette.HeatLevelColor(1, Props.IsDark));
+        var heatLevel2 = new SolidColorBrush(DataVizPalette.HeatLevelColor(2, Props.IsDark));
+        var heatLevel3 = new SolidColorBrush(DataVizPalette.HeatLevelColor(3, Props.IsDark));
+        var heatLevel4 = new SolidColorBrush(DataVizPalette.HeatLevelColor(4, Props.IsDark));
+
         var heatLegend = HStack(4,
-            Caption("少").Foreground(Theme.TertiaryText).Margin(0, 0, 2, 0).VAlign(VerticalAlignment.Center),
-            Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(0, Props.IsDark))),
-            Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(1, Props.IsDark))),
-            Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(2, Props.IsDark))),
-            Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(3, Props.IsDark))),
-            Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(4, Props.IsDark))),
-            Caption("多").Foreground(Theme.TertiaryText).Margin(2, 0, 0, 0).VAlign(VerticalAlignment.Center)
+            Caption(L10n.T("少")).Foreground(Theme.TertiaryText).Margin(0, 0, 2, 0).VAlign(VerticalAlignment.Center),
+            Border(Empty()).Size(12, 12).CornerRadius(2).Background(heatLevel0),
+            Border(Empty()).Size(12, 12).CornerRadius(2).Background(heatLevel1),
+            Border(Empty()).Size(12, 12).CornerRadius(2).Background(heatLevel2),
+            Border(Empty()).Size(12, 12).CornerRadius(2).Background(heatLevel3),
+            Border(Empty()).Size(12, 12).CornerRadius(2).Background(heatLevel4),
+            Caption(L10n.T("多")).Foreground(Theme.TertiaryText).Margin(2, 0, 0, 0).VAlign(VerticalAlignment.Center)
         ).VAlign(VerticalAlignment.Center);
 
-        var trailingControls = canShowNumpad
-            ? HStack(12,
-                UsageCharts.SegmentedSwitch(
-                    KeyboardLayoutLabels,
-                    full104Mode ? 0 : 1,
-                    idx => setFull104Mode(idx == 0),
-                    keyPrefix: "kb-lyt"),
-                heatLegend).VAlign(VerticalAlignment.Center)
-            : heatLegend;
-
         var subtitle = period.TopKeyLabel is not null && period.TopKeyCountText is not null
-            ? $"最常按键：{period.TopKeyLabel}（{period.TopKeyCountText} 次） · 点击或悬停任意键帽查看频次"
-            : "点击或悬停任意键帽查看周期内敲击频次";
+            ? L10n.F("最常按键：{0}（{1} 次） · 点击或悬停任意键帽查看频次", period.TopKeyLabel, period.TopKeyCountText)
+            : L10n.T("点击或悬停任意键帽查看周期内敲击频次");
 
         var header = UsageCharts.SwissSectionHeader(
-            "按键热力图",
+            L10n.T("按键热力图"),
             subtitle,
-            trailing: trailingControls);
+            trailing: heatLegend);
 
-        // 渲染单个立体键帽（按键宽与字符数自适应整数 10/11/12px 锐利字号，确保窄键帽多字符绝不裁边）
-        Element BuildKeyCap(int vk, string capLabel, string fullName, double units, double? height, string key)
+        // 单张 Win2D GPU 立体键盘热力图（替代 104 个重型 WinUI Button 控件，切页零 900+ 节点 RenderWalk 卡顿，悬停零 Reactor 重渲染）
+        var isDark = Props.IsDark;
+        var baseCapBgColor = ResolveBrushColor(
+            baseCapBg,
+            isDark ? ColorHelper.FromArgb(0xFF, 0x31, 0x31, 0x31) : Colors.White);
+        var baseCapStrokeColor = ResolveBrushColor(
+            baseCapStroke,
+            isDark ? ColorHelper.FromArgb(0x28, 0xFF, 0xFF, 0xFF) : ColorHelper.FromArgb(0x24, 0x00, 0x00, 0x00));
+        var selectedStrokeColor = ResolveBrushColor(
+            selectedCapStroke,
+            DataVizPalette.ResolveSystemAccentColor(isDark));
+        var textOnAccentColor = ResolveBrushColor(
+            FluentThemeResources.TryGetBrush(FluentThemeResources.TextOnAccentKey, isDark, isHighContrast),
+            isDark ? Colors.Black : Colors.White);
+        var textPrimaryColor = ResolveBrushColor(
+            FluentThemeResources.TryGetBrush("TextFillColorPrimaryBrush", isDark, isHighContrast),
+            isDark ? Colors.White : ColorHelper.FromArgb(0xE4, 0x00, 0x00, 0x00));
+        var textSecondaryColor = ResolveBrushColor(
+            secondaryTextBrush,
+            isDark ? ColorHelper.FromArgb(0xC5, 0xFF, 0xFF, 0xFF) : ColorHelper.FromArgb(0x9E, 0x00, 0x00, 0x00));
+        var hoverOverlayColor = isHighContrast
+            ? ColorHelper.FromArgb(48, selectedStrokeColor.R, selectedStrokeColor.G, selectedStrokeColor.B)
+            : (isDark ? ColorHelper.FromArgb(20, 255, 255, 255) : ColorHelper.FromArgb(12, 0, 0, 0));
+        var bevelColor = isDark
+            ? ColorHelper.FromArgb(64, 0, 0, 0)
+            : ColorHelper.FromArgb(32, 0, 0, 0);
+
+        var heatColors = new[]
         {
-            keyMap.TryGetValue(vk, out var heat);
-            var level = heat?.Level ?? 0;
-            var count = heat?.Count ?? 0;
-            var countText = heat?.CountText ?? "0";
-            var pctText = heat is not null ? $"{Math.Round(heat.Share * 100, 1):0.#}%" : "0%";
-            var isSelected = selectedVk == vk;
+            baseCapBgColor,
+            DataVizPalette.HeatLevelColor(1, isDark),
+            DataVizPalette.HeatLevelColor(2, isDark),
+            DataVizPalette.HeatLevelColor(3, isDark),
+            DataVizPalette.HeatLevelColor(4, isDark),
+        };
 
-            var fg = level >= 3
-                ? UsageCharts.TextOnAccent
-                : level > 0
-                    ? Theme.PrimaryText
-                    : Theme.SecondaryText;
+        var layoutTag = showNumpad ? "104" : (showNavCluster ? "87" : "60");
+        var redrawKey = (
+            period.Mode,
+            period.Anchor ?? string.Empty,
+            period.Input.Keys,
+            period.Keys.Count,
+            period.TopKeyLabel ?? string.Empty,
+            selectedVk ?? -1,
+            layoutTag,
+            isDark,
+            isHighContrast);
 
-            var isCompactKey = units <= 1.25 && capLabel.Length >= 3;
-            var fontSize = isCompactKey
-                ? (capLabel.Length >= 4 || units <= 1.0 ? 10.0 : 11.0)
-                : 12.0;
+        CanvasControl? host = null;
 
-            var labelEl = Caption(capLabel)
-                .FontSize(fontSize)
-                .TextWrapping(TextWrapping.NoWrap);
-
-            if (level >= 2 || isSelected)
+        var heatmapCanvas = (Win2DCanvas(
+            (session, _) =>
             {
-                labelEl = labelEl.SemiBold();
-            }
+                var w = (float)(host?.ActualWidth ?? 0);
+                if (w <= 8f) return;
 
-            var styledLabel = labelEl
-                .Foreground(fg)
-                .HAlign(HorizontalAlignment.Center)
-                .VAlign(VerticalAlignment.Center);
-
-            var capBorder = Border(styledLabel)
-                .CornerRadius(4)
-                .Padding(isCompactKey ? 0 : 1, 0, isCompactKey ? 0 : 1, 1)
-                .BorderThickness(isSelected ? 2 : 1, isSelected ? 2 : 1, isSelected ? 2 : 1, 2)
-                .BorderBrush(isSelected ? Theme.Accent : UsageCharts.KeyCapStroke)
-                .HAlign(HorizontalAlignment.Stretch)
-                .VAlign(VerticalAlignment.Stretch);
-
-            capBorder = level == 0
-                ? capBorder.Background(UsageCharts.KeyCapBackground)
-                : capBorder.Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(level, Props.IsDark)));
-
-            var tip = count > 0
-                ? $"{fullName}\n{countText} 次 · 占比 {pctText}"
-                : $"{fullName}\n当前周期未按下";
-
-            var capturedVk = vk;
-            var capBtn = Button(capBorder, () => onToggleKey(capturedVk))
-                .SubtleButton()
-                .Padding(0)
-                .Margin(2)
-                .CornerRadius(4)
-                .HAlign(HorizontalAlignment.Stretch)
-                .VAlign(VerticalAlignment.Stretch)
-                .HorizontalContentAlignment(HorizontalAlignment.Stretch)
-                .VerticalContentAlignment(VerticalAlignment.Stretch)
-                .ToolTip(tip)
-                .AutomationName(count > 0 ? $"{fullName}，{countText} 次，占比 {pctText}" : $"{fullName}，未按下")
-                .WithKey(key);
-
-            if (height is double h)
-            {
-                capBtn = capBtn.Height(h);
-            }
-
-            return capBtn;
-        }
-
-        // 构造单行键帽（主键区 + 可选导航区）
-        Element BuildRow(int rowIndex, bool includeNav)
-        {
-            var mainSpecs = MainRows[rowIndex];
-            var navSpecs = NavRows[rowIndex];
-            var rowHeight = rowIndex == 0 ? 36.0 : KeyRowHeight;
-
-            var cols = new List<GridSize>(mainSpecs.Length + (includeNav ? navSpecs.Length + 1 : 0));
-            var cells = new List<Element>(cols.Capacity);
-
-            void AppendSpecs(KeyCapSpec[] specs, string prefix)
-            {
-                for (var c = 0; c < specs.Length; c++)
+                KeyboardCanvasState? state = null;
+                if (host is not null)
                 {
-                    var spec = specs[c];
-                    var colIdx = cols.Count;
-                    cols.Add(GridSize.Star(spec.Units));
+                    HeatmapCanvases.TryGetValue(host, out state);
+                }
 
-                    if (spec.Vk is not int vk)
+                var rects = state is not null
+                    ? EnsureHitRects(state, w)
+                    : ComputeKeyHitRects(w, showNavCluster, showNumpad);
+
+                var liveKeyMap = state?.KeyMap ?? keyMap;
+                var liveSelectedVk = state?.SelectedVk ?? selectedVk;
+                var liveHoveredVk = state?.HoveredVk ?? -1;
+
+                var dpiScale = MathF.Max(1f, session.Dpi / 96f);
+                var px = 1f / dpiScale;
+                const float radius = 4f;
+
+                session.Antialiasing = CanvasAntialiasing.Antialiased;
+
+                for (var i = 0; i < rects.Length; i++)
+                {
+                    var r = rects[i];
+                    liveKeyMap.TryGetValue(r.Vk, out var heat);
+                    var level = heat?.Level ?? 0;
+                    var isSel = liveSelectedVk == r.Vk;
+                    var isHover = liveHoveredVk == r.Vk;
+
+                    var x0 = SnapEdge(r.X, dpiScale);
+                    var y0 = SnapEdge(r.Y, dpiScale);
+                    var x1 = SnapEdge(r.X + r.W, dpiScale);
+                    var y1 = SnapEdge(r.Y + r.H, dpiScale);
+                    var rw = MathF.Max(2f, x1 - x0);
+                    var rh = MathF.Max(2f, y1 - y0);
+                    var capRect = new Rect(x0, y0, rw, rh);
+
+                    var fillColor = heatColors[Math.Clamp((int)level, 0, 4)];
+                    session.FillRoundedRectangle(capRect, radius, radius, fillColor);
+
+                    if (isHover)
                     {
-                        cells.Add(Empty().Grid(column: colIdx).WithKey($"{prefix}-sp-{rowIndex}-{c}"));
-                        continue;
+                        session.FillRoundedRectangle(capRect, radius, radius, hoverOverlayColor);
                     }
 
-                    cells.Add(BuildKeyCap(vk, spec.CapLabel, spec.FullName, spec.Units, rowHeight, $"vk-{prefix}-{rowIndex}-{c}-{vk}")
-                        .Grid(column: colIdx));
+                    // 立体键帽底部 2px 微厚度阴影边 + 四周 1px（选中态 2px Accent）描边
+                    var strokeW = isSel ? 2f : MathF.Max(1f, px);
+                    var inset = strokeW * 0.5f;
+                    var strokeRect = new Rect(x0 + inset, y0 + inset, MathF.Max(1f, rw - strokeW), MathF.Max(1f, rh - strokeW));
+                    var strokeColor = isSel ? selectedStrokeColor : baseCapStrokeColor;
+                    session.DrawRoundedRectangle(strokeRect, MathF.Max(1f, radius - inset), MathF.Max(1f, radius - inset), strokeColor, strokeW);
+
+                    if (!isSel)
+                    {
+                        var bevelY = y1 - 1.5f;
+                        session.DrawLine(
+                            new System.Numerics.Vector2(x0 + 3f, bevelY),
+                            new System.Numerics.Vector2(x1 - 3f, bevelY),
+                            bevelColor,
+                            1f);
+                    }
+
+                    // 键帽字形
+                    var isCompactKey = r.Units <= 1.25 && r.CapLabel.Length >= 3;
+                    var semiBold = level >= 2 || isSel;
+                    var fmt = isCompactKey
+                        ? (r.CapLabel.Length >= 4 || r.Units <= 1.0
+                            ? (semiBold ? KeyFmt10Semi : KeyFmt10Normal)
+                            : (semiBold ? KeyFmt11Semi : KeyFmt11Normal))
+                        : (semiBold ? KeyFmt12Semi : KeyFmt12Normal);
+
+                    var fgColor = level >= 3
+                        ? textOnAccentColor
+                        : level > 0
+                            ? textPrimaryColor
+                            : textSecondaryColor;
+
+                    session.DrawText(r.CapLabel, new Rect(x0, y0, rw, MathF.Max(1f, rh - 1f)), fgColor, fmt);
                 }
-            }
-
-            AppendSpecs(mainSpecs, "m");
-            if (includeNav)
-            {
-                var gapIdx = cols.Count;
-                cols.Add(GridSize.Star(ClusterGapUnits));
-                cells.Add(Empty().Grid(column: gapIdx).WithKey($"nav-gap-{rowIndex}"));
-                AppendSpecs(navSpecs, "n");
-            }
-
-            return Grid(columns: cols.ToArray(), rows: [GridSize.Auto], cells.ToArray())
-                .WithKey($"kb-row-{rowIndex}");
-        }
-
-        Element keyboardGrid;
-        if (showNumpad)
+            },
+            redrawKey) with
         {
-            // 104 全键盘：左侧（Main 15u + Gap 0.35u + Nav 3.3u = 18.65u），间隙 0.35u，右侧小键盘 4.2u
-            var funcRow = BuildRow(0, includeNav: true);
-            var leftBodyRows = VStack(0,
-                BuildRow(1, includeNav: true),
-                BuildRow(2, includeNav: true),
-                BuildRow(3, includeNav: true),
-                BuildRow(4, includeNav: true),
-                BuildRow(5, includeNav: true));
+            ClearColor = Colors.Transparent,
+            UseSharedDevice = true,
+            Setters =
+            [
+                ctrl =>
+                {
+                    host = ctrl;
+                    ctrl.UseLayoutRounding = true;
+                    var state = HeatmapCanvases.GetOrCreateValue(ctrl);
+                    state.KeyMap = keyMap;
+                    state.SelectedVk = selectedVk;
+                    state.ShowNavCluster = showNavCluster;
+                    state.ShowNumpad = showNumpad;
+                    state.IsDark = isDark;
+                    state.IsHighContrast = isHighContrast;
+                    state.OnToggleKey = onToggleKey;
 
-            var numCells = new Element[NumpadKeys.Length];
-            for (var i = 0; i < NumpadKeys.Length; i++)
-            {
-                var nk = NumpadKeys[i];
-                numCells[i] = BuildKeyCap(nk.Vk, nk.CapLabel, nk.FullName, nk.ColSpan, height: null, $"vk-num-{nk.Vk}")
-                    .Grid(row: nk.Row, column: nk.Col, rowSpan: nk.RowSpan, columnSpan: nk.ColSpan);
-            }
+                    if (!state.Bound)
+                    {
+                        state.Bound = true;
+                        ctrl.PointerMoved += OnHeatmapPointerMoved;
+                        ctrl.PointerExited += OnHeatmapPointerExited;
+                        ctrl.PointerPressed += OnHeatmapPointerPressed;
+                        ctrl.Invalidate();
+                    }
+                }
+            ]
+        })
+        .Height(KeyboardCanvasHeight)
+        .HAlign(HorizontalAlignment.Stretch)
+        .AutomationName(period.TopKeyLabel is not null && period.TopKeyCountText is not null
+            ? L10n.F("按键热力图（{0} 键布局），最常按键 {1}，共 {2} 次；可使用下方高频键位按钮定位详情", layoutTag, period.TopKeyLabel, period.TopKeyCountText)
+            : L10n.F("按键热力图（{0} 键布局）", layoutTag));
 
-            var numpadGrid = Grid(
-                columns: [GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star()],
-                rows:
-                [
-                    GridSize.Px(KeyRowOuterHeight),
-                    GridSize.Px(KeyRowOuterHeight),
-                    GridSize.Px(KeyRowOuterHeight),
-                    GridSize.Px(KeyRowOuterHeight),
-                    GridSize.Px(KeyRowOuterHeight),
-                ],
-                numCells)
-                .HAlign(HorizontalAlignment.Stretch)
-                .VAlign(VerticalAlignment.Stretch);
-
-            var topFuncAligned = Grid(
-                columns: [GridSize.Star(18.65), GridSize.Star(ClusterGapUnits), GridSize.Star(4.2)],
-                rows: [GridSize.Auto],
-                funcRow.Grid(column: 0),
-                Empty().Grid(column: 1),
-                Empty().Grid(column: 2))
-                .Margin(0, 0, 0, 8);
-
-            var lowerAligned = Grid(
-                columns: [GridSize.Star(18.65), GridSize.Star(ClusterGapUnits), GridSize.Star(4.2)],
-                rows: [GridSize.Auto],
-                leftBodyRows.Grid(column: 0),
-                Empty().Grid(column: 1),
-                numpadGrid.Grid(column: 2));
-
-            keyboardGrid = VStack(0, topFuncAligned, lowerAligned);
-        }
-        else
-        {
-            var rows = new Element[6];
-            for (var r = 0; r < 6; r++)
-            {
-                rows[r] = BuildRow(r, includeNav: showNavCluster)
-                    .Margin(0, r == 1 ? 8 : 0, 0, 0);
-            }
-            keyboardGrid = VStack(0, rows);
-        }
-
-        var keyboardBoard = Border(keyboardGrid)
+        var keyboardBoard = Border(heatmapCanvas)
             .Background(Theme.SubtleFill)
             .WithBorder(UsageCharts.CardStroke, 1)
             .CornerRadius(8)
@@ -789,20 +1210,20 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             keyMap.TryGetValue(selVk, out var selHeat);
             var selName = selHeat?.Label ?? FindSpecName(selVk);
             var selDesc = selHeat is not null
-                ? $"{selHeat.CountText} 次 · 占总敲击 {Math.Round(selHeat.Share * 100, 1):0.#}% · 热度 {selHeat.Level}/4"
-                : "当前周期无按下记录";
+                ? L10n.F("{0} 次 · 占总敲击 {1:0.#}% · 热度 {2}/4", selHeat.CountText, Math.Round(selHeat.Share * 100, 1), selHeat.Level)
+                : L10n.T("当前周期无按下记录");
 
             footerStrip = (Grid(
                 columns: [GridSize.Star(), GridSize.Auto],
                 rows: [GridSize.Auto],
                 HStack(10,
                     UsageCharts.SculptedKeyCap(selName),
-                    BodyStrong(selDesc).Set(SetTabularNumerals).Foreground(Theme.PrimaryText).VAlign(VerticalAlignment.Center)
+                    BodyStrong(selDesc).Set(PageChrome.SetTabularNumerals).Foreground(Theme.PrimaryText).VAlign(VerticalAlignment.Center)
                 ).VAlign(VerticalAlignment.Center).Grid(column: 0),
-                Button("清除选中", onClearSelection)
+                Button(L10n.T("清除选中"), onClearSelection)
                     .SubtleButton()
                     .Padding(10, 4, 10, 4)
-                    .AutomationName("清除选中的键位")
+                    .AutomationName(L10n.T("清除选中的键位"))
                     .Grid(column: 1)
             ) with
             {
@@ -813,22 +1234,22 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         {
             var topChips = new List<Element>
             {
-                Caption("高频键位").Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center).WithKey("top-k-lbl")
+                Caption(L10n.T("高频键位")).Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center).WithKey("top-k-lbl")
             };
             foreach (var k in period.Keys.Take(6))
             {
                 var capturedVk = k.Vk;
+                var chipLabel = k.Label;
+                var chipCount = k.CountText;
                 topChips.Add(
-                    Button(
-                        HStack(6,
-                            Caption(k.Label).SemiBold().Foreground(Theme.PrimaryText),
-                            Caption(k.CountText).Set(SetTabularNumerals).Foreground(Theme.SecondaryText)
-                        ),
-                        () => onToggleKey(capturedVk))
+                    Button((string)null!, () => onToggleKey(capturedVk))
                     .SubtleButton()
+                    .Foreground(Theme.PrimaryText)
                     .Padding(8, 4, 8, 4)
                     .CornerRadius(4)
-                    .AutomationName($"定位高频键 {k.Label}，{k.CountText} 次")
+                    .AutomationName(L10n.F("定位高频键 {0}，{1} 次", chipLabel, chipCount))
+                    .Set(nativeBtn => SyncNativeTopChip(nativeBtn, chipLabel, chipCount, secondaryTextBrush))
+                    .OnUnmount(DetachNativeTopChip)
                     .WithKey($"top-k-{k.Vk}"));
             }
 
@@ -842,12 +1263,12 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         }
         else
         {
-            footerStrip = Caption("当前周期尚无按键热力图记录。").Foreground(Theme.SecondaryText);
+            footerStrip = Caption(L10n.T("当前周期尚无按键热力图记录。")).Foreground(Theme.SecondaryText);
         }
 
         var privacyFoot = HStack(6,
             FluentSystemIcons.Glyph(FluentSystemIcons.Shield, size: 13, foreground: Theme.TertiaryText),
-            Caption("只统计次数与白名单组合键，绝不记录输入内容或按键顺序")
+            Caption(L10n.T("只统计次数与白名单组合键，绝不记录输入内容或按键顺序"))
                 .Foreground(Theme.TertiaryText)
         ).VAlign(VerticalAlignment.Center);
 
@@ -862,10 +1283,10 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
     private static Element RenderShortcutsCard(KeyboardPeriodDto period)
     {
         var subtitle = period.TotalShortcuts > 0
-            ? $"仅统计白名单组合键 · 合计 {period.TotalShortcutsText} 次"
-            : "仅统计 Ctrl / Alt / Win 白名单组合键";
+            ? L10n.F("仅统计白名单组合键 · 合计 {0} 次", period.TotalShortcutsText)
+            : L10n.T("仅统计 Ctrl / Alt / Win 白名单组合键");
 
-        var header = UsageCharts.SwissSectionHeader("常用快捷键", subtitle);
+        var header = UsageCharts.SwissSectionHeader(L10n.T("常用快捷键"), subtitle);
 
         if (period.Shortcuts.Count == 0)
         {
@@ -874,7 +1295,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     columns: [GridSize.Star()],
                     rows: [GridSize.Auto, GridSize.Star()],
                     header.Margin(0, 0, 0, 12).Grid(row: 0),
-                    Body("当前周期内暂无快捷键使用记录。")
+                    Body(L10n.T("当前周期内暂无快捷键使用记录。"))
                         .Foreground(Theme.SecondaryText)
                         .VAlign(VerticalAlignment.Top)
                         .Margin(0, 8, 0, 8)
@@ -911,8 +1332,8 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 UsageCharts.ShortcutKeyCapCombo(item.Combo).VAlign(VerticalAlignment.Center).Grid(column: 0),
                 bar.Grid(column: 1),
                 HStack(6,
-                    BodyStrong(item.CountText).Set(SetTabularNumerals),
-                    Caption(pctText).TextAlignment(TextAlignment.Right).Set(SetTabularNumerals).Foreground(Theme.SecondaryText).MinWidth(38)
+                    BodyStrong(item.CountText).Set(PageChrome.SetTabularNumerals),
+                    Caption(pctText).TextAlignment(TextAlignment.Right).Set(PageChrome.SetTabularNumerals).Foreground(Theme.SecondaryText).MinWidth(38)
                 ).HAlign(HorizontalAlignment.Right).VAlign(VerticalAlignment.Center).Grid(column: 2)
             ) with
             {
@@ -920,7 +1341,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             })
             .MinHeight(36)
             .Padding(0, 4, 0, 4)
-            .ToolTip($"{item.Combo}：{item.CountText} 次（占全部白名单快捷键 {pctText}）")
+            .ToolTip(L10n.F("{0}：{1} 次（占全部白名单快捷键 {2}）", item.Combo, item.CountText, pctText))
             .WithKey($"sc-{item.Combo}");
 
             rows.Add(row);
@@ -943,24 +1364,24 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             : "—";
 
         var subtitle = period.PeakHour is byte p
-            ? $"峰值时段 {p:D2}:00 – {(p + 1) % 24:D2}:00（{FormatCompactCount(period.PeakHourKeys)} 次）"
-            : "按本地整点统计敲击次数";
+            ? L10n.F("峰值时段 {0:D2}:00 – {1:D2}:00（{2} 次）", p, (p + 1) % 24, FormatCompactCount(period.PeakHourKeys))
+            : L10n.T("按本地整点统计敲击次数");
 
-        var header = UsageCharts.SwissSectionHeader("24 小时敲击分布", subtitle);
+        var header = UsageCharts.SwissSectionHeader(L10n.T("24 小时敲击分布"), subtitle);
 
         var chart = UsageCharts.HourlyCountBarChart(
             period.HourlyKeys,
             Props.IsDark,
-            unitLabel: "次",
+            unitLabel: L10n.T("次"),
             maxHeight: 164);
 
         var summaryStrip = Border(
             (Grid(
                 columns: [GridSize.Star(), GridSize.Star(), GridSize.Star(1.2)],
                 rows: [GridSize.Auto],
-                RenderMiniStat("区间按键", period.Input.KeysText).Grid(column: 0),
-                RenderMiniStat("活跃时段", $"{activeHours} / 24 小时").Grid(column: 1),
-                RenderMiniStat("峰值时段", peakText).Grid(column: 2)
+                RenderMiniStat(L10n.T("区间按键"), period.Input.KeysText).Grid(column: 0),
+                RenderMiniStat(L10n.T("活跃时段"), L10n.F("{0} / 24 小时", activeHours)).Grid(column: 1),
+                RenderMiniStat(L10n.T("峰值时段"), peakText).Grid(column: 2)
             ) with
             {
                 ColumnSpacing = 12
@@ -988,8 +1409,8 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         var totalClicks = inp.Clicks;
 
         var header = UsageCharts.SwissSectionHeader(
-            "鼠标行为分布",
-            "左/右/中键点击构成、滚轮与桌面移动距离");
+            L10n.T("鼠标行为分布"),
+            L10n.T("左/右/中键点击构成、滚轮与桌面移动距离"));
 
         var leftColor = DataVizPalette.ColorAt(0);
         var rightColor = DataVizPalette.ColorAt(1);
@@ -1004,7 +1425,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 .Height(8)
                 .CornerRadius(4)
                 .Background(Theme.SubtleFill)
-                .AutomationName("鼠标点击比例条，暂无点击记录");
+                .AutomationName(L10n.T("鼠标点击比例条，暂无点击记录"));
         }
         else
         {
@@ -1015,7 +1436,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             {
                 if (count <= 0) return;
                 var idx = segCols.Count;
-                var segText = $"{label}：{count:N0} 次（{Math.Round((double)count / totalClicks * 100, 1):0.#}%）";
+                var segText = L10n.F("{0}：{1:N0} 次（{2:0.#}%）", label, count, Math.Round((double)count / totalClicks * 100, 1));
                 segCols.Add(GridSize.Star(Math.Max(0.02, (double)count / totalClicks)));
                 segNodes.Add(Border(Empty())
                     .Background(new SolidColorBrush(color))
@@ -1025,9 +1446,9 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     .WithKey(key));
             }
 
-            AddSeg(inp.Lclick, leftColor, "mc-l", "左键");
-            AddSeg(inp.Rclick, rightColor, "mc-r", "右键");
-            AddSeg(inp.Mclick, midColor, "mc-m", "中键");
+            AddSeg(inp.Lclick, leftColor, "mc-l", L10n.T("左键"));
+            AddSeg(inp.Rclick, rightColor, "mc-r", L10n.T("右键"));
+            AddSeg(inp.Mclick, midColor, "mc-m", L10n.T("中键"));
 
             clickBar = Border(
                 (Grid(columns: segCols.ToArray(), rows: [GridSize.Px(8)], segNodes.ToArray()) with
@@ -1038,7 +1459,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             .Height(8)
             .CornerRadius(4)
             .Background(Theme.SubtleFill)
-            .AutomationName($"鼠标点击比例：左键 {inp.Lclick:N0} 次（{Pct(inp.Lclick)}），右键 {inp.Rclick:N0} 次（{Pct(inp.Rclick)}），中键 {inp.Mclick:N0} 次（{Pct(inp.Mclick)}）");
+            .AutomationName(L10n.F("鼠标点击比例：左键 {0:N0} 次（{1}），右键 {2:N0} 次（{3}），中键 {4:N0} 次（{5}）", inp.Lclick, Pct(inp.Lclick), inp.Rclick, Pct(inp.Rclick), inp.Mclick, Pct(inp.Mclick)));
         }
 
         Element ClickLegendItem(string name, long count, Windows.UI.Color color, string key) =>
@@ -1047,16 +1468,16 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     Border(Empty()).Size(8, 8).CornerRadius(4).Background(new SolidColorBrush(color)).VAlign(VerticalAlignment.Center),
                     Caption(name).Foreground(Theme.SecondaryText)
                 ),
-                BodyStrong(FormatCompactCount(count)).Set(SetTabularNumerals),
-                Caption(Pct(count)).Set(SetTabularNumerals).Foreground(Theme.TertiaryText)
+                BodyStrong(FormatCompactCount(count)).Set(PageChrome.SetTabularNumerals),
+                Caption(Pct(count)).Set(PageChrome.SetTabularNumerals).Foreground(Theme.TertiaryText)
             ).WithKey(key);
 
         var clickLegend = (Grid(
             columns: [GridSize.Star(), GridSize.Star(), GridSize.Star()],
             rows: [GridSize.Auto],
-            ClickLegendItem("左键点击", inp.Lclick, leftColor, "ml-l").Grid(column: 0),
-            ClickLegendItem("右键点击", inp.Rclick, rightColor, "ml-r").Grid(column: 1),
-            ClickLegendItem("中键点击", inp.Mclick, midColor, "ml-m").Grid(column: 2)
+            ClickLegendItem(L10n.T("左键点击"), inp.Lclick, leftColor, "ml-l").Grid(column: 0),
+            ClickLegendItem(L10n.T("右键点击"), inp.Rclick, rightColor, "ml-r").Grid(column: 1),
+            ClickLegendItem(L10n.T("中键点击"), inp.Mclick, midColor, "ml-m").Grid(column: 2)
         ) with
         {
             ColumnSpacing = 12
@@ -1064,18 +1485,18 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
 
         var scrollDesc = !string.IsNullOrWhiteSpace(period.ScrollConvertText)
             ? period.ScrollConvertText
-            : $"估算垂直滚动约 {period.ScrollDistanceText}";
+            : L10n.F("估算垂直滚动约 {0}", period.ScrollDistanceText);
         var mouseDesc = !string.IsNullOrWhiteSpace(period.MouseConvertText)
             ? period.MouseConvertText
-            : (period.MouseDeltaText ?? "估算桌面指针移动距离");
+            : (period.MouseDeltaText ?? L10n.T("估算桌面指针移动距离"));
 
         var metricBoxes = (Grid(
             columns: [GridSize.Star(), GridSize.Star()],
             rows: [GridSize.Auto],
             Border(
                 VStack(4,
-                    Caption("滚轮滚动").Foreground(Theme.SecondaryText),
-                    Subtitle($"{FormatCompactCount(inp.Scroll)} 格").Set(SetTabularNumerals),
+                    Caption(L10n.T("滚轮滚动")).Foreground(Theme.SecondaryText),
+                    Subtitle(L10n.F("{0} 格", FormatCompactCount(inp.Scroll))).Set(PageChrome.SetTabularNumerals),
                     Caption(scrollDesc)
                         .TextWrapping(TextWrapping.WrapWholeWords)
                         .Foreground(Theme.TertiaryText)
@@ -1089,8 +1510,8 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             .Grid(column: 0),
             Border(
                 VStack(4,
-                    Caption("鼠标移动里程").Foreground(Theme.SecondaryText),
-                    Subtitle(inp.MouseDistanceText).Set(SetTabularNumerals),
+                    Caption(L10n.T("鼠标移动里程")).Foreground(Theme.SecondaryText),
+                    Subtitle(inp.MouseDistanceText).Set(PageChrome.SetTabularNumerals),
                     Caption(mouseDesc)
                         .TextWrapping(TextWrapping.WrapWholeWords)
                         .Foreground(Theme.TertiaryText)
@@ -1110,19 +1531,19 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         var keyPerClick = totalClicks > 0
             ? $"{(double)inp.Keys / totalClicks:0.#} : 1"
             : "—";
-        var avgMetricLabel = period.Mode == "day" ? "周期点击" : "日均敲击";
-        var avgMetricValue = period.Mode == "day" ? inp.ClicksText : $"{period.DailyAvgKeysText} 次";
+        var avgMetricLabel = period.Mode == "day" ? L10n.T("周期点击") : L10n.T("日均敲击");
+        var avgMetricValue = period.Mode == "day" ? inp.ClicksText : L10n.F("{0} 次", period.DailyAvgKeysText);
         var lrRatio = inp.Rclick > 0
             ? $"{(double)inp.Lclick / inp.Rclick:0.#} : 1"
-            : (inp.Lclick > 0 ? "全左键" : "—");
+            : (inp.Lclick > 0 ? L10n.T("全左键") : "—");
 
         var summaryStrip = Border(
             (Grid(
                 columns: [GridSize.Star(), GridSize.Star(), GridSize.Star()],
                 rows: [GridSize.Auto],
                 RenderMiniStat(avgMetricLabel, avgMetricValue).Grid(column: 0),
-                RenderMiniStat("左右键比", lrRatio).Grid(column: 1),
-                RenderMiniStat("键击 / 点击", keyPerClick).Grid(column: 2)
+                RenderMiniStat(L10n.T("左右键比"), lrRatio).Grid(column: 1),
+                RenderMiniStat(L10n.T("键击 / 点击"), keyPerClick).Grid(column: 2)
             ) with
             {
                 ColumnSpacing = 12
@@ -1145,11 +1566,11 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             .VAlign(VerticalAlignment.Stretch);
     }
 
-    private Element RenderAppInputsCard(KeyboardPeriodDto period)
+    private Element RenderAppInputsCard(KeyboardPeriodDto period, Action<long, string, string?> onOpenAppDetail)
     {
         var header = UsageCharts.SwissSectionHeader(
-            "应用输入排行",
-            "按键盘敲击排序 Top 6 · 点击进入应用详情（鼠标侧键可一键返回）");
+            L10n.T("应用输入排行"),
+            L10n.T("按键盘敲击排序 Top 6 · 点击进入应用详情（鼠标侧键可一键返回）"));
 
         if (period.AppInputs.Count == 0)
         {
@@ -1158,7 +1579,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     columns: [GridSize.Star()],
                     rows: [GridSize.Auto, GridSize.Star()],
                     header.Margin(0, 0, 0, 12).Grid(row: 0),
-                    Body("当前周期内暂无应用级键鼠输入记录。")
+                    Body(L10n.T("当前周期内暂无应用级键鼠输入记录。"))
                         .Foreground(Theme.SecondaryText)
                         .VAlign(VerticalAlignment.Top)
                         .Margin(0, 8, 0, 8)
@@ -1191,7 +1612,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             .CornerRadius(2)
             .Background(Theme.SubtleFill);
 
-            var subLine = $"点击 {app.ClicksText} · 里程 {app.MouseDistanceText}";
+            var subLine = L10n.F("点击 {0} · 里程 {1}", app.ClicksText, app.MouseDistanceText);
             var rowContent = (Grid(
                 columns: [GridSize.Px(32), GridSize.Star(), GridSize.Px(84), GridSize.Px(14)],
                 rows: [GridSize.Auto],
@@ -1208,7 +1629,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                             .ToolTip($"{app.Name} ({app.ExeName})\n{subLine}")
                             .Grid(column: 0),
                         Caption(pctText)
-                            .Set(SetTabularNumerals)
+                            .Set(PageChrome.SetTabularNumerals)
                             .Foreground(Theme.SecondaryText)
                             .Margin(8, 0, 0, 0)
                             .Grid(column: 1)
@@ -1217,11 +1638,11 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     Caption(subLine)
                         .TextWrapping(TextWrapping.NoWrap)
                         .TextTrimming(TextTrimming.CharacterEllipsis)
-                        .Set(SetTabularNumerals)
+                        .Set(PageChrome.SetTabularNumerals)
                         .Foreground(Theme.TertiaryText)
                 ).VAlign(VerticalAlignment.Center).Grid(column: 1),
-                BodyStrong($"{app.KeysText} 键")
-                    .Set(SetTabularNumerals)
+                BodyStrong(L10n.F("{0} 键", app.KeysText))
+                    .Set(PageChrome.SetTabularNumerals)
                     .Foreground(Theme.PrimaryText)
                     .HAlign(HorizontalAlignment.Right)
                     .VAlign(VerticalAlignment.Center)
@@ -1236,7 +1657,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             });
 
             rows.Add(
-                Button(rowContent, () => Props.OnOpenAppDetail(capturedId, period.Mode, period.Anchor))
+                Button(rowContent, () => onOpenAppDetail(capturedId, period.Mode, period.Anchor))
                     .SubtleButton()
                     .Padding(8, 8, 8, 8)
                     .Margin(-8, 0, -8, 0)
@@ -1244,7 +1665,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .PositionInSet(i + 1, topApps.Count)
-                    .AutomationName($"{app.Name}，按键 {app.KeysText} 次，{subLine}，点击查看应用详情")
+                    .AutomationName(L10n.F("{0}，按键 {1} 次，{2}，点击查看应用详情", app.Name, app.KeysText, subLine))
                     .WithKey($"kb-app-{app.AppId}"));
         }
 
@@ -1277,13 +1698,39 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
     {
         foreach (var row in MainRows)
             foreach (var spec in row)
-                if (spec.Vk == vk) return spec.FullName;
+                if (spec.Vk == vk) return LocalizeKeyFullName(spec.FullName);
         foreach (var row in NavRows)
             foreach (var spec in row)
-                if (spec.Vk == vk) return spec.FullName;
+                if (spec.Vk == vk) return LocalizeKeyFullName(spec.FullName);
         foreach (var nk in NumpadKeys)
-            if (nk.Vk == vk) return nk.FullName;
+            if (nk.Vk == vk) return LocalizeKeyFullName(nk.FullName);
         return $"VK 0x{vk:X2}";
+    }
+
+    private static string LocalizeKeyFullName(string raw)
+    {
+        if (raw.StartsWith("Numpad ", StringComparison.Ordinal))
+        {
+            return L10n.F("小键盘 {0}", raw["Numpad ".Length..]);
+        }
+
+        return raw switch
+        {
+            "LShift" => L10n.T("左 Shift"),
+            "RShift" => L10n.T("右 Shift"),
+            "LCtrl" => L10n.T("左 Ctrl"),
+            "LWin" => L10n.T("左 Win"),
+            "LAlt" => L10n.T("左 Alt"),
+            "Space" => L10n.T("空格"),
+            "RAlt" => L10n.T("右 Alt"),
+            "RWin" => L10n.T("右 Win"),
+            "RCtrl" => L10n.T("右 Ctrl"),
+            "Up" => L10n.T("上方向键"),
+            "Left" => L10n.T("左方向键"),
+            "Down" => L10n.T("下方向键"),
+            "Right" => L10n.T("右方向键"),
+            _ => raw,
+        };
     }
 
     private static Element RenderMiniStat(string label, string value) =>
@@ -1292,20 +1739,9 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             BodyStrong(value)
                 .TextWrapping(TextWrapping.NoWrap)
                 .TextTrimming(TextTrimming.CharacterEllipsis)
-                .Set(SetTabularNumerals)
+                .Set(PageChrome.SetTabularNumerals)
                 .ToolTip(value)
         );
-
-    private static void ConfigureVerticalScroll(ScrollViewer sv)
-    {
-        sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        sv.HorizontalScrollMode = ScrollMode.Disabled;
-        sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-    }
-
-    private static void SetTabularNumerals(TextBlock tb) =>
-        Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
 
     private static string NormalizeMode(string? raw) => raw switch
     {
@@ -1322,7 +1758,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
 
     private static string FormatCompactCount(long value)
     {
-        if (value >= 1_000_000) return $"{value / 10_000.0:0.#} 万";
+        if (value >= 1_000_000) return L10n.F("{0:0.#} 万", value / 10_000.0);
         return value.ToString("N0");
     }
 }

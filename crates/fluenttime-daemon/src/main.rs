@@ -46,11 +46,11 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, TranslateMessage,
-    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_INPUT, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    IsWindow, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
+    TranslateMessage, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENDSESSION, WM_INPUT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE,
+    WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 use crate::app::{Daemon, TIMER_TICK, TIMER_UWP};
@@ -130,8 +130,10 @@ fn run() -> i32 {
         }
     );
     unsafe {
-        let aumid = wide("FluentTime.App");
-        SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
+        if !security::is_packaged() {
+            let aumid = wide(toast::AUMID);
+            SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
+        }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
@@ -163,7 +165,11 @@ fn run() -> i32 {
     message_loop(&handles);
 
     with_daemon(|d| d.shutdown(SysEventKind::DaemonStop));
-    unsafe { DestroyWindow(hwnd) };
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+    }
     DAEMON.with(|c| c.borrow_mut().take());
     0
 }
@@ -205,6 +211,7 @@ fn create_window() -> Option<HWND> {
     }
 }
 
+#[optimize(speed)]
 fn message_loop(handles: &[windows_sys::Win32::Foundation::HANDLE]) {
     let n = handles.len() as u32;
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -233,6 +240,7 @@ fn message_loop(handles: &[windows_sys::Win32::Foundation::HANDLE]) {
     }
 }
 
+#[optimize(speed)]
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_INPUT => {
@@ -271,6 +279,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_daemon(|d| d.on_power(wp as u32));
             }
             return TRUE as LRESULT;
+        }
+        WM_CLOSE => {
+            with_daemon(|d| d.shutdown(SysEventKind::DaemonStop));
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            with_daemon(|d| d.shutdown(SysEventKind::DaemonStop));
+            unsafe { PostQuitMessage(0) };
+            return 0;
         }
         WM_QUERYENDSESSION => {
             with_daemon(|d| {
@@ -313,7 +331,8 @@ fn on_tray(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     match (lp & 0xFFFF) as u32 {
         tray::NIN_SELECT | tray::NIN_KEYSELECT => events::open_echo(),
         WM_CONTEXTMENU => {
-            let Some(model) = with_daemon(|d| d.menu_model()) else {
+            let Some((model, locale)) = with_daemon(|d| (d.menu_model(), d.current_locale()))
+            else {
                 return;
             };
             let at = POINT {
@@ -321,10 +340,10 @@ fn on_tray(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
                 y: ((wp >> 16) & 0xFFFF) as u16 as i16 as i32,
             };
             // 弹菜单期间不能借用 daemon（模态循环里还会处理 WM_INPUT、定时器）
-            let cmd = tray::show_menu(hwnd, at, &model);
+            let cmd = tray::show_menu(hwnd, at, &model, locale);
             // UAC 对话框会泵送窗口消息，避免重入时再次借用 daemon。
             if cmd == tray::CMD_ELEVATE {
-                if !security::relaunch_elevated(hwnd) {
+                if !security::is_packaged() && !security::relaunch_elevated(hwnd) {
                     fluenttime_core::log_info!("管理员重启已取消或失败");
                 }
                 return;
@@ -334,5 +353,81 @@ fn on_tray(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluenttime_core::model::NewApp;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    #[test]
+    fn wm_close_flushes_and_shuts_down_once_then_posts_quit() {
+        let hwnd = create_window().expect("应能创建测试隐藏窗口");
+        let db = Db::open_in_memory().expect("内存数据库");
+        let app_id = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: r"C:\Test\app.exe".into(),
+                    exe_name: "app.exe".into(),
+                    display_name: Some("TestApp".into()),
+                    icon: None,
+                },
+                100,
+            )
+            .unwrap();
+        let mut daemon = Daemon::new(
+            hwnd,
+            db,
+            Config::default(),
+            std::path::PathBuf::from("test-config.toml"),
+        );
+        // 构造一段待落盘的前台区间，避免受宿主机空闲时间影响
+        daemon.rec.set_foreground(Some(app_id), 100);
+        daemon.rec.set_foreground(None, 160);
+        DAEMON.with(|c| *c.borrow_mut() = Some(daemon));
+
+        // 模拟 MSIX 升级/卸载或 Restart Manager 发送 WM_CLOSE
+        unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
+
+        assert_eq!(unsafe { IsWindow(hwnd) }, 0, "WM_CLOSE 应销毁隐藏窗口");
+        // 模拟退出路径再次调用 shutdown（验证防重入幂等）
+        with_daemon(|d| d.shutdown(SysEventKind::Shutdown));
+
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        let mut saw_quit = false;
+        while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                saw_quit = true;
+            }
+        }
+        assert!(saw_quit, "WM_CLOSE 触发 WM_DESTROY 后应投递 WM_QUIT");
+
+        let daemon = DAEMON.with(|c| c.borrow_mut().take()).unwrap();
+        assert!(daemon.quitting);
+        let events: Vec<i64> = daemon
+            .db
+            .conn()
+            .prepare("SELECT kind FROM sys_event ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![SysEventKind::DaemonStop as i64],
+            "shutdown 必须防重入，仅记录一次 DaemonStop"
+        );
+        let span_count: i64 = daemon
+            .db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM focus_span", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            span_count, 1,
+            "WM_CLOSE 退出前应把内存中未落盘的前台区间写入数据库"
+        );
     }
 }

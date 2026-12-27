@@ -9,7 +9,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.101"
 license = "GPL-3.0-only"
 authors = ["diave971", "Mystic-Stars"]
 publish = false
@@ -26,6 +26,7 @@ windows-sys = { version = "0.101.0", features = [
   "Win32_Networking_WinHttp",
   "Win32_Security",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Packaging_Appx",
   "Win32_System_Com",
   "Win32_System_Console",
   "Win32_System_Diagnostics_Debug",
@@ -67,7 +68,6 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
-sha2 = "0.10.9"
 time = { version = "0.3.55", features = ["local-offset", "formatting", "macros"] }
 csbindgen = "1.9"
 
@@ -84,7 +84,9 @@ todo = "warn"
 opt-level = 2
 
 [profile.release]
-opt-level = 3
+# 全局按体积优化以压低常驻守护进程与 FFI 产物大小；高频输入/统计热路径单独标注 #[optimize(speed)]
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+trim-paths = "object"

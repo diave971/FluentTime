@@ -18,14 +18,11 @@ internal static class Program
     public static int Main(string[] args)
     {
         // 1. Toast 按钮「稍后提醒」协议快速转发：无需打开主窗口，也不占单实例锁
-        foreach (var arg in args)
+        // 同时兼容传统命令行传参（非打包）与 MSIX WinRT ProtocolActivatedEventArgs
+        if (SingleInstanceGuard.TryExtractInitialSnoozeUri(args, out var snoozeUri))
         {
-            var trimmed = arg.Trim().Trim('"');
-            if (trimmed.StartsWith("fluenttime://snooze/", StringComparison.OrdinalIgnoreCase))
-            {
-                _ = CoreBridge.ForwardSnoozeUriSync(trimmed);
-                return 0;
-            }
+            _ = CoreBridge.ForwardSnoozeUriSync(snoozeUri);
+            return 0;
         }
 
         // 2. 单实例检测：已有同数据目录实例在运行时激活旧窗并重定向协议参数
@@ -34,8 +31,12 @@ internal static class Program
             return 0;
         }
 
-        // 3. 后台预热 Rust 核心
+        // 3. 后台预热 Rust 核心；MSIX 商店版首次打开时若后台尚未运行则自动拉起守护进程
         _ = CoreBridge.EnsureInitializedAsync();
+        if (PackageIdentity.IsPackaged && !AppDataPaths.IsIsolated)
+        {
+            _ = PackageIdentity.EnsureDaemonRunningIfPackagedAsync();
+        }
 
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "appicon.ico");
         var windowSpec = new WindowSpec

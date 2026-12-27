@@ -58,7 +58,9 @@ impl PipeServer {
         let sa = if crate::security::is_elevated() {
             let sa = crate::security::SecurityAttrs::current_user_medium();
             if sa.is_none() {
-                fluenttime_core::log_warn!("构造跨完整性管道安全描述符失败，标准权限界面可能无法连接");
+                fluenttime_core::log_warn!(
+                    "构造跨完整性管道安全描述符失败，标准权限界面可能无法连接"
+                );
             }
             sa
         } else {
@@ -85,7 +87,9 @@ impl PipeServer {
                 )
             });
             if pipe.0 == INVALID_HANDLE_VALUE {
-                fluenttime_core::log_error!("创建命名管道失败：{}", unsafe { GetLastError() });
+                fluenttime_core::log_error!("创建命名管道失败：{}", unsafe {
+                    GetLastError()
+                });
                 if i == 0 {
                     return None;
                 }

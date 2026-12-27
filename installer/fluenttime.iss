@@ -93,8 +93,8 @@ Name: "autostart";   Description: "{cm:TaskAutostart}";   GroupDescription: "{cm
 [Files]
 ; WinAppSDK 自包含发布目录需整目录递归复制（排除 *.pdb）
 Source: "{#PublishDir}\*";         DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\LICENSE";              DestDir: "{app}"; Flags: ignoreversion
-Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE";                 DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; 开始菜单快捷方式带 AUMID，系统 Toast 通知依赖它
@@ -110,6 +110,10 @@ Root: HKCU; Subkey: "Software\Classes\fluenttime"; ValueType: string; ValueName:
 Root: HKCU; Subkey: "Software\Classes\fluenttime"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\fluenttime\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"",0"
 Root: HKCU; Subkey: "Software\Classes\fluenttime\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+; AUMID 通知元数据：供 Windows 11 系统 Toast 与通知设置显示应用名称与图标，卸载时清除
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppAumid}"; ValueType: expandsz; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppAumid}"; ValueType: expandsz; ValueName: "IconUri"; ValueData: "{app}\Assets\logo-256.png"
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppAumid}"; ValueType: dword; ValueName: "ShowInSettings"; ValueData: "1"
 
 [Run]
 ; 安装完成后启动 daemon（静默安装 / 升级也启动）

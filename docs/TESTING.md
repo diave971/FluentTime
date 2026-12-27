@@ -1,6 +1,6 @@
 # FluentTime 手动验收清单
 
-> 对应 [开发路线图](ROADMAP.md) 与外层根目录 `UI_IMPLEMENTATION.md`。复选框表示待验证的预期行为，不代表当前版本已经通过。每轮记录日期、提交、系统版本和未通过项；安装与卸载见 [安装清单](../installer/README.md)，资源占用见 [性能记录](perf.md)。
+> 对应 [开发路线图](ROADMAP.md) 与 [技术架构](ARCHITECTURE.md)。复选框表示待验证的预期行为，不代表当前版本已经通过。每轮记录日期、提交、系统版本和未通过项；安装与卸载见 [安装清单](../installer/README.md)，资源占用见 [性能记录](perf.md)。
 
 **隔离测试数据**：日常开发与联调统一通过 `scripts\Run-Dev.ps1` 或 `scripts\demo.ps1` 运行（自动设置 `FLUENTTIME_DATA_DIR`，数据目录、命名管道、单实例 Mutex 与 `reactor-windows.json` 均按目录哈希自动隔离）。安装、自启、系统 Toast 与 `fluenttime://` 协议测试会写入用户注册表与开始菜单，请在独立 Windows 测试用户、虚拟机或 Windows Sandbox 中执行，勿与正式 `%LOCALAPPDATA%\FluentTime` 混跑。
 

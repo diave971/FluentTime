@@ -242,6 +242,7 @@ public sealed class AppInputRowDto
 public sealed class KeyboardPeriodDto
 {
     [JsonPropertyName("mode")] public string Mode { get; set; } = "day";
+    [JsonPropertyName("keyboard_layout")] public string KeyboardLayout { get; set; } = "full104";
     [JsonPropertyName("anchor")] public string Anchor { get; set; } = string.Empty;
     [JsonPropertyName("first_day")] public string FirstDay { get; set; } = string.Empty;
     [JsonPropertyName("last_day")] public string LastDay { get; set; } = string.Empty;
@@ -286,6 +287,8 @@ public sealed class KnownAppDto
 public sealed class SettingsDto
 {
     [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
+    [JsonPropertyName("language")] public string Language { get; set; } = "system";
+    [JsonPropertyName("keyboard_layout")] public string KeyboardLayout { get; set; } = "full104";
     [JsonPropertyName("day_start_hour")] public byte DayStartHour { get; set; } = 4;
     [JsonPropertyName("day_start_minute")] public byte DayStartMinute { get; set; }
     [JsonPropertyName("utc_offset_minutes")] public int? UtcOffsetMinutes { get; set; }
@@ -370,6 +373,8 @@ public sealed class PauseRequestDto
 public sealed class SettingsSaveRequestDto
 {
     [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
+    [JsonPropertyName("language")] public string Language { get; set; } = "system";
+    [JsonPropertyName("keyboard_layout")] public string KeyboardLayout { get; set; } = "full104";
     [JsonPropertyName("day_start_hour")] public byte DayStartHour { get; set; } = 4;
     [JsonPropertyName("day_start_minute")] public byte DayStartMinute { get; set; }
     [JsonPropertyName("utc_offset_minutes")] public int? UtcOffsetMinutes { get; set; }

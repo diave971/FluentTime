@@ -166,3 +166,49 @@ fn report_summary_lines() {
     let s = report_summary_line(Period::Year, 0, &InputCounts::default(), None, d);
     assert_eq!(s, "今年暂无屏幕使用记录");
 }
+
+#[test]
+fn convert_and_lines_all_six_locales() {
+    use crate::i18n::Locale;
+    let d = date!(2026 - 12 - 11);
+    let input = InputCounts {
+        keys: 20_000,
+        lclick: 900,
+        scroll: 3000,
+        mouse_mm: 800_000,
+        ..Default::default()
+    };
+    let ctx = DailyContext {
+        day: Some(d),
+        screen_secs: 5 * 3600,
+        input,
+        top_app: Some("Code".into()),
+        days_together: 42,
+    };
+    for loc in Locale::ALL {
+        assert!(!pick_keys_in(0, d, loc).is_empty());
+        assert!(!pick_keys_in(30_000, d, loc).contains("{n}"));
+        assert!(!pick_mouse_in(0, d, loc).is_empty());
+        assert!(!pick_mouse_in(1_300_000, d, loc).contains("{n}"));
+        assert!(!pick_scroll_in(0, d, loc).is_empty());
+        assert!(!pick_scroll_in(2000, d, loc).contains("{n}"));
+        assert!(!pick_clicks_in(0, d, loc).is_empty());
+        assert!(!pick_clicks_in(321, d, loc).contains("{n}"));
+        assert!(!pick_screen_in(0, d, loc).is_empty());
+        assert!(!pick_screen_in(9 * 3600, d, loc).contains("{n}"));
+        assert!(pick_fun_in(&input, 5 * 3600, d, loc).is_some());
+        assert!(!TimeOfDay::Morning.greeting_in(loc).is_empty());
+        assert!(!days_together_line_in(1, loc).is_empty());
+        assert!(!days_together_line_in(42, loc).is_empty());
+        assert!(!daily_summary_line_in(&ctx, TimeOfDay::Afternoon, loc).is_empty());
+        for period in [Period::Week, Period::Month, Period::Year] {
+            assert!(
+                !report_summary_line_in(period, 30 * 3600, &input, Some("Code"), d, loc).is_empty()
+            );
+            assert!(
+                !report_summary_line_in(period, 0, &InputCounts::default(), None, d, loc)
+                    .is_empty()
+            );
+        }
+    }
+}

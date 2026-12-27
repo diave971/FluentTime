@@ -1,0 +1,7 @@
+{
+  "identityName": "diave971.FluentTime",
+  "publisher": "CN=FluentTimeDev",
+  "publisherDisplayName": "diave971",
+  "displayName": "FluentTime",
+  "_comment": "在 Microsoft Partner Center 保留应用名称后，请打开「产品管理 → 产品标识（Product identity）」，将分配的 Package/Identity/Name、Package/Identity/Publisher 与 Package/Properties/PublisherDisplayName 填入上方字段。"
+}

@@ -110,7 +110,14 @@ mod tests {
         assert!(recent_notifications(c, 10).unwrap().is_empty());
         log_notification(c, 100, KIND_SEDENTARY, "休息提醒", "已连续活跃 50 分钟").unwrap();
         log_notification(c, 200, KIND_MORNING, "早上好", "已累计记录第 3 天").unwrap();
-        log_notification(c, 200, KIND_ACHIEVEMENT, "初次记录", "首次启动 FluentTime 并开始统计").unwrap();
+        log_notification(
+            c,
+            200,
+            KIND_ACHIEVEMENT,
+            "初次记录",
+            "首次启动 FluentTime 并开始统计",
+        )
+        .unwrap();
         let v = recent_notifications(c, 10).unwrap();
         assert_eq!(v.len(), 3);
         // 同一秒按写入顺序倒序

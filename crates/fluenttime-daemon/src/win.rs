@@ -3,7 +3,21 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
+use fluenttime_core::i18n::Locale;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+
+/// 获取当前 Windows 用户的默认 UI 语言（若设置了 `FLUENTTIME_LANG` 环境变量则优先使用）。
+pub fn system_locale() -> Locale {
+    if let Ok(val) = std::env::var("FLUENTTIME_LANG") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Locale::from_lang_tag(trimmed);
+        }
+    }
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    Locale::from_win32_lang_id(lang_id)
+}
 
 /// 以 NUL 结尾的 UTF-16。
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {

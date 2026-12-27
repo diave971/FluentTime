@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// 发布仓库（owner/name）。
-pub const REPO: &str = "Mystic-Stars/echo";
+pub const REPO: &str = "diave971/FluentTime";
 /// 最新正式版（GitHub 不把预发布版本当作 latest）。
-pub const LATEST_API: &str = "https://api.github.com/repos/Mystic-Stars/echo/releases/latest";
+pub const LATEST_API: &str = "https://api.github.com/repos/diave971/FluentTime/releases/latest";
 /// 发布页（「查看更新内容」）。
-pub const RELEASES_PAGE: &str = "https://github.com/Mystic-Stars/echo/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/diave971/FluentTime/releases";
 /// 后台自动检查的最小间隔。
 pub const CHECK_INTERVAL_SECS: i64 = 20 * 3600;
 /// `<data_dir>\update.json`
@@ -105,7 +105,7 @@ pub struct Release {
     pub page_url: String,
     /// 更新说明（Markdown 原文）
     pub notes: String,
-    /// 安装包文件名，例如 `Echo-Setup-0.2.0.exe`
+    /// 安装包文件名，例如 `FluentTime-Setup-0.2.0.exe`
     pub asset_name: String,
     pub download_url: String,
     pub size: u64,
@@ -138,10 +138,10 @@ struct GhAsset {
     digest: Option<String>,
 }
 
-/// 安装包的命名规则：`Echo-Setup-<版本>.exe`。
+/// 安装包的命名规则：`FluentTime-Setup-<版本>.exe`。
 pub fn is_installer_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with("echo-setup-") && lower.ends_with(".exe")
+    lower.starts_with("fluenttime-setup-") && lower.ends_with(".exe")
 }
 
 /// 解析 `releases/latest` 的响应。草稿、预发布、没有安装包的版本返回 `None`。
@@ -251,12 +251,12 @@ mod tests {
     }
 
     const SAMPLE: &str = r#"{
-        "tag_name": "v9.1.0", "html_url": "https://github.com/Mystic-Stars/echo/releases/tag/v9.1.0",
+        "tag_name": "v9.1.0", "html_url": "https://github.com/diave971/FluentTime/releases/tag/v9.1.0",
         "body": "- 修复", "draft": false, "prerelease": false,
         "assets": [
             {"name": "SHA256SUMS.txt", "browser_download_url": "https://x/s", "size": 10},
-            {"name": "Echo-Setup-9.1.0.exe",
-             "browser_download_url": "https://github.com/Mystic-Stars/echo/releases/download/v9.1.0/Echo-Setup-9.1.0.exe",
+            {"name": "FluentTime-Setup-9.1.0.exe",
+             "browser_download_url": "https://github.com/diave971/FluentTime/releases/download/v9.1.0/FluentTime-Setup-9.1.0.exe",
              "size": 4200000,
              "digest": "sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}
         ]}"#;
@@ -265,7 +265,7 @@ mod tests {
     fn parse_release() {
         let r = parse_latest(SAMPLE).unwrap().unwrap();
         assert_eq!(r.version, v("9.1.0"));
-        assert_eq!(r.asset_name, "Echo-Setup-9.1.0.exe");
+        assert_eq!(r.asset_name, "FluentTime-Setup-9.1.0.exe");
         assert_eq!(r.size, 4_200_000);
         assert_eq!(
             r.sha256.as_deref(),
@@ -279,7 +279,7 @@ mod tests {
     fn skip_prerelease_and_missing_asset() {
         let pre = SAMPLE.replace(r#""prerelease": false"#, r#""prerelease": true"#);
         assert!(parse_latest(&pre).unwrap().is_none());
-        let no_asset = SAMPLE.replace("Echo-Setup-9.1.0.exe\"", "Echo-9.1.0.zip\"");
+        let no_asset = SAMPLE.replace("FluentTime-Setup-9.1.0.exe\"", "FluentTime-9.1.0.zip\"");
         assert!(parse_latest(&no_asset).unwrap().is_none());
         assert!(parse_latest("{}").is_err());
     }

@@ -6,12 +6,16 @@
 use std::ffi::c_void;
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{FALSE, HANDLE, HWND, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, HANDLE, HWND, LocalFree,
+};
 use windows_sys::Win32::Security::{
     GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_LINKED_TOKEN, TOKEN_QUERY,
     TOKEN_USER, TokenElevation, TokenLinkedToken, TokenUser,
 };
+use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows_sys::Win32::System::Threading::{
     CreateProcessWithTokenW, GetCurrentProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
 };
@@ -31,6 +35,16 @@ unsafe extern "system" {
         security_descriptor: *mut *mut c_void,
         security_descriptor_size: *mut u32,
     ) -> i32;
+}
+
+/// 当前进程是否运行在 MSIX（含 Microsoft Store）包身份下。
+pub fn is_packaged() -> bool {
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let mut len: u32 = 0;
+        let rc = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+        rc == ERROR_INSUFFICIENT_BUFFER || rc == ERROR_SUCCESS
+    })
 }
 
 /// 当前 daemon 是否以管理员（提权）身份运行。

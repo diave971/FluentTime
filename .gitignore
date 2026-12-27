@@ -8,19 +8,11 @@ src/*/bin/
 src/*/obj/
 *.user
 
-# 打包输出
+# 打包与发布产物
 /dist/
 installer/*.isl
 
-# 生图日志
-/design/logs/
-
-# 官网
-node_modules/
-website/dist/
-website/.astro/
-
-# 本地草稿、临时文件
+# 本地草稿与临时文件
 /scratch/
 /tmp/
 /notes/
@@ -33,7 +25,7 @@ website/.astro/
 .env
 .env.*
 
-# 编辑器 / AI 助手的本地配置
+# 编辑器与本地环境配置
 .claude/
 .vscode/
 .idea/

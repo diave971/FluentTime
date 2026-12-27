@@ -55,6 +55,7 @@ pub struct InputTracker {
 }
 
 impl InputTracker {
+    #[optimize(speed)]
     pub fn on_wm_input(
         &mut self,
         lparam: LPARAM,
@@ -88,6 +89,7 @@ impl InputTracker {
         }
     }
 
+    #[optimize(speed)]
     fn on_key(&mut self, kb: RAWKEYBOARD, rec: &mut Recorder, now: i64, tz: &dyn TimeZone) {
         let Some(vk) = keys::normalize_vk(kb.VKey, kb.MakeCode, kb.Flags) else {
             return;
@@ -107,6 +109,7 @@ impl InputTracker {
         rec.add_key(vk, combo, now, tz);
     }
 
+    #[optimize(speed)]
     fn on_mouse(&mut self, m: RAWMOUSE, rec: &mut Recorder, now: i64) {
         let (flags, data) = unsafe {
             let b = m.Anonymous.Anonymous;
@@ -134,6 +137,7 @@ impl InputTracker {
         }
     }
 
+    #[optimize(speed)]
     fn on_move(&mut self, m: RAWMOUSE, rec: &mut Recorder, now: i64) {
         if rec.current_app().is_none() {
             self.last_pt = None;
@@ -213,6 +217,7 @@ impl InputTracker {
 
 /// 按屏幕像素计算里程。只有光标隐藏且被固定时才估算原始移动距离。
 /// Raw Input 不提供鼠标的实际 CPI，锁定时按 800 CPI 估算，避免受显示缩放影响。
+#[optimize(speed)]
 fn move_mm(last: POINT, cursor: &CURSORINFO, m: &RAWMOUSE, dpi: impl FnOnce() -> f64) -> f64 {
     let p = cursor.ptScreenPos;
     let px = (f64::from(p.x) - f64::from(last.x)).hypot(f64::from(p.y) - f64::from(last.y));

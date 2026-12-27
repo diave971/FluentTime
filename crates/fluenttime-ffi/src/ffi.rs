@@ -32,10 +32,7 @@ impl FfiBuffer {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub extern "C" fn fluenttime_init_core(
-    data_dir: *const c_char,
-    out_buf: *mut FfiBuffer,
-) -> i32 {
+pub extern "C" fn fluenttime_init_core(data_dir: *const c_char, out_buf: *mut FfiBuffer) -> i32 {
     let result = catch_unwind(|| {
         let custom_dir = if !data_dir.is_null() {
             // SAFETY: 调用方传入以 NUL 结尾的 UTF-8 C 字符串
