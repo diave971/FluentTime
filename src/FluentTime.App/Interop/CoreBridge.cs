@@ -250,6 +250,26 @@ public static class CoreBridge
             static c => c.FfiEnvelopeKeyboardPeriodDto,
             ct);
 
+    public static Task<CoreResult<AppearanceDto>> GetAppearanceAsync(CancellationToken ct = default) =>
+        InvokeAsync("settings.appearance.get", static c => c.FfiEnvelopeAppearanceDto, ct);
+
+    public static AppearanceDto? GetAppearanceSync()
+    {
+        try
+        {
+            var init = EnsureInitializedAsync().GetAwaiter().GetResult();
+            if (!init.IsOk) return null;
+            var res = InvokeSync(
+                "settings.appearance.get",
+                AppJsonContext.Default.FfiEnvelopeAppearanceDto);
+            return res.IsOk ? res.Data : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static Task<CoreResult<SettingsDto>> GetSettingsAsync(CancellationToken ct = default) =>
         InvokeAsync("settings.get", static c => c.FfiEnvelopeSettingsDto, ct);
 

@@ -4,7 +4,10 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fluenttime_core::achievements::{self, ACHIEVEMENTS, AchievementKind};
-use fluenttime_core::config::{AppLimit, ClockTime, Config, KeyboardLayout, Language, ThemeMode};
+use fluenttime_core::config::{
+    AccentMode, AppLimit, BackdropMode, ClockTime, Config, KeyboardLayout, Language,
+    MAX_RECENT_ACCENT_COLORS, ThemeMode, normalize_hex_color, normalize_recent_accent_colors,
+};
 use fluenttime_core::convert;
 use fluenttime_core::daytime::{self, DayStart, TimeZone};
 use fluenttime_core::i18n::{
@@ -293,10 +296,24 @@ pub struct KnownAppDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppearanceDto {
+    pub theme: String,       // "system" | "light" | "dark"
+    pub language: String,    // "system" | "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "ru-RU"
+    pub backdrop: String,    // "mica" | "mica_alt" | "acrylic" | "acrylic_thin" | "none"
+    pub accent_mode: String, // "system" | "manual"
+    pub accent_color: Option<String>,
+    pub recent_accent_colors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsDto {
     pub theme: String,           // "system" | "light" | "dark"
     pub keyboard_layout: String, // "full104" | "tkl87"
     pub language: String, // "system" | "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "ru-RU"
+    pub backdrop: String, // "mica" | "mica_alt" | "acrylic" | "acrylic_thin" | "none"
+    pub accent_mode: String, // "system" | "manual"
+    pub accent_color: Option<String>,
+    pub recent_accent_colors: Vec<String>,
     pub day_start_hour: u8,
     pub day_start_minute: u8,
     pub utc_offset_minutes: Option<i32>,
@@ -608,6 +625,14 @@ struct SettingsSaveRequest {
     keyboard_layout: Option<String>,
     #[serde(default)]
     language: Option<String>,
+    #[serde(default)]
+    backdrop: Option<String>,
+    #[serde(default)]
+    accent_mode: Option<String>,
+    #[serde(default)]
+    accent_color: Option<String>,
+    #[serde(default)]
+    recent_accent_colors: Option<Vec<String>>,
     day_start_hour: u8,
     day_start_minute: u8,
     utc_offset_minutes: Option<i32>,
@@ -1846,6 +1871,19 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
     })
 }
 
+fn handle_appearance_get(data_dir: &Path) -> Result<AppearanceDto, String> {
+    let config_path = data_dir.join(paths::CONFIG_FILE);
+    let cfg = Config::load_or_default(&config_path);
+    Ok(AppearanceDto {
+        theme: cfg.appearance.theme.as_str().to_string(),
+        language: cfg.appearance.language.as_str().to_string(),
+        backdrop: cfg.appearance.backdrop.as_str().to_string(),
+        accent_mode: cfg.appearance.accent_mode.as_str().to_string(),
+        accent_color: cfg.appearance.normalized_accent_color(),
+        recent_accent_colors: cfg.appearance.normalized_recent_accent_colors(),
+    })
+}
+
 fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let cfg = Config::load_or_default(&config_path);
@@ -1880,6 +1918,10 @@ fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
         theme: cfg.appearance.theme.as_str().to_string(),
         keyboard_layout: cfg.appearance.keyboard_layout.as_str().to_string(),
         language: cfg.appearance.language.as_str().to_string(),
+        backdrop: cfg.appearance.backdrop.as_str().to_string(),
+        accent_mode: cfg.appearance.accent_mode.as_str().to_string(),
+        accent_color: cfg.appearance.normalized_accent_color(),
+        recent_accent_colors: cfg.appearance.normalized_recent_accent_colors(),
         day_start_hour: cfg.record.day_start_hour,
         day_start_minute: cfg.record.day_start_minute,
         utc_offset_minutes: cfg.record.utc_offset_minutes,
@@ -1932,6 +1974,7 @@ fn handle_settings_save(data_dir: &Path, payload: &[u8]) -> Result<SettingsSaveR
         .map_err(|e| l10n::with_detail(Msg::ConfigCorruptRefused, locale, e))?;
 
     let old_record = cfg.record.clone();
+    let old_language = cfg.appearance.language;
     cfg.appearance.theme = ThemeMode::parse(&req.theme).unwrap_or(ThemeMode::System);
     if let Some(ref layout) = req.keyboard_layout {
         cfg.appearance.keyboard_layout =
@@ -1939,6 +1982,27 @@ fn handle_settings_save(data_dir: &Path, payload: &[u8]) -> Result<SettingsSaveR
     }
     if let Some(ref lang) = req.language {
         cfg.appearance.language = Language::parse(lang).unwrap_or(Language::System);
+    }
+    if let Some(ref b) = req.backdrop {
+        cfg.appearance.backdrop = BackdropMode::parse(b).unwrap_or_default();
+    }
+    if let Some(ref m) = req.accent_mode {
+        cfg.appearance.accent_mode = AccentMode::parse(m).unwrap_or_default();
+    }
+    if let Some(ref raw_color) = req.accent_color {
+        let trimmed = raw_color.trim();
+        if !trimmed.is_empty() {
+            let norm = normalize_hex_color(trimmed).ok_or_else(|| {
+                l10n::with_detail(Msg::InvalidConfigParams, locale, "accent_color (#RRGGBB)")
+            })?;
+            cfg.appearance.accent_color = Some(norm);
+        }
+    }
+    if let Some(ref recent) = req.recent_accent_colors {
+        cfg.appearance.recent_accent_colors =
+            normalize_recent_accent_colors(recent, MAX_RECENT_ACCENT_COLORS);
+    } else {
+        cfg.appearance.recent_accent_colors = cfg.appearance.normalized_recent_accent_colors();
     }
     let next_locale = l10n::resolve_locale(&cfg);
     cfg.record.day_start_hour = req.day_start_hour;
@@ -1952,6 +2016,7 @@ fn handle_settings_save(data_dir: &Path, payload: &[u8]) -> Result<SettingsSaveR
     cfg.save(&config_path)
         .map_err(|e| l10n::with_detail(Msg::SaveConfigFailed, next_locale, e))?;
 
+    let record_changed = old_record != cfg.record;
     let mut warning = None;
     let db_path = data_dir.join(paths::DB_FILE);
     if !old_record.same_app_filter(&cfg.record) && db_path.is_file() {
@@ -1970,7 +2035,8 @@ fn handle_settings_save(data_dir: &Path, payload: &[u8]) -> Result<SettingsSaveR
         pipe_client::request(&pipe, &Request::ReloadConfig, DEFAULT_TIMEOUT),
         Ok(Response::Ok)
     );
-    if !daemon_synced && warning.is_none() {
+    let daemon_relevant_changed = record_changed || old_language != cfg.appearance.language;
+    if daemon_relevant_changed && !daemon_synced && warning.is_none() {
         warning = Some(l10n::text(Msg::SavedDaemonOffline, next_locale).to_string());
     }
 
@@ -3280,6 +3346,10 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
             handle_keyboard_period(&data_dir, payload),
             "keyboard:period",
         ),
+        "settings.appearance.get" => wrap_result(
+            handle_appearance_get(&data_dir),
+            "settings:appearance_get",
+        ),
         "settings.get" => wrap_result(handle_settings_get(&data_dir), "settings:get"),
         "settings.save" => wrap_result(handle_settings_save(&data_dir, payload), "settings:save"),
         "settings.toggle_app_rule" => wrap_result(
@@ -3372,4 +3442,70 @@ fn _month_check(m: Month) -> u8 {
 fn _convert_ref() -> &'static str {
     let _ = convert::KEYS_PER_CHAR;
     ""
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn appearance_get_and_settings_save_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluenttime-ffi-appear-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let initial = handle_appearance_get(&dir).unwrap();
+        assert_eq!(initial.theme, "system");
+        assert_eq!(initial.backdrop, "mica");
+        assert_eq!(initial.accent_mode, "system");
+        assert_eq!(initial.accent_color, None);
+        assert!(initial.recent_accent_colors.is_empty());
+
+        let payload = serde_json::json!({
+            "theme": "dark",
+            "backdrop": "acrylic_thin",
+            "accent_mode": "manual",
+            "accent_color": "#00b7c3",
+            "recent_accent_colors": ["#00b7c3", "#da3b01", "#00b7c3"],
+            "day_start_hour": 4,
+            "day_start_minute": 0,
+            "utc_offset_minutes": null,
+            "idle_minutes": 5,
+            "allowlist_enabled": false,
+            "excluded_apps": [],
+            "allowed_apps": []
+        });
+        let saved = handle_settings_save(&dir, &serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert!(saved.saved);
+        // 仅修改外观项时，即使后台守护未运行也不弹出误导警告
+        assert_eq!(saved.warning, None);
+
+        let after = handle_appearance_get(&dir).unwrap();
+        assert_eq!(after.theme, "dark");
+        assert_eq!(after.backdrop, "acrylic_thin");
+        assert_eq!(after.accent_mode, "manual");
+        assert_eq!(after.accent_color.as_deref(), Some("#00B7C3"));
+        assert_eq!(after.recent_accent_colors, vec!["#00B7C3", "#DA3B01"]);
+
+        // 非法十六进制色值必须报错并拒绝写入
+        let bad_payload = serde_json::json!({
+            "theme": "dark",
+            "backdrop": "mica",
+            "accent_mode": "manual",
+            "accent_color": "not-a-color",
+            "day_start_hour": 4,
+            "day_start_minute": 0,
+            "utc_offset_minutes": null,
+            "idle_minutes": 5,
+            "allowlist_enabled": false,
+            "excluded_apps": [],
+            "allowed_apps": []
+        });
+        assert!(handle_settings_save(&dir, &serde_json::to_vec(&bad_payload).unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

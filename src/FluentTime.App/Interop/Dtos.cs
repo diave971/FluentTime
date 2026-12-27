@@ -284,11 +284,25 @@ public sealed class KnownAppDto
     [JsonPropertyName("excluded")] public bool Excluded { get; set; }
 }
 
+public sealed class AppearanceDto
+{
+    [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
+    [JsonPropertyName("language")] public string Language { get; set; } = "system";
+    [JsonPropertyName("backdrop")] public string Backdrop { get; set; } = "mica";
+    [JsonPropertyName("accent_mode")] public string AccentMode { get; set; } = "system";
+    [JsonPropertyName("accent_color")] public string? AccentColor { get; set; }
+    [JsonPropertyName("recent_accent_colors")] public List<string> RecentAccentColors { get; set; } = [];
+}
+
 public sealed class SettingsDto
 {
     [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
     [JsonPropertyName("language")] public string Language { get; set; } = "system";
     [JsonPropertyName("keyboard_layout")] public string KeyboardLayout { get; set; } = "full104";
+    [JsonPropertyName("backdrop")] public string Backdrop { get; set; } = "mica";
+    [JsonPropertyName("accent_mode")] public string AccentMode { get; set; } = "system";
+    [JsonPropertyName("accent_color")] public string? AccentColor { get; set; }
+    [JsonPropertyName("recent_accent_colors")] public List<string> RecentAccentColors { get; set; } = [];
     [JsonPropertyName("day_start_hour")] public byte DayStartHour { get; set; } = 4;
     [JsonPropertyName("day_start_minute")] public byte DayStartMinute { get; set; }
     [JsonPropertyName("utc_offset_minutes")] public int? UtcOffsetMinutes { get; set; }
@@ -375,6 +389,10 @@ public sealed class SettingsSaveRequestDto
     [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
     [JsonPropertyName("language")] public string Language { get; set; } = "system";
     [JsonPropertyName("keyboard_layout")] public string KeyboardLayout { get; set; } = "full104";
+    [JsonPropertyName("backdrop")] public string Backdrop { get; set; } = "mica";
+    [JsonPropertyName("accent_mode")] public string AccentMode { get; set; } = "system";
+    [JsonPropertyName("accent_color")] public string? AccentColor { get; set; }
+    [JsonPropertyName("recent_accent_colors")] public List<string> RecentAccentColors { get; set; } = [];
     [JsonPropertyName("day_start_hour")] public byte DayStartHour { get; set; } = 4;
     [JsonPropertyName("day_start_minute")] public byte DayStartMinute { get; set; }
     [JsonPropertyName("utc_offset_minutes")] public int? UtcOffsetMinutes { get; set; }

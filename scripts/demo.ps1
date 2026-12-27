@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [int]$Days = 200,
-    [string]$Out = (Join-Path $env:LOCALAPPDATA 'FluentTime-demo'),
+    [string]$Out = '',
     [switch]$NoSeed,
     [switch]$NoLaunch,
     [switch]$WithDaemon,
@@ -17,6 +17,24 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
+$gitMarker = Join-Path $repoRoot '.git'
+$isWorktree = Test-Path -LiteralPath $gitMarker -PathType Leaf
+if ([string]::IsNullOrWhiteSpace($Out)) {
+    $leafName = Split-Path -Leaf $repoRoot
+    $parentLeaf = Split-Path -Leaf (Split-Path -Parent $repoRoot)
+    $worktreeTag = if ($isWorktree) {
+        $rawTag = if ($leafName -ieq 'FluentTime' -and -not [string]::IsNullOrWhiteSpace($parentLeaf)) { $parentLeaf } else { $leafName }
+        ($rawTag -replace '[^a-zA-Z0-9_-]', '-').Trim('-')
+    } else {
+        ''
+    }
+    $defaultDemoDir = if ($isWorktree -and -not [string]::IsNullOrWhiteSpace($worktreeTag)) {
+        "FluentTime-demo-$worktreeTag"
+    } else {
+        'FluentTime-demo'
+    }
+    $Out = Join-Path $env:LOCALAPPDATA $defaultDemoDir
+}
 $outDir = [System.IO.Path]::GetFullPath($Out.Trim())
 $prodDir = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'FluentTime'))
 

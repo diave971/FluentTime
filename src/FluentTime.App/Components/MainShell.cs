@@ -41,6 +41,8 @@ internal sealed class MainShell : Component
         // 设置项定位
         new("设置 · 界面语言", ["语言", "多语言", "中文", "english", "language", "日本語", "한국어", "русский", "locale"], (_, n) => new AppRoute.Settings("language", n)),
         new("设置 · 应用主题", ["主题", "深色", "浅色", "外观", "theme", "dark", "light"], (_, n) => new AppRoute.Settings("theme", n)),
+        new("设置 · 窗口背景材质", ["材质", "窗口背景", "背景材质", "mica", "mica alt", "acrylic", "亚克力", "纯色", "无材质", "backdrop"], (_, n) => new AppRoute.Settings("backdrop", n)),
+        new("设置 · 主题色", ["主题色", "强调色", "颜色", "配色", "取色", "accent", "color"], (_, n) => new AppRoute.Settings("accent", n)),
         new("设置 · 键盘热力图布局", ["键盘热力图布局", "键盘布局", "全键盘", "104", "87", "tkl", "小键盘", "keyboard layout"], (_, n) => new AppRoute.Settings("keyboard-layout", n)),
         new("设置 · 开机自动启动", ["自启", "开机", "启动", "startup", "autostart"], (_, n) => new AppRoute.Settings("autostart", n)),
         new("设置 · 后台记录", ["后台记录", "后台", "暂停", "守护", "daemon", "background", "pause"], (_, n) => new AppRoute.Settings("daemon", n)),
@@ -126,6 +128,8 @@ internal sealed class MainShell : Component
         var nav = UseNavigation<AppRoute>(new AppRoute.Home());
         var (themeMode, setThemeMode) = UseState(AppThemeStore.ThemeMode, threadSafe: true);
         var (languageMode, setLanguageMode) = UseState(AppLanguageStore.LanguageMode, threadSafe: true);
+        var (backdropMode, setBackdropMode) = UseState(AppThemeStore.BackdropMode, threadSafe: true);
+        var (appearanceVersion, setAppearanceVersion) = UseState(AppThemeStore.AppearanceRevision, threadSafe: true);
         var (dataVersion, setDataVersion) = UseState(0, threadSafe: true);
         var (paneOpen, setPaneOpen) = UseState(true);
         var (searchText, setSearchText) = UseState(string.Empty);
@@ -231,10 +235,15 @@ internal sealed class MainShell : Component
             return () => binding.Dispose();
         });
 
-        // 2. 订阅主题热切换、语言热切换与全局底部 Toast
+        // 2. 订阅外观（主题 / 窗口材质 / 强调色）热切换、语言热切换与全局底部 Toast
         UseEffect(() =>
         {
-            void OnThemeChanged(string mode) => setThemeMode(mode);
+            void OnAppearanceChanged(int rev)
+            {
+                setThemeMode(AppThemeStore.ThemeMode);
+                setBackdropMode(AppThemeStore.BackdropMode);
+                setAppearanceVersion(rev);
+            }
             void OnLanguageChanged(string lang)
             {
                 PageDataCache.ClearAll();
@@ -243,12 +252,12 @@ internal sealed class MainShell : Component
                 setDataVersion(Interlocked.Increment(ref _dataVersionCounter));
             }
             void OnToastChanged(ToastMessage? next) => setActiveToast(next);
-            AppThemeStore.ThemeModeChanged += OnThemeChanged;
+            AppThemeStore.AppearanceChanged += OnAppearanceChanged;
             AppLanguageStore.LanguageChanged += OnLanguageChanged;
             ToastStore.ToastChanged += OnToastChanged;
             return () =>
             {
-                AppThemeStore.ThemeModeChanged -= OnThemeChanged;
+                AppThemeStore.AppearanceChanged -= OnAppearanceChanged;
                 AppLanguageStore.LanguageChanged -= OnLanguageChanged;
                 ToastStore.ToastChanged -= OnToastChanged;
             };
@@ -382,7 +391,11 @@ internal sealed class MainShell : Component
                     if (!ct.IsCancellationRequested && res.IsOk && res.Data is not null)
                     {
                         PageDataCache.SetSettings(SettingsPage.CloneSettings(res.Data));
-                        AppThemeStore.SetThemeMode(res.Data.Theme);
+                        AppThemeStore.ApplySnapshot(
+                            res.Data.Theme,
+                            res.Data.Backdrop,
+                            res.Data.AccentMode,
+                            res.Data.AccentColor);
                         AppLanguageStore.SetLanguageMode(res.Data.Language);
                         setKnownApps(res.Data.KnownApps);
                         setDaemonStatus(res.Data.Daemon);
@@ -1157,6 +1170,14 @@ internal sealed class MainShell : Component
             .VAlign(VerticalAlignment.Stretch)
             .WithKey("main-shell-host");
 
+        _ = appearanceVersion;
+        var resolvedBackdrop = isHighContrast
+            ? BackdropKind.None
+            : BackdropPolicy.ResolveMode(backdropMode);
+        var rootBackground = resolvedBackdrop == BackdropKind.None
+            ? FluentThemeResources.SolidBackground
+            : FluentThemeResources.SubtleTransparent;
+
         return Grid(
                 columns: [GridSize.Star()],
                 rows: [GridSize.Star()],
@@ -1164,6 +1185,8 @@ internal sealed class MainShell : Component
                 toastOverlay,
                 splashOverlay,
                 Border(announce.Region).IsHitTestVisible(false))
+            .Background(rootBackground)
+            .Backdrop(resolvedBackdrop)
             .RequestedTheme(requestedTheme);
     }
 

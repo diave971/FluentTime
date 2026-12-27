@@ -2,6 +2,7 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
+using FluentTime.App.State;
 
 namespace FluentTime.App.Styling;
 
@@ -55,6 +56,11 @@ internal static class DataVizPalette
     {
         try
         {
+            if (AppThemeStore.IsManualAccent)
+            {
+                return AppThemeStore.GetEffectiveAccentColor(isDark);
+            }
+
             if (Application.Current?.Resources is { } res)
             {
                 var preferredKey = isDark ? "SystemAccentColorLight2" : "SystemAccentColorDark1";
@@ -74,7 +80,7 @@ internal static class DataVizPalette
         }
         catch { }
 
-        return isDark ? ColorHelper.FromArgb(255, 0x4C, 0xC2, 0xFF) : SeriesColors[0];
+        return AppThemeStore.GetEffectiveAccentColor(isDark);
     }
 
     public static Color HeatLevelColor(byte level, bool isDark)

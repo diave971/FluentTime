@@ -205,6 +205,100 @@ impl Language {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BackdropMode {
+    #[default]
+    Mica,
+    MicaAlt,
+    Acrylic,
+    AcrylicThin,
+    None,
+}
+
+impl BackdropMode {
+    pub const ALL: [BackdropMode; 5] = [
+        BackdropMode::Mica,
+        BackdropMode::MicaAlt,
+        BackdropMode::Acrylic,
+        BackdropMode::AcrylicThin,
+        BackdropMode::None,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackdropMode::Mica => "mica",
+            BackdropMode::MicaAlt => "mica_alt",
+            BackdropMode::Acrylic => "acrylic",
+            BackdropMode::AcrylicThin => "acrylic_thin",
+            BackdropMode::None => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "mica" => Some(BackdropMode::Mica),
+            "mica_alt" | "micaalt" | "mica-alt" => Some(BackdropMode::MicaAlt),
+            "acrylic" | "desktop_acrylic" | "desktopacrylic" | "desktop-acrylic" => {
+                Some(BackdropMode::Acrylic)
+            }
+            "acrylic_thin" | "acrylicthin" | "acrylic-thin" => Some(BackdropMode::AcrylicThin),
+            "none" | "solid" => Some(BackdropMode::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AccentMode {
+    #[default]
+    System,
+    Manual,
+}
+
+impl AccentMode {
+    pub const ALL: [AccentMode; 2] = [AccentMode::System, AccentMode::Manual];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AccentMode::System => "system",
+            AccentMode::Manual => "manual",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "system" | "auto" => Some(AccentMode::System),
+            "manual" | "custom" => Some(AccentMode::Manual),
+            _ => None,
+        }
+    }
+}
+
+/// 规范化 6 位十六进制颜色字符串（接受 `#RRGGBB` 或 `RRGGBB`，输出大写 `#RRGGBB`）。
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_uppercase()))
+}
+
+/// 规范化并去重最近使用的强调色列表（保序、大写 `#RRGGBB`，最多保留 `max_len` 项）。
+pub fn normalize_recent_accent_colors(list: &[String], max_len: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(list.len().min(max_len));
+    for item in list {
+        if out.len() >= max_len {
+            break;
+        }
+        if let Some(norm) = normalize_hex_color(item)
+            && !out.contains(&norm)
+        {
+            out.push(norm);
+        }
+    }
+    out
+}
 /// 写成字符串、读的时候认不出就用默认值的枚举。
 macro_rules! lenient_str_enum {
     ($t:ty) => {
@@ -225,6 +319,10 @@ lenient_str_enum!(AccentPreset);
 lenient_str_enum!(ThemeMode);
 lenient_str_enum!(KeyboardLayout);
 lenient_str_enum!(Language);
+lenient_str_enum!(BackdropMode);
+lenient_str_enum!(AccentMode);
+
+pub const MAX_RECENT_ACCENT_COLORS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -233,6 +331,24 @@ pub struct Appearance {
     pub theme: ThemeMode,
     pub keyboard_layout: KeyboardLayout,
     pub language: Language,
+    pub backdrop: BackdropMode,
+    pub accent_mode: AccentMode,
+    /// 手动主题色（规范化 `#RRGGBB`）；`None` 表示尚未手动选色。
+    pub accent_color: Option<String>,
+    /// 最近使用过的主题色（最多 5 个，最新在前）。
+    pub recent_accent_colors: Vec<String>,
+}
+
+impl Appearance {
+    pub fn normalized_accent_color(&self) -> Option<String> {
+        self.accent_color
+            .as_deref()
+            .and_then(normalize_hex_color)
+    }
+
+    pub fn normalized_recent_accent_colors(&self) -> Vec<String> {
+        normalize_recent_accent_colors(&self.recent_accent_colors, MAX_RECENT_ACCENT_COLORS)
+    }
 }
 
 // ---------------------------------------------------------------- 记录
@@ -668,6 +784,10 @@ mod tests {
         assert_eq!(c.appearance.theme, ThemeMode::System);
         assert_eq!(c.appearance.keyboard_layout, KeyboardLayout::Full104);
         assert_eq!(c.appearance.language, Language::System);
+        assert_eq!(c.appearance.backdrop, BackdropMode::Mica);
+        assert_eq!(c.appearance.accent_mode, AccentMode::System);
+        assert_eq!(c.appearance.accent_color, None);
+        assert!(c.appearance.recent_accent_colors.is_empty());
         assert_eq!(c.day_start(), DayStart::new(4, 0));
         assert_eq!(c.record.idle_minutes, 5);
         assert_eq!(c.record.idle_secs(), 300);
@@ -830,5 +950,75 @@ mod tests {
         // 未知语言回落到默认 System
         let fallback = Config::from_toml("[appearance]\nlanguage = \"fr-FR\"").unwrap();
         assert_eq!(fallback.appearance.language, Language::System);
+    }
+
+    #[test]
+    fn backdrop_and_accent_appearance_roundtrip_and_lenient_parse() {
+        assert_eq!(BackdropMode::parse("mica_alt"), Some(BackdropMode::MicaAlt));
+        assert_eq!(
+            BackdropMode::parse("DesktopAcrylic"),
+            Some(BackdropMode::Acrylic)
+        );
+        assert_eq!(
+            BackdropMode::parse("acrylic-thin"),
+            Some(BackdropMode::AcrylicThin)
+        );
+        assert_eq!(BackdropMode::parse("solid"), Some(BackdropMode::None));
+        assert_eq!(AccentMode::parse("auto"), Some(AccentMode::System));
+        assert_eq!(AccentMode::parse("manual"), Some(AccentMode::Manual));
+
+        assert_eq!(normalize_hex_color(" #0078d4 "), Some("#0078D4".into()));
+        assert_eq!(normalize_hex_color("ff8c00"), Some("#FF8C00".into()));
+        assert_eq!(normalize_hex_color("#GGGGGG"), None);
+        assert_eq!(normalize_hex_color("#12345"), None);
+
+        let recent = normalize_recent_accent_colors(
+            &[
+                "#da3b01".into(),
+                "invalid".into(),
+                "#0078D7".into(),
+                "#DA3B01".into(),
+                "#00B7C3".into(),
+                "#4C4A48".into(),
+                "#68768A".into(),
+                "#10893E".into(),
+            ],
+            MAX_RECENT_ACCENT_COLORS,
+        );
+        assert_eq!(
+            recent,
+            vec!["#DA3B01", "#0078D7", "#00B7C3", "#4C4A48", "#68768A"]
+        );
+
+        let parsed = Config::from_toml(
+            r##"
+            [appearance]
+            theme = "dark"
+            backdrop = "acrylic_thin"
+            accent_mode = "manual"
+            accent_color = "#00b7c3"
+            recent_accent_colors = ["#00b7c3", "#da3b01"]
+            "##,
+        )
+        .unwrap();
+        assert_eq!(parsed.appearance.theme, ThemeMode::Dark);
+        assert_eq!(parsed.appearance.backdrop, BackdropMode::AcrylicThin);
+        assert_eq!(parsed.appearance.accent_mode, AccentMode::Manual);
+        assert_eq!(
+            parsed.appearance.normalized_accent_color(),
+            Some("#00B7C3".into())
+        );
+        assert_eq!(
+            parsed.appearance.normalized_recent_accent_colors(),
+            vec!["#00B7C3", "#DA3B01"]
+        );
+
+        // 未知值应平滑回落到默认值
+        let fallback = Config::from_toml(
+            "[appearance]\nbackdrop = \"glass\"\naccent_mode = \"rainbow\"",
+        )
+        .unwrap();
+        assert_eq!(fallback.appearance.backdrop, BackdropMode::Mica);
+        assert_eq!(fallback.appearance.accent_mode, AccentMode::System);
     }
 }

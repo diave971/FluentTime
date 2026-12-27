@@ -9,6 +9,7 @@ namespace FluentTime.App.Interop;
 [JsonSerializable(typeof(FfiEnvelope<ScreenPeriodDto>))]
 [JsonSerializable(typeof(FfiEnvelope<AppDetailDto>))]
 [JsonSerializable(typeof(FfiEnvelope<KeyboardPeriodDto>))]
+[JsonSerializable(typeof(FfiEnvelope<AppearanceDto>))]
 [JsonSerializable(typeof(FfiEnvelope<SettingsDto>))]
 [JsonSerializable(typeof(FfiEnvelope<SettingsSaveResultDto>))]
 [JsonSerializable(typeof(FfiEnvelope<AutostartResultDto>))]
