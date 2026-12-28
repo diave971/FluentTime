@@ -146,9 +146,20 @@ internal sealed class MainShell : Component
         var initialShowSplash = !StartupSplashOverlay.IsSkippedByEnvironment() && !PageChrome.ShouldReduceMotion(false);
         var (splashVisible, setSplashVisible) = UseState(initialShowSplash, threadSafe: true);
         var (shellMounted, setShellMounted) = UseState(!initialShowSplash, threadSafe: true);
+        var (shellRevealing, setShellRevealing) = UseState(!initialShowSplash, threadSafe: true);
+        var shellRevealAnimatedRef = UseRef(!initialShowSplash);
         var (staleRefreshEpochs, setStaleRefreshEpochs) = UseState(EmptyRefreshEpochs, threadSafe: true);
         var staleRefreshEpochsRef = UseRef(EmptyRefreshEpochs);
         staleRefreshEpochsRef.Current = staleRefreshEpochs;
+        var renderedDaemonStatusRef = UseRef<DaemonStatusDto?>(null);
+        renderedDaemonStatusRef.Current = daemonStatus;
+        var latestDaemonStatusRef = UseRef<DaemonStatusDto?>(null);
+        var showDaemonDetailsRef = UseRef(false);
+        showDaemonDetailsRef.Current = showDaemonDetails;
+        var approachingLimitCountRef = UseRef(0);
+        approachingLimitCountRef.Current = approachingLimitCount;
+        var pendingCelebrationsRef = UseRef<IReadOnlyList<AchievementItemDto>>(Array.Empty<AchievementItemDto>());
+        pendingCelebrationsRef.Current = pendingCelebrations;
 
         var daemonBtnRef = UseRef<DropDownButton?>(null);
         var searchBoxRef = UseRef<AutoSuggestBox?>(null);
@@ -313,6 +324,40 @@ internal sealed class MainShell : Component
             };
         }, activeToast?.Id ?? 0L);
 
+        void ApplyDaemonStatusIfChanged(DaemonStatusDto next, bool force = false)
+        {
+            latestDaemonStatusRef.Current = next;
+            if (!force && AreDaemonStatusUiEqual(renderedDaemonStatusRef.Current, next, includeFlushDetail: showDaemonDetailsRef.Current))
+            {
+                return;
+            }
+            renderedDaemonStatusRef.Current = next;
+            setDaemonStatus(next);
+        }
+
+        void ApplyPendingCelebrationsIfChanged(IReadOnlyList<AchievementItemDto> next)
+        {
+            if (AreCelebrationsEqual(pendingCelebrationsRef.Current, next))
+            {
+                return;
+            }
+            pendingCelebrationsRef.Current = next;
+            setPendingCelebrations(next);
+        }
+
+        void ToggleShowDaemonDetails(bool nextShow)
+        {
+            showDaemonDetailsRef.Current = nextShow;
+            if (nextShow
+                && latestDaemonStatusRef.Current is { } latest
+                && !AreDaemonStatusUiEqual(renderedDaemonStatusRef.Current, latest, includeFlushDetail: true))
+            {
+                renderedDaemonStatusRef.Current = latest;
+                setDaemonStatus(latest);
+            }
+            setShowDaemonDetails(nextShow);
+        }
+
         // 3. 定时与按需同步设置、已知应用清单、后台状态、接近上限的应用数与未读里程碑
         UseEffect(() =>
         {
@@ -327,14 +372,18 @@ internal sealed class MainShell : Component
                     PageDataCache.SetNotifications(NotificationsPage.CloneOverview(notifRes.Data));
                     var count = notifRes.Data.AppLimits.Count(l =>
                         l.Enabled && l.MinutesPerDay > 0 && l.UsedSecs >= l.MinutesPerDay * 60.0 * 0.8);
-                    setApproachingLimitCount(count);
+                    if (count != approachingLimitCountRef.Current)
+                    {
+                        approachingLimitCountRef.Current = count;
+                        setApproachingLimitCount(count);
+                    }
                 }
 
                 var achRes = await CoreBridge.GetAchievementsAsync(ct).ConfigureAwait(false);
                 if (!ct.IsCancellationRequested && achRes.IsOk && achRes.Data is not null)
                 {
                     PageDataCache.SetAchievements(achRes.Data);
-                    setPendingCelebrations(achRes.Data.PendingCelebrations);
+                    ApplyPendingCelebrationsIfChanged(achRes.Data.PendingCelebrations);
                 }
             }
 
@@ -398,7 +447,7 @@ internal sealed class MainShell : Component
                             res.Data.AccentColor);
                         AppLanguageStore.SetLanguageMode(res.Data.Language);
                         setKnownApps(res.Data.KnownApps);
-                        setDaemonStatus(res.Data.Daemon);
+                        ApplyDaemonStatusIfChanged(res.Data.Daemon);
                     }
 
                     await RefreshSecondaryBadgesAsync().ConfigureAwait(false);
@@ -422,7 +471,7 @@ internal sealed class MainShell : Component
                         var statusRes = await CoreBridge.GetDaemonStatusAsync(ct).ConfigureAwait(false);
                         if (!ct.IsCancellationRequested && statusRes.IsOk && statusRes.Data is not null)
                         {
-                            setDaemonStatus(statusRes.Data);
+                            ApplyDaemonStatusIfChanged(statusRes.Data);
                         }
 
                         if (tickCount % 4 == 0)
@@ -595,7 +644,7 @@ internal sealed class MainShell : Component
                     var res = await action().ConfigureAwait(false);
                     if (res.IsOk && res.Data is not null)
                     {
-                        setDaemonStatus(res.Data);
+                        ApplyDaemonStatusIfChanged(res.Data, force: true);
                         NotifyDataMutated();
                     }
                 }
@@ -739,7 +788,7 @@ internal sealed class MainShell : Component
                 daemonStatus,
                 daemonBusy,
                 showDaemonDetails,
-                setShowDaemonDetails,
+                ToggleShowDaemonDetails,
                 compactLabel: !isMediumTitle,
                 daemonBtnRef,
                 onPauseMinutes: mins => ExecuteDaemonAction(() => CoreBridge.PauseDaemonAsync(minutes: mins)),
@@ -752,9 +801,18 @@ internal sealed class MainShell : Component
                     ResetToTopLevel(new AppRoute.Settings());
                 });
 
+#if DEBUG
+            var hidePreviewBadge = string.Equals(
+                Environment.GetEnvironmentVariable("FLUENTTIME_HIDE_PREVIEW_BADGE"),
+                "1",
+                StringComparison.Ordinal);
+#else
+            const bool hidePreviewBadge = false;
+#endif
+
             var titleBar = (TitleBar("FluentTime") with
             {
-                Subtitle = AppDataPaths.IsIsolated && isMediumTitle ? L10n.T("预览模式") : null,
+                Subtitle = AppDataPaths.IsIsolated && isMediumTitle && !hidePreviewBadge ? L10n.T("预览模式") : null,
                 Content = searchBox,
                 RightHeader = daemonBadge
             })
@@ -812,7 +870,7 @@ internal sealed class MainShell : Component
                         new AchievementsPageProps(
                             DataVersion: dataVersion,
                             IsDark: isDark,
-                            OnCelebrationsCleared: () => setPendingCelebrations(Array.Empty<AchievementItemDto>()),
+                            OnCelebrationsCleared: () => ApplyPendingCelebrationsIfChanged(Array.Empty<AchievementItemDto>()),
                             IsActive: isSlotActive,
                             PendingCelebrationCount: pendingCelebrations.Count,
                             RefreshEpoch: refreshEpoch)),
@@ -990,14 +1048,14 @@ internal sealed class MainShell : Component
                     ActionButtonContent = L10n.T("查看里程碑"),
                     OnActionButtonClick = () =>
                     {
-                        setPendingCelebrations(Array.Empty<AchievementItemDto>());
+                        ApplyPendingCelebrationsIfChanged(Array.Empty<AchievementItemDto>());
                         PageDataCache.ClearAchievementCelebrations();
                         _ = CoreBridge.ClearAchievementCelebrationsAsync();
                         ResetToTopLevel(new AppRoute.Achievements());
                     },
                     OnClosed = () =>
                     {
-                        setPendingCelebrations(Array.Empty<AchievementItemDto>());
+                        ApplyPendingCelebrationsIfChanged(Array.Empty<AchievementItemDto>());
                         PageDataCache.ClearAchievementCelebrations();
                         _ = CoreBridge.ClearAchievementCelebrationsAsync();
                     }
@@ -1131,8 +1189,8 @@ internal sealed class MainShell : Component
                 .MinHeight(36)
                 .Padding(16, 4, string.IsNullOrWhiteSpace(toast.ActionLabel) ? 16 : 8, 4)
                 .CornerRadius(18)
-                .Background(Theme.Ref("SolidBackgroundFillColorQuarternaryBrush"))
-                .BorderBrush(Theme.Ref("SurfaceStrokeColorFlyoutBrush"))
+                .Background(FluentThemeResources.ElevatedSurface)
+                .BorderBrush(FluentThemeResources.FlyoutStroke)
                 .BorderThickness(isHighContrast ? 2 : 1)
                 .HAlign(HorizontalAlignment.Center)
                 .VAlign(VerticalAlignment.Bottom)
@@ -1161,13 +1219,58 @@ internal sealed class MainShell : Component
                     IsHighContrast: isHighContrast,
                     IsShellMounted: mountShell,
                     OnPrepareShell: () => setShellMounted(true),
-                    OnCompleted: () => setSplashVisible(false)))
+                    OnBeginReveal: () => setShellRevealing(true),
+                    OnCompleted: () =>
+                    {
+                        setShellRevealing(true);
+                        setSplashVisible(false);
+                    }))
                 .WithKey("startup-splash-overlay")
             : Empty();
 
+        var revealShellNow = shellRevealing || !showSplash;
         var shellHost = Border(shellContent)
             .HAlign(HorizontalAlignment.Stretch)
             .VAlign(VerticalAlignment.Stretch)
+            .IsHitTestVisible(revealShellNow)
+            .Set(b =>
+            {
+                try
+                {
+                    Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(b, true);
+                    var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(b);
+                    if (!revealShellNow)
+                    {
+                        visual.StopAnimation("Opacity");
+                        visual.StopAnimation("Translation");
+                        visual.Opacity = 0f;
+                        visual.Properties.InsertVector3("Translation", new System.Numerics.Vector3(0f, 8f, 0f));
+                    }
+                    else if (!shellRevealAnimatedRef.Current)
+                    {
+                        shellRevealAnimatedRef.Current = true;
+                        var compositor = visual.Compositor;
+                        var easing = compositor.CreateCubicBezierEasingFunction(
+                            new System.Numerics.Vector2(0.10f, 0.90f),
+                            new System.Numerics.Vector2(0.20f, 1.00f));
+                        var dur = TimeSpan.FromMilliseconds(240);
+
+                        var opAnim = compositor.CreateScalarKeyFrameAnimation();
+                        opAnim.InsertKeyFrame(0f, 0f);
+                        opAnim.InsertKeyFrame(1f, 1f, easing);
+                        opAnim.Duration = dur;
+
+                        var trAnim = compositor.CreateVector3KeyFrameAnimation();
+                        trAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, 8f, 0f));
+                        trAnim.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, easing);
+                        trAnim.Duration = dur;
+
+                        visual.StartAnimation("Opacity", opAnim);
+                        visual.StartAnimation("Translation", trAnim);
+                    }
+                }
+                catch { }
+            })
             .WithKey("main-shell-host");
 
         _ = appearanceVersion;
@@ -1368,6 +1471,36 @@ internal sealed class MainShell : Component
         catch
         {
         }
+    }
+
+    private static bool AreDaemonStatusUiEqual(DaemonStatusDto? a, DaemonStatusDto? b, bool includeFlushDetail)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a.Running != b.Running
+            || a.Paused != b.Paused
+            || a.Pid != b.Pid
+            || !string.Equals(a.PauseStatusText, b.PauseStatusText, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return !includeFlushDetail || string.Equals(a.LastFlushLabel, b.LastFlushLabel, StringComparison.Ordinal);
+    }
+
+    private static bool AreCelebrationsEqual(IReadOnlyList<AchievementItemDto> a, IReadOnlyList<AchievementItemDto> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!string.Equals(a[i].Id, b[i].Id, StringComparison.Ordinal)
+                || !string.Equals(a[i].Name, b[i].Name, StringComparison.Ordinal)
+                || !string.Equals(a[i].Description, b[i].Description, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool MatchesEntry(SearchEntry entry, string localizedDisplay, string query)

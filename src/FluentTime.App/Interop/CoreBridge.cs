@@ -29,6 +29,64 @@ public static class CoreBridge
 {
     private static readonly Lock InitLock = new();
     private static Task<CoreResult<InitCoreResultDto>>? _initTask;
+    private static Task? _startupDaemonTask;
+
+    /// <summary>
+    /// 启动期后台确保守护进程运行（幂等，只执行一次）：
+    /// 由 Rust 侧 `daemon.launch` 先探活、未运行时拉起并轮询等待管道就绪。
+    /// </summary>
+    public static void EnsureDaemonRunningOnStartup()
+    {
+        if (Volatile.Read(ref _startupDaemonTask) is not null)
+        {
+            return;
+        }
+
+        lock (InitLock)
+        {
+            if (_startupDaemonTask is null)
+            {
+                Volatile.Write(ref _startupDaemonTask, RunStartupDaemonEnsureAsync());
+            }
+        }
+    }
+
+    private static async Task RunStartupDaemonEnsureAsync()
+    {
+        try
+        {
+            var init = await EnsureInitializedAsync().ConfigureAwait(false);
+            if (!init.IsOk) return;
+
+            await Task.Run(() => InvokeSync(
+                "daemon.launch",
+                AppJsonContext.Default.FfiEnvelopeDaemonStatusDto)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 后台自动拉起失败不阻塞主窗口，界面将降级展示手动启动入口
+        }
+    }
+
+    private static async Task AwaitStartupDaemonIfPendingAsync(CancellationToken ct)
+    {
+        var task = Volatile.Read(ref _startupDaemonTask);
+        if (task is { IsCompleted: false })
+        {
+            try
+            {
+                await task.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // 启动期自拉起异常不影响后续正常查询
+            }
+        }
+    }
 
     public static Task<CoreResult<InitCoreResultDto>> EnsureInitializedAsync()
     {
@@ -178,6 +236,8 @@ public static class CoreBridge
             return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? L10n.T("核心初始化失败"));
         }
 
+        await AwaitStartupDaemonIfPendingAsync(ct).ConfigureAwait(false);
+
         return await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
@@ -197,6 +257,8 @@ public static class CoreBridge
         {
             return CoreResult<TResp>.Failure(init.ErrorCode ?? "INIT_FAILED", init.ErrorMessage ?? L10n.T("核心初始化失败"));
         }
+
+        await AwaitStartupDaemonIfPendingAsync(ct).ConfigureAwait(false);
 
         return await Task.Run(() =>
         {

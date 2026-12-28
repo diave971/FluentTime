@@ -703,13 +703,19 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
 
         if (period.Mode == "month")
         {
+            var baseTileBg = DataVizPalette.HeatCardBaseColor(Props.IsDark);
+            var legend0 = new SolidColorBrush(DataVizPalette.HeatLevelColor(0, Props.IsDark));
+            var legend1 = new SolidColorBrush(DataVizPalette.HeatLevelCompositedColor(1, Props.IsDark, baseTileBg));
+            var legend2 = new SolidColorBrush(DataVizPalette.HeatLevelCompositedColor(2, Props.IsDark, baseTileBg));
+            var legend3 = new SolidColorBrush(DataVizPalette.HeatLevelCompositedColor(3, Props.IsDark, baseTileBg));
+            var legend4 = new SolidColorBrush(DataVizPalette.HeatLevelCompositedColor(4, Props.IsDark, baseTileBg));
             var heatLegend = HStack(4,
                 Caption(L10n.T("少")).Foreground(Theme.TertiaryText).Margin(0, 0, 4, 0).VAlign(VerticalAlignment.Center),
-                Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(0, Props.IsDark))),
-                Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(1, Props.IsDark))),
-                Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(2, Props.IsDark))),
-                Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(3, Props.IsDark))),
-                Border(Empty()).Size(12, 12).CornerRadius(2).Background(new SolidColorBrush(DataVizPalette.HeatLevelColor(4, Props.IsDark))),
+                Border(Empty()).Size(12, 12).CornerRadius(2).Background(legend0),
+                Border(Empty()).Size(12, 12).CornerRadius(2).Background(legend1),
+                Border(Empty()).Size(12, 12).CornerRadius(2).Background(legend2),
+                Border(Empty()).Size(12, 12).CornerRadius(2).Background(legend3),
+                Border(Empty()).Size(12, 12).CornerRadius(2).Background(legend4),
                 Caption(L10n.T("多")).Foreground(Theme.TertiaryText).Margin(4, 0, 0, 0).VAlign(VerticalAlignment.Center)
             ).VAlign(VerticalAlignment.Center);
 

@@ -317,7 +317,7 @@ public sealed class SettingsDto
     [JsonPropertyName("data_dir")] public string DataDir { get; set; } = string.Empty;
     [JsonPropertyName("db_size_bytes")] public ulong DbSizeBytes { get; set; }
     [JsonPropertyName("schema_version")] public long SchemaVersion { get; set; }
-    [JsonPropertyName("version")] public string Version { get; set; } = "0.1.0";
+    [JsonPropertyName("version")] public string Version { get; set; } = "1.2612.1";
 }
 
 public sealed class SettingsSaveResultDto

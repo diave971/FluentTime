@@ -886,5 +886,11 @@ internal static class StringsZhTw
             ["选择自定义主题色"] = "選擇自訂主題色",
             ["设置 · 窗口背景材质"] = "設定 · 視窗背景材質",
             ["设置 · 主题色"] = "設定 · 主題色",
+            ["JIS 日文键盘"] = "JIS 日文鍵盤",
+            ["半角/全角"] = "半形/全形",
+            ["Caps Lock / 英数"] = "Caps Lock / 英數",
+            ["无转换"] = "無轉換",
+            ["转换"] = "轉換",
+            ["平假名/片假名"] = "平假名 / 片假名",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 }

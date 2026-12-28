@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use fluenttime_core::config::Config;
+use fluenttime_core::config::{Config, KeyboardLayout};
 use fluenttime_core::convert;
 use fluenttime_core::daytime::{self, TimeZone};
 use fluenttime_core::i18n::{
@@ -389,6 +389,33 @@ pub fn format_distance_delta_text(
 }
 
 pub fn vk_label(vk: u16, locale: Locale) -> String {
+    vk_label_for_layout(vk, locale, KeyboardLayout::Full104)
+}
+
+pub fn vk_label_for_layout(vk: u16, locale: Locale, layout: KeyboardLayout) -> String {
+    if layout.is_jis() {
+        match vk {
+            0x14 => {
+                return match locale {
+                    Locale::ZhCn => "Caps Lock / 英数",
+                    Locale::ZhTw => "Caps Lock / 英數",
+                    Locale::JaJp => "Caps Lock / 英数",
+                    Locale::KoKr => "Caps Lock / 영수",
+                    Locale::RuRu => "Caps Lock (Eisu)",
+                    Locale::EnUs => "Caps Lock (Eisu)",
+                }
+                .to_string();
+            }
+            0xBA => return ":".to_string(),
+            0xBB => return ";".to_string(),
+            0xC0 => return "@".to_string(),
+            0xDC => return "¥".to_string(),
+            0xDE => return "^".to_string(),
+            0xE2 => return "\\".to_string(),
+            _ => {}
+        }
+    }
+
     let (left, right, numpad, space) = match locale {
         Locale::ZhCn => ("左 ", "右 ", "小键盘 ", "空格"),
         Locale::ZhTw => ("左 ", "右 ", "數字鍵盤 ", "空白鍵"),
@@ -398,6 +425,42 @@ pub fn vk_label(vk: u16, locale: Locale) -> String {
         Locale::RuRu => ("Левый ", "Правый ", "Num ", "Пробел"),
     };
     match vk {
+        0x15 => match locale {
+            Locale::KoKr => "한/영",
+            Locale::JaJp => "かな",
+            Locale::ZhCn => "韩/英",
+            Locale::ZhTw => "韓/英",
+            Locale::RuRu => "Хангыль / Кана",
+            Locale::EnUs => "Hangul / Kana",
+        }
+        .to_string(),
+        0x19 => match locale {
+            Locale::KoKr => "한자",
+            Locale::JaJp => "漢字",
+            Locale::ZhCn => "汉字",
+            Locale::ZhTw => "漢字",
+            Locale::RuRu => "Ханча / Кандзи",
+            Locale::EnUs => "Hanja / Kanji",
+        }
+        .to_string(),
+        0x1C => match locale {
+            Locale::JaJp => "変換",
+            Locale::ZhCn => "转换",
+            Locale::ZhTw => "轉換",
+            Locale::KoKr => "변환",
+            Locale::RuRu => "Преобр.",
+            Locale::EnUs => "Convert",
+        }
+        .to_string(),
+        0x1D => match locale {
+            Locale::JaJp => "無変換",
+            Locale::ZhCn => "无转换",
+            Locale::ZhTw => "無轉換",
+            Locale::KoKr => "무변환",
+            Locale::RuRu => "Без преобр.",
+            Locale::EnUs => "NonConvert",
+        }
+        .to_string(),
         0x20 => space.to_string(),
         0xA0 => format!("{left}Shift"),
         0xA1 => format!("{right}Shift"),
@@ -416,7 +479,53 @@ pub fn vk_label(vk: u16, locale: Locale) -> String {
         0x90 => "Num Lock".to_string(),
         0x91 => "Scroll Lock".to_string(),
         0x13 => "Pause".to_string(),
+        0xE2 => "<>".to_string(),
         0xE8 => format!("{numpad}Enter"),
+        0xF0 => match locale {
+            Locale::JaJp => "英数",
+            Locale::ZhCn => "英数",
+            Locale::ZhTw => "英數",
+            Locale::KoKr => "영수",
+            Locale::RuRu => "Алфавит",
+            Locale::EnUs => "Alphanumeric",
+        }
+        .to_string(),
+        0xF1 => match locale {
+            Locale::JaJp => "カタカナ",
+            Locale::ZhCn => "片假名",
+            Locale::ZhTw => "片假名",
+            Locale::KoKr => "가타카나",
+            Locale::RuRu => "Катакана",
+            Locale::EnUs => "Katakana",
+        }
+        .to_string(),
+        0xF2 => match locale {
+            Locale::JaJp => "ひらがな",
+            Locale::ZhCn => "平假名",
+            Locale::ZhTw => "平假名",
+            Locale::KoKr => "히라가나",
+            Locale::RuRu => "Хирагана",
+            Locale::EnUs => "Hiragana",
+        }
+        .to_string(),
+        0xF3 | 0xF4 => match locale {
+            Locale::JaJp => "半角/全角",
+            Locale::ZhCn => "半角/全角",
+            Locale::ZhTw => "半形/全形",
+            Locale::KoKr => "반각/전각",
+            Locale::RuRu => "Полу/Полн.",
+            Locale::EnUs => "Half/Full",
+        }
+        .to_string(),
+        0xF5 => match locale {
+            Locale::JaJp => "ローマ字",
+            Locale::ZhCn => "罗马字",
+            Locale::ZhTw => "羅馬字",
+            Locale::KoKr => "로마자",
+            Locale::RuRu => "Ромадзи",
+            Locale::EnUs => "Roman",
+        }
+        .to_string(),
         _ => stats::vk_name(vk)
             .map(str::to_string)
             .unwrap_or_else(|| format!("VK 0x{vk:02X}")),
@@ -1581,6 +1690,17 @@ mod tests {
             assert!(!vk_label(0x20, loc).is_empty());
             assert!(!vk_label(0xA0, loc).is_empty());
             assert!(!vk_label(0x61, loc).is_empty());
+            for ime_vk in [0x15, 0x19, 0x1C, 0x1D, 0xE2, 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5] {
+                let lbl = vk_label(ime_vk, loc);
+                assert!(!lbl.is_empty() && !lbl.starts_with("VK 0x"), "vk=0x{ime_vk:02X} loc={loc:?} got={lbl}");
+            }
+            assert_eq!(vk_label_for_layout(0xC0, loc, KeyboardLayout::Jis109), "@");
+            assert_eq!(vk_label_for_layout(0xDE, loc, KeyboardLayout::Jis109), "^");
+            assert_eq!(vk_label_for_layout(0xDC, loc, KeyboardLayout::Jis109), "¥");
+            assert_eq!(vk_label_for_layout(0xBA, loc, KeyboardLayout::Jis109), ":");
+            assert_eq!(vk_label_for_layout(0xBB, loc, KeyboardLayout::Jis109), ";");
+            assert_eq!(vk_label_for_layout(0xE2, loc, KeyboardLayout::Jis109), "\\");
+            assert_eq!(vk_label_for_layout(0xC0, loc, KeyboardLayout::Full104), "`");
             assert!(format_last_flush_label(Some(1000), 1002, loc).is_some());
             assert!(format_last_flush_label(Some(1000), 1030, loc).is_some());
             assert!(format_last_flush_label(Some(1000), 1300, loc).is_some());

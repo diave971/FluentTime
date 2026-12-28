@@ -254,7 +254,7 @@ pub struct AppInputRowDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyboardPeriodDto {
     pub mode: String,            // "day" | "week" | "month"
-    pub keyboard_layout: String, // "full104" | "tkl87"
+    pub keyboard_layout: String, // "full104" | "tkl87" | "jis109"
     pub anchor: String,
     pub first_day: String,
     pub last_day: String,
@@ -308,7 +308,7 @@ pub struct AppearanceDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsDto {
     pub theme: String,           // "system" | "light" | "dark"
-    pub keyboard_layout: String, // "full104" | "tkl87"
+    pub keyboard_layout: String, // "full104" | "tkl87" | "jis109"
     pub language: String, // "system" | "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "ru-RU"
     pub backdrop: String, // "mica" | "mica_alt" | "acrylic" | "acrylic_thin" | "none"
     pub accent_mode: String, // "system" | "manual"
@@ -754,11 +754,17 @@ fn strip_exe_suffix(exe: &str) -> String {
         .to_string()
 }
 
-fn normalize_display_vk(vk: u16) -> u16 {
+fn normalize_display_vk(vk: u16, layout: KeyboardLayout) -> u16 {
     match vk {
         0x10 => 0xA0, // VK_SHIFT -> VK_LSHIFT
         0x11 => 0xA2, // VK_CONTROL -> VK_LCONTROL
         0x12 => 0xA4, // VK_MENU -> VK_LMENU
+        0xF4 => 0xF3, // VK_DBE_DBCSCHAR -> VK_DBE_SBCSCHAR（半角/全角双码归一）
+        // JIS 109 布局下按物理键帽归并因修饰键产生的派生 IME 键码：
+        // - 英数/CapsLock 键单按发 0xF0，Shift 按发 0x14
+        // - カタカナ/ひらがな/ローマ字键单按发 0xF2，Shift 发 0xF1，Alt 发 0xF5
+        0xF0 if layout.is_jis() => 0x14,
+        0xF1 | 0xF5 if layout.is_jis() => 0xF2,
         other => other,
     }
 }
@@ -1681,10 +1687,11 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
 
     drop(snapshot);
 
+    let layout = cfg.appearance.keyboard_layout;
     let mut vk_map: HashMap<u16, i64> = HashMap::new();
     for (vk, count) in raw_keys {
         if count > 0 {
-            *vk_map.entry(normalize_display_vk(vk)).or_insert(0) += count;
+            *vk_map.entry(normalize_display_vk(vk, layout)).or_insert(0) += count;
         }
     }
 
@@ -1711,7 +1718,7 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
 
         for k in &d.key_hours {
             if k.count > 0 && range.contains(k.hour_ts) {
-                *vk_map.entry(normalize_display_vk(k.vk)).or_insert(0) += k.count;
+                *vk_map.entry(normalize_display_vk(k.vk, layout)).or_insert(0) += k.count;
                 hourly[usize::from(daytime::local_hour(k.hour_ts, &tz))] += k.count;
             }
         }
@@ -1735,7 +1742,7 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
         .into_iter()
         .map(|kh| KeyHeatDto {
             vk: kh.vk,
-            label: l10n::vk_label(kh.vk, locale),
+            label: l10n::vk_label_for_layout(kh.vk, locale, layout),
             count: kh.count,
             count_text: format_count_in(kh.count, locale),
             share: kh.share,
@@ -2634,22 +2641,48 @@ fn handle_daemon_resume(data_dir: &Path) -> Result<DaemonStatusDto, String> {
 fn handle_daemon_launch(data_dir: &Path) -> Result<DaemonStatusDto, String> {
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let locale = l10n::resolve_locale(&cfg);
+    let tz = cfg.record.time_zone();
+    let pipe = pipe_name_for(data_dir);
+
+    let initial = query_daemon_status(&pipe, &tz, locale);
+    if initial.running {
+        return Ok(initial);
+    }
+
     let daemon_exe = autostart::daemon_path()
         .filter(|p| p.is_file())
         .ok_or_else(|| l10n::text(Msg::DaemonExeNotFound, locale).to_string())?;
     let mut cmd = std::process::Command::new(&daemon_exe);
+    if let Some(dir) = daemon_exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     if let Ok(default_dir) = paths::data_dir()
         && !same_path(&default_dir, data_dir)
     {
         cmd.env(paths::DATA_DIR_ENV, data_dir);
     }
-    cmd.spawn()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| l10n::with_detail(Msg::LaunchDaemonFailed, locale, e))?;
-    std::thread::sleep(std::time::Duration::from_millis(350));
 
-    let tz = cfg.record.time_zone();
-    let pipe = pipe_name_for(data_dir);
-    Ok(query_daemon_status(&pipe, &tz, locale))
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        let exited = matches!(child.try_wait(), Ok(Some(_)));
+        let status = query_daemon_status(&pipe, &tz, locale);
+        if status.running || exited {
+            return Ok(status);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(status);
+        }
+        std::thread::sleep(
+            std::time::Duration::from_millis(50).min(deadline.saturating_duration_since(now)),
+        );
+    }
 }
 
 fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto, String> {
@@ -3246,8 +3279,13 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
         .keyboard
         .top_key
         .map(|(vk, n)| {
+            let layout = cfg.appearance.keyboard_layout;
             (
-                Some(l10n::vk_label(vk, locale)),
+                Some(l10n::vk_label_for_layout(
+                    normalize_display_vk(vk, layout),
+                    locale,
+                    layout,
+                )),
                 Some(format_count_in(n, locale)),
             )
         })

@@ -180,6 +180,15 @@ fn keyboard_and_mouse() {
     assert_eq!(top_shortcuts(db.conn(), MON, SUN, 1).unwrap().len(), 1);
     assert_eq!(vk_name(0x41), Some("A"));
     assert_eq!(vk_name(0x20), Some("空格"));
+    assert_eq!(vk_name(0x15), Some("Hangul"));
+    assert_eq!(vk_name(0x19), Some("Hanja"));
+    assert_eq!(vk_name(0x1C), Some("変換"));
+    assert_eq!(vk_name(0x1D), Some("無変換"));
+    assert_eq!(vk_name(0xE2), Some("\\"));
+    assert_eq!(vk_name(0xF0), Some("英数"));
+    assert_eq!(vk_name(0xF2), Some("ひらがな"));
+    assert_eq!(vk_name(0xF3), Some("半角/全角"));
+    assert_eq!(vk_name(0xF4), Some("半角/全角"));
     assert_eq!(vk_name(0x07), None);
 }
 

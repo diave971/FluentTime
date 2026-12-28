@@ -57,7 +57,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
 
     private static readonly string[] ThemeValues = ["system", "light", "dark"];
     private static readonly string[] LanguageValues = ["system", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "ru-RU"];
-    private static readonly string[] KeyboardLayoutValues = ["full104", "tkl87"];
+    private static readonly string[] KeyboardLayoutValues = ["full104", "tkl87", "jis109"];
     private static readonly string[] AccentModeValues = [AppThemeStore.AccentModeSystem, AppThemeStore.AccentModeManual];
 
     private static string[] GetThemeLabels() =>
@@ -87,10 +87,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     ];
 
     private static string[] GetKeyboardLayoutLabels() =>
-        [L10n.T("104 全键盘（默认）"), L10n.T("87 键 TKL")];
+        [L10n.T("104 全键盘（默认）"), L10n.T("87 键 TKL"), L10n.T("JIS 日文键盘")];
 
     private static string[] GetKeyboardLayoutShortLabels() =>
-        [L10n.T("104 全键盘"), L10n.T("87 键 TKL")];
+        [L10n.T("104 全键盘"), L10n.T("87 键 TKL"), L10n.T("JIS 日文键盘")];
 
     private static TimezoneOption[] GetPresetTimezones() =>
     [
@@ -1965,9 +1965,9 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                         .Set("ButtonBorderBrush", UsageCharts.SystemCritical)
                         .Set("ButtonBorderBrushPointerOver", UsageCharts.SystemCritical)
                         .Set("ButtonBorderBrushPressed", UsageCharts.SystemCritical)
-                        .Set("ButtonForeground", UsageCharts.TextOnAccent)
-                        .Set("ButtonForegroundPointerOver", UsageCharts.TextOnAccent)
-                        .Set("ButtonForegroundPressed", UsageCharts.TextOnAccent))
+                        .Set("ButtonForeground", UsageCharts.TextOnCritical)
+                        .Set("ButtonForegroundPointerOver", UsageCharts.TextOnCritical)
+                        .Set("ButtonForegroundPressed", UsageCharts.TextOnCritical))
                     .WithKey("settings-confirm-delete")
             )
             .VAlign(VerticalAlignment.Center)
@@ -2367,7 +2367,10 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
     private static Element BuildAboutCard(string version, bool expanded, Action<bool> setExpanded)
     {
         var logoElement = BuildAppLogo(28);
-        var versionText = string.IsNullOrWhiteSpace(version) ? "0.1.0" : version;
+        var packageVersion = PackageIdentity.TryGetPackageVersion();
+        var versionText = !string.IsNullOrWhiteSpace(packageVersion)
+            ? packageVersion
+            : (string.IsNullOrWhiteSpace(version) ? "1.2612.1" : version);
 
         var versionBadge = PackageIdentity.IsPackaged ? $"v{versionText} · Store" : $"v{versionText}";
 

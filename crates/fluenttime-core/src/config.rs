@@ -127,28 +127,39 @@ impl ThemeMode {
     }
 }
 
-/// 键盘热力图配列布局：默认 104 全键盘，可切换为 87 键 TKL（不含右侧数字小键盘）。
+/// 键盘热力图配列布局：默认 ANSI 104 全键盘，可切换为 ANSI 87 键 TKL 或 JIS 109 日文键盘。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum KeyboardLayout {
     #[default]
     Full104,
     Tkl87,
+    Jis109,
 }
 
 impl KeyboardLayout {
-    pub const ALL: [KeyboardLayout; 2] = [KeyboardLayout::Full104, KeyboardLayout::Tkl87];
+    pub const ALL: [KeyboardLayout; 3] = [
+        KeyboardLayout::Full104,
+        KeyboardLayout::Tkl87,
+        KeyboardLayout::Jis109,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             KeyboardLayout::Full104 => "full104",
             KeyboardLayout::Tkl87 => "tkl87",
+            KeyboardLayout::Jis109 => "jis109",
         }
+    }
+
+    pub fn is_jis(self) -> bool {
+        matches!(self, KeyboardLayout::Jis109)
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "full104" | "full" | "104" => Some(KeyboardLayout::Full104),
             "tkl87" | "tkl" | "87" => Some(KeyboardLayout::Tkl87),
+            "jis109" | "jis" | "109" | "jp" => Some(KeyboardLayout::Jis109),
             _ => None,
         }
     }
@@ -897,7 +908,19 @@ mod tests {
         assert!(text.contains("accent = \"graphite\""));
         assert!(text.contains("keyboard_layout = \"tkl87\""));
         assert!(text.contains("after = \"00:30\""));
-        assert_eq!(Config::from_toml(&text).unwrap(), c);
+        assert_eq!(
+            Config::from_toml(&text).unwrap(),
+            c
+        );
+
+        let mut jis = Config::default();
+        jis.appearance.keyboard_layout = KeyboardLayout::Jis109;
+        assert!(jis.appearance.keyboard_layout.is_jis());
+        assert_eq!(KeyboardLayout::parse("jis"), Some(KeyboardLayout::Jis109));
+        assert_eq!(KeyboardLayout::parse("JIS109"), Some(KeyboardLayout::Jis109));
+        let jis_toml = jis.to_toml();
+        assert!(jis_toml.contains("keyboard_layout = \"jis109\""));
+        assert_eq!(Config::from_toml(&jis_toml).unwrap(), jis);
 
         let dir = std::env::temp_dir().join(format!("echo-config-test-{}", std::process::id()));
         let path = dir.join("config.toml");

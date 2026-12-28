@@ -40,6 +40,7 @@ internal static class UsageCharts
     public static ThemeRef CardPressed => FluentThemeResources.CardPressed;
     public static ThemeRef TextOnAccent => FluentThemeResources.TextOnAccent;
     public static ThemeRef SystemCritical => FluentThemeResources.SystemCritical;
+    public static ThemeRef TextOnCritical => FluentThemeResources.TextOnCritical;
     public static ThemeRef KeyCapBackground => FluentThemeResources.KeyCapBackground;
     public static ThemeRef KeyCapStroke => FluentThemeResources.KeyCapStroke;
 
@@ -595,7 +596,7 @@ internal static class UsageCharts
     }
 
     /// <summary>
-    /// PowerToys 风格立体雕刻键帽徽章（用于快捷键组合与键盘统计展示）。
+    /// Fluent 2 扁平 1px 键帽徽章（用于快捷键组合与键盘统计展示）。
     /// </summary>
     public static Element SculptedKeyCap(string keyLabel)
     {
@@ -609,11 +610,11 @@ internal static class UsageCharts
         )
         .MinWidth(26)
         .MinHeight(24)
-        .Padding(7, 2, 7, 3)
-        .CornerRadius(5)
+        .Padding(6, 2, 6, 2)
+        .CornerRadius(4)
         .Background(KeyCapBackground)
         .BorderBrush(KeyCapStroke)
-        .BorderThickness(1, 1, 1, 2)
+        .BorderThickness(1)
         .VAlign(VerticalAlignment.Center);
     }
 
@@ -680,6 +681,10 @@ internal static class UsageCharts
     }
 
     private static readonly SolidColorBrush?[] CachedSeriesBrushes = new SolidColorBrush?[DataVizPalette.SeriesColors.Length];
+    private static SolidColorBrush? _whiteInkBrush;
+    private static SolidColorBrush? _blackInkBrush;
+    private static SolidColorBrush WhiteInkBrush => _whiteInkBrush ??= new SolidColorBrush(Colors.White);
+    private static SolidColorBrush BlackInkBrush => _blackInkBrush ??= new SolidColorBrush(Colors.Black);
 
     private static SolidColorBrush GetSeriesBrush(int colorIndex)
     {
@@ -969,23 +974,30 @@ internal static class UsageCharts
                 }
 
                 var d = days[idx];
-                var fillColor = DataVizPalette.HeatLevelColor(d.Level, isDark);
-                var textBrush = d.Level >= 3
-                    ? TextOnAccent
-                    : Theme.PrimaryText;
+                var baseTileBg = DataVizPalette.HeatCardBaseColor(isDark);
+                var fillColor = d.Level == 0
+                    ? DataVizPalette.HeatLevelColor(0, isDark)
+                    : DataVizPalette.HeatLevelCompositedColor(d.Level, isDark, baseTileBg);
+
+                Element BuildTileCaption(string text, bool semiBold = false)
+                {
+                    var cap = Caption(text).HAlign(HorizontalAlignment.Center);
+                    if (semiBold) cap = cap.SemiBold();
+                    if (d.Level == 0)
+                    {
+                        return cap.Foreground(Theme.PrimaryText);
+                    }
+                    var ink = AccentPalette.GetWcagContrastTextColor(fillColor);
+                    return cap.Foreground(ink == Colors.White ? WhiteInkBrush : BlackInkBrush);
+                }
 
                 var tileLines = new List<Element>(2)
                 {
-                    Caption(d.DayOfMonth.ToString())
-                        .Foreground(textBrush)
-                        .SemiBold()
-                        .HAlign(HorizontalAlignment.Center)
+                    BuildTileCaption(d.DayOfMonth.ToString(), semiBold: true)
                 };
                 if (d.Secs > 0)
                 {
-                    tileLines.Add(Caption(FormatCompactHours(d.Secs))
-                        .Foreground(textBrush)
-                        .HAlign(HorizontalAlignment.Center));
+                    tileLines.Add(BuildTileCaption(FormatCompactHours(d.Secs)));
                 }
 
                 var tileContent = VStack(2, tileLines.ToArray())

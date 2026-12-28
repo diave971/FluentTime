@@ -102,4 +102,35 @@ internal static class DataVizPalette
         };
         return ColorHelper.FromArgb(alpha, accent.R, accent.G, accent.B);
     }
+
+    /// <summary>
+    /// 将半透明前景（如热力色阶）按标准 Source-Over 预合成到不透明基底色上，
+    /// 避免背后 Mica/Acrylic 壁纸杂色透底，并确保后续 WCAG 对比度计算精确。
+    /// </summary>
+    public static Color CompositeOver(Color fg, Color opaqueBg)
+    {
+        if (fg.A == 255) return ColorHelper.FromArgb(255, fg.R, fg.G, fg.B);
+        if (fg.A == 0) return ColorHelper.FromArgb(255, opaqueBg.R, opaqueBg.G, opaqueBg.B);
+        var a = fg.A / 255.0;
+        var inv = 1.0 - a;
+        return ColorHelper.FromArgb(
+            255,
+            (byte)Math.Clamp((int)Math.Round(fg.R * a + opaqueBg.R * inv), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(fg.G * a + opaqueBg.G * inv), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(fg.B * a + opaqueBg.B * inv), 0, 255));
+    }
+
+    /// <summary>
+    /// 卡片内热力图（如月度日历热力图）的不透明基底色，与 DESIGN.md bg-card / bg-card-dark 对齐。
+    /// </summary>
+    public static Color HeatCardBaseColor(bool isDark) =>
+        isDark ? ColorHelper.FromArgb(0xFF, 0x2B, 0x2B, 0x2B) : Colors.White;
+
+    /// <summary>
+    /// 计算热力格子的不透明预合成填充色（Level 0 返回基底色，Level 1–4 合成到基底色）。
+    /// </summary>
+    public static Color HeatLevelCompositedColor(byte level, bool isDark, Color opaqueBase) =>
+        level == 0
+            ? ColorHelper.FromArgb(255, opaqueBase.R, opaqueBase.G, opaqueBase.B)
+            : CompositeOver(HeatLevelColor(level, isDark), opaqueBase);
 }

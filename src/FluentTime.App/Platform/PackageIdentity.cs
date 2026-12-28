@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Windows.ApplicationModel;
 using Windows.Storage;
 using Windows.System;
-using FluentTime.App.Interop;
 using FluentTime.App.Localization;
 
 namespace FluentTime.App.Platform;
@@ -23,6 +22,27 @@ internal static partial class PackageIdentity
     /// 当前进程是否运行在 MSIX（含 Microsoft Store）包身份下。
     /// </summary>
     public static bool IsPackaged => PackagedLazy.Value;
+
+    /// <summary>
+    /// 在 MSIX / Microsoft Store 打包环境下返回四段应用包版本号（如 `1.2612.1.0`）；非打包环境返回 null。
+    /// </summary>
+    public static string? TryGetPackageVersion()
+    {
+        if (!IsPackaged)
+        {
+            return null;
+        }
+
+        try
+        {
+            var v = Package.Current.Id.Version;
+            return $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}";
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     internal sealed record PackagedStartupState(
         bool Available,
@@ -140,36 +160,6 @@ internal static partial class PackageIdentity
         catch
         {
             return null;
-        }
-    }
-
-    /// <summary>
-    /// 商店版安装后不会运行传统安装器脚本；首次打开主界面时若后台守护未启动，则自动拉起。
-    /// 子进程自动继承同一 MSIX 包身份，保证数据库、命名管道与 Toast 通知互通。
-    /// </summary>
-    public static async Task EnsureDaemonRunningIfPackagedAsync()
-    {
-        if (!IsPackaged || AppDataPaths.IsIsolated)
-        {
-            return;
-        }
-
-        try
-        {
-            var init = await CoreBridge.EnsureInitializedAsync().ConfigureAwait(false);
-            if (!init.IsOk) return;
-
-            var status = await CoreBridge.GetDaemonStatusAsync().ConfigureAwait(false);
-            if (status.IsOk && status.Data?.Running == true)
-            {
-                return;
-            }
-
-            _ = await CoreBridge.LaunchDaemonAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            // 后台自动拉起失败不阻塞主窗口，用户可在设置页手动启动或查看详情
         }
     }
 

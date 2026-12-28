@@ -453,6 +453,79 @@ fn ffi_mvp_end_to_end_offline() {
     );
     assert_eq!(kb_after_layout.data.unwrap().keyboard_layout, "tkl87");
 
+    // 验证 JIS 109 布局：半角/全角 (0xF3+0xF4) 归并、英数+Caps (0xF0+0x14) 归并、仮名 (0xF1+0xF2+0xF5) 归并、JIS OEM 符号标签与韩语 한/영 标签
+    {
+        let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+        let h10 = datetime!(2026-12-20 10:00)
+            .assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
+            .unix_timestamp();
+        db.write_batch(&FlushBatch {
+            key_hours: vec![
+                KeyHourCount { hour_ts: h10, vk: 0xF3, count: 12 },
+                KeyHourCount { hour_ts: h10, vk: 0xF4, count: 18 },
+                KeyHourCount { hour_ts: h10, vk: 0xF0, count: 25 },
+                KeyHourCount { hour_ts: h10, vk: 0x14, count: 5 },
+                KeyHourCount { hour_ts: h10, vk: 0xF1, count: 4 },
+                KeyHourCount { hour_ts: h10, vk: 0xF2, count: 9 },
+                KeyHourCount { hour_ts: h10, vk: 0xF5, count: 2 },
+                KeyHourCount { hour_ts: h10, vk: 0xC0, count: 11 },
+                KeyHourCount { hour_ts: h10, vk: 0xDE, count: 8 },
+                KeyHourCount { hour_ts: h10, vk: 0xDC, count: 7 },
+                KeyHourCount { hour_ts: h10, vk: 0xBA, count: 6 },
+                KeyHourCount { hour_ts: h10, vk: 0xBB, count: 5 },
+                KeyHourCount { hour_ts: h10, vk: 0xE2, count: 4 },
+                KeyHourCount { hour_ts: h10, vk: 0x15, count: 33 },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let save_jis: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
+        "settings.save",
+        r#"{"theme":"dark","keyboard_layout":"jis109","language":"ja-JP","day_start_hour":4,"day_start_minute":0,"utc_offset_minutes":480,"idle_minutes":10,"allowlist_enabled":false,"excluded_apps":["msedge.exe"],"allowed_apps":[]}"#,
+    );
+    assert!(save_jis.ok && save_jis.data.unwrap().saved);
+
+    let kb_jis: FfiEnvelope<KeyboardPeriodDto> = invoke_json(
+        "keyboard.period.get",
+        r#"{"mode":"day","anchor":"2026-12-20"}"#,
+    );
+    let kj = kb_jis.data.unwrap();
+    assert_eq!(kj.keyboard_layout, "jis109");
+    assert!(kj.keys.iter().any(|k| k.vk == 0xF3 && k.count == 30 && k.label == "半角/全角"));
+    assert!(!kj.keys.iter().any(|k| k.vk == 0xF4));
+    assert!(kj.keys.iter().any(|k| k.vk == 0x14 && k.count == 30 && k.label == "Caps Lock / 英数"));
+    assert!(!kj.keys.iter().any(|k| k.vk == 0xF0));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xF2 && k.count == 15 && k.label == "ひらがな"));
+    assert!(!kj.keys.iter().any(|k| k.vk == 0xF1 || k.vk == 0xF5));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xC0 && k.label == "@"));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xDE && k.label == "^"));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xDC && k.label == "¥"));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xBA && k.label == ":"));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xBB && k.label == ";"));
+    assert!(kj.keys.iter().any(|k| k.vk == 0xE2 && k.label == "\\"));
+
+    // 切到 ko-KR + full104 验证韩语 한/영 标签与 ANSI 符号还原
+    let save_ko: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
+        "settings.save",
+        r#"{"theme":"dark","keyboard_layout":"full104","language":"ko-KR","day_start_hour":4,"day_start_minute":0,"utc_offset_minutes":480,"idle_minutes":10,"allowlist_enabled":false,"excluded_apps":["msedge.exe"],"allowed_apps":[]}"#,
+    );
+    assert!(save_ko.ok && save_ko.data.unwrap().saved);
+    let kb_ko: FfiEnvelope<KeyboardPeriodDto> = invoke_json(
+        "keyboard.period.get",
+        r#"{"mode":"day","anchor":"2026-12-20"}"#,
+    );
+    let kk = kb_ko.data.unwrap();
+    assert!(kk.keys.iter().any(|k| k.vk == 0x15 && k.count == 33 && k.label == "한/영"));
+    assert!(kk.keys.iter().any(|k| k.vk == 0xC0 && k.label == "`"));
+
+    // 还原为 tkl87 + zh-CN，不干扰后续断言
+    let restore_cfg: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
+        "settings.save",
+        r#"{"theme":"dark","keyboard_layout":"tkl87","language":"zh-CN","day_start_hour":4,"day_start_minute":0,"utc_offset_minutes":480,"idle_minutes":10,"allowlist_enabled":false,"excluded_apps":["msedge.exe"],"allowed_apps":[]}"#,
+    );
+    assert!(restore_cfg.ok && restore_cfg.data.unwrap().saved);
+
     let notif_after: FfiEnvelope<NotificationsOverviewDto> = invoke_json("notifications.get", "{}");
     let na = notif_after.data.unwrap();
     assert_eq!(na.sedentary.minutes, 45);

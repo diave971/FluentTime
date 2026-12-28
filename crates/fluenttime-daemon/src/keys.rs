@@ -25,6 +25,9 @@ const VK_RCONTROL: u8 = 0xA3;
 const VK_LMENU: u8 = 0xA4;
 const VK_RMENU: u8 = 0xA5;
 const VK_OEM_PERIOD: u8 = 0xBE;
+/// 日文半角/全角键（`VK_DBE_SBCSCHAR` / `VK_OEM_AUTO`），与 `0xF4` 统一归并，防止交替 Make/Break 导致卡键漏计。
+pub const VK_OEM_AUTO: u8 = 0xF3;
+const VK_OEM_ENLW: u16 = 0xF4;
 
 const RI_KEY_E0: u16 = 2;
 const RI_KEY_E1: u16 = 4;
@@ -48,6 +51,7 @@ pub fn normalize_vk(vkey: u16, make: u16, flags: u16) -> Option<u8> {
         VK_MENU if e0 => VK_RMENU,
         VK_MENU => VK_LMENU,
         VK_RETURN if e0 => VK_NUMPAD_ENTER,
+        VK_OEM_ENLW => VK_OEM_AUTO,
         v => v as u8,
     })
 }
@@ -196,9 +200,27 @@ mod tests {
         assert_eq!(normalize_vk(0x12, 0x38, RI_KEY_E0), Some(VK_RMENU));
         assert_eq!(normalize_vk(0x0D, 0x1C, 0), Some(0x0D));
         assert_eq!(normalize_vk(0x0D, 0x1C, RI_KEY_E0), Some(VK_NUMPAD_ENTER));
+        assert_eq!(normalize_vk(0xF3, 0x29, 0), Some(VK_OEM_AUTO));
+        assert_eq!(normalize_vk(0xF4, 0x29, 0), Some(VK_OEM_AUTO));
         assert_eq!(normalize_vk(0x41, 0x1E, 0), Some(0x41));
         assert_eq!(normalize_vk(0xFF, 0, 0), None);
         assert_eq!(normalize_vk(0, 0, 0), None);
+    }
+
+    #[test]
+    fn hankaku_zenkaku_alternating_make_break_does_not_latch() {
+        let mut k = KeyState::default();
+        // 首次按下发 0xF3，抬起发 0xF4（Windows 日文 IME 常见交替行为）
+        let down1 = normalize_vk(0xF3, 0x29, 0).unwrap();
+        let up1 = normalize_vk(0xF4, 0x29, 1).unwrap();
+        assert!(k.press(down1));
+        assert!(!k.press(down1)); // 长按重复仍能正确去重
+        k.release(up1);
+        // 第二次按下发 0xF4，能够立刻再次计入
+        let down2 = normalize_vk(0xF4, 0x29, 0).unwrap();
+        assert!(k.press(down2));
+        assert_eq!(down1, VK_OEM_AUTO);
+        assert_eq!(down2, VK_OEM_AUTO);
     }
 
     #[test]

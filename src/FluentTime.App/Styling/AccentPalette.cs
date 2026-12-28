@@ -197,6 +197,16 @@ internal static class AccentPalette
         return lum <= 0.30 ? Colors.White : Colors.Black;
     }
 
+    /// <summary>
+    /// 按 WCAG 2.1 精确等对比度拐点（相对亮度 L = sqrt(0.0525) - 0.05 ≈ 0.1791）返回纯白或纯黑前景，
+    /// 数学上对任意不透明背景色恒满足对比度 ≥ 4.58:1（WCAG AA），适用于多档热力图色块文字。
+    /// </summary>
+    public static Color GetWcagContrastTextColor(Color opaqueBackground)
+    {
+        var lum = RelativeLuminance(opaqueBackground);
+        return lum <= 0.1791 ? Colors.White : Colors.Black;
+    }
+
     public static Color WithAlpha(Color c, byte alpha) =>
         ColorHelper.FromArgb(alpha, c.R, c.G, c.B);
 

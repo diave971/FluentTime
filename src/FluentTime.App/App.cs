@@ -33,7 +33,7 @@ internal static class Program
         }
 
         // 3. 启动前同步预加载外观与语言配置（纯读 config.toml，首帧即匹配已保存的材质、主题、强调色与语言）；
-        // MSIX 商店版首次打开时若后台尚未运行则自动拉起守护进程
+        // 非隔离环境下若后台尚未运行则自动拉起守护进程（与主窗口初始化并行，首屏查询自动等待其就绪）
         var initialAppearance = CoreBridge.GetAppearanceSync();
         if (initialAppearance is not null)
         {
@@ -48,12 +48,18 @@ internal static class Program
         {
             _ = CoreBridge.EnsureInitializedAsync();
         }
-        if (PackageIdentity.IsPackaged && !AppDataPaths.IsIsolated)
+        if (ShouldAutoLaunchDaemon())
         {
-            _ = PackageIdentity.EnsureDaemonRunningIfPackagedAsync();
+            CoreBridge.EnsureDaemonRunningOnStartup();
         }
 
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "appicon.ico");
+        var initialTitleBarTheme = AppThemeStore.ThemeMode switch
+        {
+            "light" => WindowTitleBarTheme.Light,
+            "dark" => WindowTitleBarTheme.Dark,
+            _ => WindowTitleBarTheme.UseDefaultAppMode
+        };
         var windowSpec = new WindowSpec
         {
             Title = "FluentTime",
@@ -63,6 +69,7 @@ internal static class Program
             MinHeight = 560,
             ExtendsContentIntoTitleBar = true,
             TitleBarHeight = WindowTitleBarHeight.Tall,
+            TitleBarTheme = initialTitleBarTheme,
             Icon = File.Exists(iconPath) ? WindowIcon.FromPath(iconPath) : null,
             Backdrop = BackdropPolicy.GetBackdropChoice(AppThemeStore.BackdropMode)
         }.WithPersistence("main", fallback: WindowStartPosition.CenterOnPrimary);
@@ -240,5 +247,20 @@ internal static class Program
         });
 
         return 0;
+    }
+
+    private static bool ShouldAutoLaunchDaemon()
+    {
+        if (AppDataPaths.IsIsolated)
+        {
+            return false;
+        }
+#if DEBUG
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FLUENTTIME_SNAPSHOT_DIR")))
+        {
+            return false;
+        }
+#endif
+        return true;
     }
 }

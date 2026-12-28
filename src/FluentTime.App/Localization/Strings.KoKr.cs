@@ -886,5 +886,11 @@ internal static class StringsKoKr
             ["选择自定义主题色"] = "사용자 지정 테마 색상 선택",
             ["设置 · 窗口背景材质"] = "설정 · 창 배경 재질",
             ["设置 · 主题色"] = "설정 · 테마 색상",
+            ["JIS 日文键盘"] = "JIS 일본어 키보드",
+            ["半角/全角"] = "반각/전각",
+            ["Caps Lock / 英数"] = "Caps Lock / 영수",
+            ["无转换"] = "무변환",
+            ["转换"] = "변환",
+            ["平假名/片假名"] = "히라가나 / 가타카나",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 }

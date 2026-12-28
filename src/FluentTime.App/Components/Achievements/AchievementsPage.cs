@@ -380,7 +380,8 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                             .CornerRadius(4)
                             .Background(Theme.SubtleFill)
                             .HAlign(HorizontalAlignment.Center)
-                            .VAlign(VerticalAlignment.Center),
+                            .VAlign(VerticalAlignment.Center)
+                            .IsHitTestVisible(false),
                         Caption(label)
                             .SemiBold()
                             .Foreground(Theme.SecondaryText)
@@ -493,7 +494,8 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         .CornerRadius(4)
         .Background(item.Unlocked ? Theme.Accent : Theme.SubtleFill)
         .HAlign(HorizontalAlignment.Left)
-        .VAlign(VerticalAlignment.Center);
+        .VAlign(VerticalAlignment.Center)
+        .IsHitTestVisible(false);
 
         Element statusBadge = item.Unlocked
             ? Border(
@@ -506,7 +508,9 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             .WithBorder(UsageCharts.CardStroke, 1)
             .CornerRadius(4)
             .Padding(8, 2, 8, 2)
+            .HAlign(HorizontalAlignment.Right)
             .VAlign(VerticalAlignment.Center)
+            .IsHitTestVisible(false)
             : Border(
                 Caption(L10n.T(item.KindLabel)).Foreground(Theme.SecondaryText)
             )
@@ -514,24 +518,14 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             .WithBorder(UsageCharts.CardStroke, 1)
             .CornerRadius(4)
             .Padding(8, 2, 8, 2)
-            .VAlign(VerticalAlignment.Center);
-
-        var topRow = (Grid(
-            columns: [GridSize.Auto, GridSize.Star()],
-            rows: [GridSize.Auto],
-            iconTile.Grid(column: 0),
-            statusBadge.HAlign(HorizontalAlignment.Right).Grid(column: 1)
-        ) with
-        {
-            ColumnSpacing = 8
-        })
-        .HAlign(HorizontalAlignment.Stretch);
+            .HAlign(HorizontalAlignment.Right)
+            .VAlign(VerticalAlignment.Center)
+            .IsHitTestVisible(false);
 
         var textBlock = VStack(4,
             BodyStrong(displayName)
                 .FontSize(15)
                 .TextTrimming(TextTrimming.CharacterEllipsis)
-                .ToolTip(displayName)
                 .Foreground(item.Unlocked ? Theme.PrimaryText : Theme.SecondaryText),
             Caption(displayDesc)
                 .TextWrapping(TextWrapping.WrapWholeWords)
@@ -540,7 +534,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         .Margin(0, 12, 0, 0)
         .VAlign(VerticalAlignment.Top);
 
-        Element footerBlock;
+        Element cardBody;
         string stateA11y;
         if (item.Unlocked)
         {
@@ -548,66 +542,91 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 ? L10n.T("已达成")
                 : L10n.F("达成于 {0}", item.UnlockedDateLabel);
             stateA11y = dateStr;
-            footerBlock = (Grid(
+            cardBody = (Grid(
                 columns: [GridSize.Star(), GridSize.Auto],
-                rows: [GridSize.Auto],
-                Caption(dateStr).Set(SetTabularNumerals).Foreground(Theme.TertiaryText).Grid(column: 0),
-                Caption(L10n.T(item.KindLabel)).Foreground(Theme.TertiaryText).Grid(column: 1)
-            ) with
+                rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+                iconTile.Grid(row: 0, column: 0, columnSpan: 2),
+                statusBadge.Grid(row: 0, column: 0, columnSpan: 2),
+                textBlock.Grid(row: 1, column: 0, columnSpan: 2),
+                Caption(dateStr)
+                    .Set(SetTabularNumerals)
+                    .Foreground(Theme.TertiaryText)
+                    .Margin(0, 12, 0, 0)
+                    .Grid(row: 2, column: 0),
+                Caption(L10n.T(item.KindLabel))
+                    .Foreground(Theme.TertiaryText)
+                    .HAlign(HorizontalAlignment.Right)
+                    .Margin(0, 12, 0, 0)
+                    .Grid(row: 2, column: 1)) with
             {
                 ColumnSpacing = 8
             })
-            .Margin(0, 12, 0, 0)
-            .HAlign(HorizontalAlignment.Stretch);
+            .MinHeight(112)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch);
         }
         else if (isSecret)
         {
             stateA11y = L10n.T("满足特定条件后自动揭晓");
-            footerBlock = Caption(L10n.T("满足特定条件后自动揭晓"))
-                .Foreground(Theme.TertiaryText)
-                .Margin(0, 12, 0, 0);
+            cardBody = Grid(
+                columns: [GridSize.Star()],
+                rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+                iconTile.Grid(row: 0, column: 0),
+                statusBadge.Grid(row: 0, column: 0),
+                textBlock.Grid(row: 1, column: 0),
+                Caption(L10n.T("满足特定条件后自动揭晓"))
+                    .Foreground(Theme.TertiaryText)
+                    .Margin(0, 12, 0, 0)
+                    .Grid(row: 2, column: 0))
+            .MinHeight(112)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch);
         }
         else if (item.Target > 1)
         {
             stateA11y = L10n.F("进度 {0} / {1}，{2}%", item.ProgressText, item.TargetText, item.Percent);
-            footerBlock = VStack(6,
-                BuildProgressBar(item.Fraction),
-                (Grid(
-                    columns: [GridSize.Star(), GridSize.Auto],
-                    rows: [GridSize.Auto],
-                    Caption($"{item.ProgressText} / {item.TargetText}")
-                        .Set(SetTabularNumerals)
-                        .Foreground(Theme.SecondaryText)
-                        .Grid(column: 0),
-                    Caption($"{item.Percent}%")
-                        .Set(SetTabularNumerals)
-                        .Foreground(Theme.TertiaryText)
-                        .Grid(column: 1)
-                ) with
-                {
-                    ColumnSpacing = 8
-                })
-            )
-            .Margin(0, 12, 0, 0)
-            .HAlign(HorizontalAlignment.Stretch);
+            cardBody = (Grid(
+                columns: [GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto, GridSize.Auto],
+                iconTile.Grid(row: 0, column: 0, columnSpan: 2),
+                statusBadge.Grid(row: 0, column: 0, columnSpan: 2),
+                textBlock.Grid(row: 1, column: 0, columnSpan: 2),
+                BuildProgressBar(item.Fraction)
+                    .Margin(0, 12, 0, 6)
+                    .Grid(row: 2, column: 0, columnSpan: 2),
+                Caption($"{item.ProgressText} / {item.TargetText}")
+                    .Set(SetTabularNumerals)
+                    .Foreground(Theme.SecondaryText)
+                    .Grid(row: 3, column: 0),
+                Caption($"{item.Percent}%")
+                    .Set(SetTabularNumerals)
+                    .Foreground(Theme.TertiaryText)
+                    .HAlign(HorizontalAlignment.Right)
+                    .Grid(row: 3, column: 1)) with
+            {
+                ColumnSpacing = 8
+            })
+            .MinHeight(112)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch);
         }
         else
         {
             stateA11y = L10n.T("尚未达成");
-            footerBlock = Caption(L10n.T("尚未达成"))
-                .Foreground(Theme.TertiaryText)
-                .Margin(0, 12, 0, 0);
-        }
-
-        var cardBody = Grid(
-            columns: [GridSize.Star()],
-            rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
-            topRow.Grid(row: 0),
-            textBlock.Grid(row: 1),
-            footerBlock.Grid(row: 2))
+            cardBody = Grid(
+                columns: [GridSize.Star()],
+                rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+                iconTile.Grid(row: 0, column: 0),
+                statusBadge.Grid(row: 0, column: 0),
+                textBlock.Grid(row: 1, column: 0),
+                Caption(L10n.T("尚未达成"))
+                    .Foreground(Theme.TertiaryText)
+                    .Margin(0, 12, 0, 0)
+                    .Grid(row: 2, column: 0))
             .MinHeight(112)
             .HAlign(HorizontalAlignment.Stretch)
             .VAlign(VerticalAlignment.Stretch);
+        }
 
         return UsageCharts.SwissCard(cardBody, padding: 16)
             .AutomationName(L10n.F("{0}，{1}，{2}", displayName, displayDesc, stateA11y))
@@ -634,6 +653,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
         {
             var fillStar = Math.Max(0.02, clamped);
             var restStar = Math.Max(0.001, 1.0 - fillStar);
+#pragma warning disable REACTOR_GRID_001 // 第 2 列仅作 Star 比例占位轨，无需额外挂载空 Border 节点
             fillView = Grid(
                 columns: [GridSize.Star(fillStar), GridSize.Star(restStar)],
                 rows: [GridSize.Auto],
@@ -642,18 +662,17 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                     .CornerRadius(2)
                     .Background(Theme.Accent)
                     .HAlign(HorizontalAlignment.Stretch)
-                    .Grid(column: 0),
-                Border(Empty())
-                    .Height(4)
-                    .Grid(column: 1)
+                    .Grid(column: 0)
             ).HAlign(HorizontalAlignment.Stretch);
+#pragma warning restore REACTOR_GRID_001
         }
 
         return Border(fillView)
             .Height(4)
             .CornerRadius(2)
             .Background(Theme.SubtleFill)
-            .HAlign(HorizontalAlignment.Stretch);
+            .HAlign(HorizontalAlignment.Stretch)
+            .IsHitTestVisible(false);
     }
 
     private static void SetTabularNumerals(TextBlock tb) =>

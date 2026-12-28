@@ -22,8 +22,13 @@ internal static class FluentThemeResources
     public const string CardHoverKey = "FluentCardHoverBrush";
     public const string CardPressedKey = "FluentCardPressedBrush";
     public const string SolidBackgroundKey = "FluentSolidBackgroundBrush";
+    public const string ElevatedSurfaceKey = "FluentElevatedSurfaceBrush";
+    public const string FlyoutStrokeKey = "FluentFlyoutStrokeBrush";
+    public const string TextPrimaryKey = "FluentTextPrimaryBrush";
+    public const string TextSecondaryKey = "FluentTextSecondaryBrush";
     public const string TextOnAccentKey = "FluentTextOnAccentBrush";
     public const string SystemCriticalKey = "FluentSystemCriticalBrush";
+    public const string TextOnCriticalKey = "FluentTextOnCriticalBrush";
     public const string KeyCapBackgroundKey = "FluentKeyCapBackgroundBrush";
     public const string KeyCapStrokeKey = "FluentKeyCapStrokeBrush";
     public const string NavContentBackgroundKey = "FluentNavContentBackgroundBrush";
@@ -37,8 +42,13 @@ internal static class FluentThemeResources
     public static readonly ThemeRef CardHover = Theme.Ref(CardHoverKey);
     public static readonly ThemeRef CardPressed = Theme.Ref(CardPressedKey);
     public static readonly ThemeRef SolidBackground = Theme.Ref(SolidBackgroundKey);
+    public static readonly ThemeRef ElevatedSurface = Theme.Ref(ElevatedSurfaceKey);
+    public static readonly ThemeRef FlyoutStroke = Theme.Ref(FlyoutStrokeKey);
+    public static readonly ThemeRef TextPrimary = Theme.Ref(TextPrimaryKey);
+    public static readonly ThemeRef TextSecondary = Theme.Ref(TextSecondaryKey);
     public static readonly ThemeRef TextOnAccent = Theme.Ref(TextOnAccentKey);
     public static readonly ThemeRef SystemCritical = Theme.Ref(SystemCriticalKey);
+    public static readonly ThemeRef TextOnCritical = Theme.Ref(TextOnCriticalKey);
     public static readonly ThemeRef KeyCapBackground = Theme.Ref(KeyCapBackgroundKey);
     public static readonly ThemeRef KeyCapStroke = Theme.Ref(KeyCapStrokeKey);
     public static readonly ThemeRef NavContentBackground = Theme.Ref(NavContentBackgroundKey);
@@ -216,7 +226,12 @@ internal static class FluentThemeResources
                 [CardHoverKey] = new SolidColorBrush(ColorHelper.FromArgb(0x80, 0xF9, 0xF9, 0xF9)),      // #80F9F9F9
                 [CardPressedKey] = new SolidColorBrush(ColorHelper.FromArgb(0x4D, 0xF9, 0xF9, 0xF9)),    // #4DF9F9F9
                 [SolidBackgroundKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xF3, 0xF3, 0xF3)),// #F3F3F3
+                [ElevatedSurfaceKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xFF, 0xFF, 0xFF)),// #FFFFFF
+                [FlyoutStrokeKey] = new SolidColorBrush(ColorHelper.FromArgb(0x0F, 0x00, 0x00, 0x00)),   // #0F000000
+                [TextPrimaryKey] = new SolidColorBrush(ColorHelper.FromArgb(0xE4, 0x00, 0x00, 0x00)),    // #E4000000
+                [TextSecondaryKey] = new SolidColorBrush(ColorHelper.FromArgb(0x9E, 0x00, 0x00, 0x00)),  // #9E000000
                 [SystemCriticalKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xC4, 0x2B, 0x1C)), // #C42B1C
+                [TextOnCriticalKey] = new SolidColorBrush(Colors.White),                                 // #FFFFFF
                 [KeyCapBackgroundKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xFF, 0xFF, 0xFF)), // #FFFFFF
                 [KeyCapStrokeKey] = new SolidColorBrush(ColorHelper.FromArgb(0x24, 0x00, 0x00, 0x00)),   // #24000000
                 [NavContentBackgroundKey] = new SolidColorBrush(Colors.Transparent),
@@ -235,7 +250,12 @@ internal static class FluentThemeResources
                 [CardHoverKey] = new SolidColorBrush(ColorHelper.FromArgb(0x15, 0xFF, 0xFF, 0xFF)),      // #15FFFFFF
                 [CardPressedKey] = new SolidColorBrush(ColorHelper.FromArgb(0x0A, 0xFF, 0xFF, 0xFF)),    // #0AFFFFFF
                 [SolidBackgroundKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x20, 0x20, 0x20)),// #202020
+                [ElevatedSurfaceKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x2C, 0x2C, 0x2C)),// #2C2C2C
+                [FlyoutStrokeKey] = new SolidColorBrush(ColorHelper.FromArgb(0x33, 0x00, 0x00, 0x00)),   // #33000000
+                [TextPrimaryKey] = new SolidColorBrush(Colors.White),                                    // #FFFFFFFF
+                [TextSecondaryKey] = new SolidColorBrush(ColorHelper.FromArgb(0xC5, 0xFF, 0xFF, 0xFF)),  // #C5FFFFFF
                 [SystemCriticalKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xFF, 0x99, 0xA4)), // #FF99A4
+                [TextOnCriticalKey] = new SolidColorBrush(Colors.Black),                                 // #FF000000
                 [KeyCapBackgroundKey] = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0x31, 0x31, 0x31)), // #313131
                 [KeyCapStrokeKey] = new SolidColorBrush(ColorHelper.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),   // #28FFFFFF
                 [NavContentBackgroundKey] = new SolidColorBrush(Colors.Transparent),
@@ -254,16 +274,23 @@ internal static class FluentThemeResources
 
             // 高对比度字典使用全新 SolidColorBrush 实例（严格遵循系统高对比度色，不覆盖强调色语义画刷）
             var hcWindow = ResolveColor(res, "SystemColorWindowColor", "SystemColorWindowColorBrush", Colors.Black);
+            var hcWindowText = ResolveColor(res, "SystemColorWindowTextColor", "SystemColorWindowTextColorBrush", Colors.White);
             var hcHighlight = ResolveColor(res, "SystemColorHighlightColor", "SystemColorHighlightColorBrush", Colors.Yellow);
+            var hcHighlightText = ResolveColor(res, "SystemColorHighlightTextColor", "SystemColorHighlightTextColorBrush", Colors.Black);
             var hc = new ResourceDictionary
             {
                 [CardBackgroundKey] = new SolidColorBrush(hcWindow),
-                [CardStrokeKey] = new SolidColorBrush(ResolveColor(res, "SystemColorWindowTextColor", "SystemColorWindowTextColorBrush", Colors.White)),
+                [CardStrokeKey] = new SolidColorBrush(hcWindowText),
                 [CardHoverKey] = new SolidColorBrush(hcHighlight),
                 [CardPressedKey] = new SolidColorBrush(hcHighlight),
                 [SolidBackgroundKey] = new SolidColorBrush(hcWindow),
-                [TextOnAccentKey] = new SolidColorBrush(ResolveColor(res, "SystemColorHighlightTextColor", "SystemColorHighlightTextColorBrush", Colors.Black)),
+                [ElevatedSurfaceKey] = new SolidColorBrush(hcWindow),
+                [FlyoutStrokeKey] = new SolidColorBrush(hcWindowText),
+                [TextPrimaryKey] = new SolidColorBrush(hcWindowText),
+                [TextSecondaryKey] = new SolidColorBrush(hcWindowText),
+                [TextOnAccentKey] = new SolidColorBrush(hcHighlightText),
                 [SystemCriticalKey] = new SolidColorBrush(ResolveColor(res, "SystemColorHotlightColor", "SystemColorHotlightColorBrush", Colors.Yellow)),
+                [TextOnCriticalKey] = new SolidColorBrush(hcHighlightText),
                 [KeyCapBackgroundKey] = new SolidColorBrush(ResolveColor(res, "SystemColorButtonFaceColor", "SystemColorButtonFaceColorBrush", Colors.Black)),
                 [KeyCapStrokeKey] = new SolidColorBrush(ResolveColor(res, "SystemColorButtonTextColor", "SystemColorButtonTextColorBrush", Colors.White)),
                 [NavContentBackgroundKey] = new SolidColorBrush(hcWindow),

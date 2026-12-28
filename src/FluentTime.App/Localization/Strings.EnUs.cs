@@ -886,5 +886,11 @@ internal static class StringsEnUs
             ["选择自定义主题色"] = "Choose a custom accent color",
             ["设置 · 窗口背景材质"] = "Settings · Window backdrop",
             ["设置 · 主题色"] = "Settings · Accent color",
+            ["JIS 日文键盘"] = "JIS Japanese",
+            ["半角/全角"] = "Half/Full-width",
+            ["Caps Lock / 英数"] = "Caps Lock (Eisu)",
+            ["无转换"] = "NonConvert",
+            ["转换"] = "Convert",
+            ["平假名/片假名"] = "Hiragana / Katakana",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 }

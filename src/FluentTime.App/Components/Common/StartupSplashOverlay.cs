@@ -1,30 +1,27 @@
 using System;
-using System.Diagnostics;
-using System.Globalization;
+using System.Collections.Generic;
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.Graphics.Canvas.Geometry;
-using Microsoft.Graphics.Canvas.Text;
-using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.Graphics.Canvas.UI.Composition;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
-using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
-using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
-using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 using Microsoft.UI.Reactor;
-using Microsoft.UI.Reactor.Advanced;
 using Microsoft.UI.Reactor.Core;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Windows.Foundation;
+using Microsoft.Graphics.DirectX;
 using Windows.System;
 using Windows.UI;
 using FluentTime.App.Localization;
-using static Microsoft.UI.Reactor.Advanced.Factories;
+using FluentTime.App.Styling;
+using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
+using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 using static Microsoft.UI.Reactor.Factories;
 
 namespace FluentTime.App.Components.Common;
@@ -34,35 +31,64 @@ internal sealed record StartupSplashProps(
     bool IsHighContrast,
     bool IsShellMounted,
     Action OnPrepareShell,
+    Action OnBeginReveal,
     Action OnCompleted);
 
 /// <summary>
-/// FluentTime 原生硬件加速启动动画叠层（Plan A · 灵动快启动，~1.0s 独立 DirectX SwapChain 满帧播完）。
+/// FluentTime 极简纯图标启动动画（纯 DirectComposition LayerVisual + 原生硬件圆角裁切，零 SwapChainPanel / 零方框残影 / 零冗余文字）。
 /// <para>
-/// 核心架构（借鉴 Outlook 轻量首屏 + Windows 11 原生独立合成管线）：
-/// 1. <b>独立 Win2DAnimatedCanvas 游戏线程</b>：脱离 UI 线程，按显示器原生刷新率（60/120/144Hz）1:1 推送 DXGI 帧，彻底杜绝 <c>CanvasControl.Invalidate()</c> 半频掉帧。
-/// 2. <b>首帧上屏起表 + 步长钳制</b>：首次真实 <c>OnDraw</c> 后才记 <c>t = 0</c>，单帧步长钳制 ≤ 33.3ms，绝不因冷启动吞掉前半段。
-/// 3. <b>持久 Z-Order 护栏 + 错峰挂载主页</b>：终帧 <c>p = 1.0</c> 绘制确认后，在 <c>ZIndex = 100</c> 的开屏幕布之后挂载已命中缓存的主页，待主页完成首帧布局且停稳 120ms 后，再执行 220ms DirectComposition 柔和淡出揭幕。
-/// 4. <b>全静态层 GPU 离屏预烘焙</b>：GaussianBlurEffect 折射与三层阴影按设备 DPI 仅烘焙一次，逐帧仅纹理合成 + 轻量矢量绘制（&lt; 0.3ms/帧）。
+/// 支持任意窗口尺寸（最小窗口、默认中窗、最大化及高分屏全屏）的响应式黄金比例缩放与内容区光学重心校准：
+/// 1. 按窗口宽高动态计算图标基准尺寸（<c>168–288 DIP</c>，可见主体高度瞄准窗口高度的 <c>~21%</c>，并在超大屏柔和钳制）；
+/// 2. 外层 <c>ScaleHostVisual</c> 监听窗口 <c>SizeChanged</c> 实时同步 GPU 缩放与光学居中，兼容持久化最大化恢复；
+/// 3. 全部语义图层一次性高清晰度光栅化到 Premultiplied Alpha 的 <c>CompositionDrawingSurface</c>，由 Windows DWM 合成线程零 CPU 满帧播放。
 /// </para>
 /// </summary>
 internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
 {
-    private const float CanvasDipWidth = 260f;
-    private const float CanvasDipHeight = 276f;
-    private const float IconDipSize = 168f;
-    private const float IconOriginX = (CanvasDipWidth - IconDipSize) * 0.5f;
-    private const float IconOriginY = 30f;
+    // 响应式黄金比例参数：
+    // FluentTime 图标在 1024 坐标系内有效包围盒为 x=62..958 (宽 896, 87.5%)、y=148..852 (高 704, 68.75%)
+    private const float MinIconDipSize = 168f;
+    private const float MaxIconDipSize = 288f;
+    private const float CanvasToIconRatio = 1.45f;
     private const float VectorExtent = 1024f;
-    private const float Scale = IconDipSize / VectorExtent;
-    private const float WordmarkBaseY = IconOriginY + (852f * Scale) + 22f;
+    private const float OpticalShiftX = 2f;        // 62..958 中心 510 -> 512
+    private const float OpticalShiftY = 12f;       // 148..852 中心 500 -> 512
+    private const float TitleBarOpticalDropDip = 16f; // 对齐 48 DIP Tall 标题栏下方内容区光学中心
 
-    // 方案 A · 灵动快启动：680ms 展开 + ≥120ms 终帧落稳 + 220ms 合成器淡出 ≈ 1.02s
+    // 方案 A · 灵动快启动：680ms 展开 + 120ms 稳态落定 + 220ms 柔和浮散揭幕 ≈ 1.02s
     private const double RevealDurationMs = 680.0;
+    private const double PrepareShellDelayMs = 240.0;
     private const double SettleHoldMs = 120.0;
-    private const double ShellWaitSafetyCapMs = 650.0;
+    private const double ShellWaitSafetyCapMs = 600.0;
     private const int ExitDurationMs = 220;
-    private const double MaxFrameDeltaMs = 33.333;
+
+    private readonly struct SplashMetrics
+    {
+        public readonly float IconDip;
+        public readonly float CanvasDip;
+        public readonly float IconInsetDip;
+        public readonly float Scale;
+
+        public SplashMetrics(float iconDip)
+        {
+            IconDip = iconDip;
+            CanvasDip = MathF.Ceiling(iconDip * CanvasToIconRatio);
+            IconInsetDip = (CanvasDip - IconDip) * 0.5f;
+            Scale = IconDip / VectorExtent;
+        }
+
+        public Vector2 ToDipPoint(float x, float y) =>
+            new(IconInsetDip + (x + OpticalShiftX) * Scale, IconInsetDip + (y + OpticalShiftY) * Scale);
+
+        public Vector3 ToDipCenter(float x, float y) =>
+            new(IconInsetDip + (x + OpticalShiftX) * Scale, IconInsetDip + (y + OpticalShiftY) * Scale, 0f);
+
+        public Rect ToDipRect(float x, float y, float w, float h) =>
+            new(IconInsetDip + (x + OpticalShiftX) * Scale, IconInsetDip + (y + OpticalShiftY) * Scale, w * Scale, h * Scale);
+
+        public Vector3 DipOffset(float tx, float ty) =>
+            new(tx * Scale, ty * Scale, 0f);
+    }
 
     private static readonly CanvasGradientStop[] BackWinStops =
     [
@@ -100,10 +126,16 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
         new() { Position = 1.00f, Color = Hex(77, 0xCB, 0xDC, 0xEF) },
     ];
 
-    private static readonly CanvasGradientStop[] GlassRimStops =
+    private static readonly CanvasGradientStop[] GlassRimLightStops =
     [
         new() { Position = 0.00f, Color = Hex(66, 0xFF, 0xFF, 0xFF) },
         new() { Position = 1.00f, Color = Hex(46, 0xB8, 0xCA, 0xE0) },
+    ];
+
+    private static readonly CanvasGradientStop[] GlassRimDarkStops =
+    [
+        new() { Position = 0.00f, Color = Hex(44, 0xFF, 0xFF, 0xFF) },
+        new() { Position = 1.00f, Color = Hex(24, 0xB8, 0xCA, 0xE0) },
     ];
 
     private static readonly CanvasGradientStop[] Bar1Stops =
@@ -143,88 +175,55 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
         new() { Position = 1.00f, Color = Hex(8, 0xFF, 0xFF, 0xFF) },
     ];
 
-    /// <summary>
-    /// 按当前 CanvasDevice + DPI + 主题预烘焙的离屏 GPU 静态资源（仅游戏线程访问）。
-    /// </summary>
-    private sealed class BakedGpuLayers : IDisposable
+    private sealed class CompositionScene : IDisposable
     {
-        public CanvasDevice Device = null!;
-        public float Dpi;
-        public bool IsDark;
-        public bool IsHighContrast;
+        public ContainerVisual ScaleHostVisual = null!;
+        public ContainerVisual RootVisual = null!;
+        public SplashMetrics Metrics;
+        public readonly List<IDisposable> Owned = new(44);
 
-        public CanvasGeometry BackWinClip = null!;
-        public CanvasGeometry FrontWinClip = null!;
-        public CanvasGeometry BarsBaselineClip = null!;
-        public CanvasStrokeStyle RoundStroke = null!;
-        public CanvasTextFormat WordmarkFormat = null!;
-
-        public CanvasRenderTarget? BackShadow;
-        public CanvasRenderTarget? FrontShadow;
-        public CanvasRenderTarget? AcrylicBleed;
-        public CanvasRenderTarget? ClockDiscAndShadow;
-
-        public bool Matches(CanvasDevice device, float dpi, bool isDark, bool isHighContrast) =>
-            ReferenceEquals(Device, device)
-            && MathF.Abs(Dpi - dpi) < 0.5f
-            && IsDark == isDark
-            && IsHighContrast == isHighContrast;
+        public T Track<T>(T obj) where T : IDisposable
+        {
+            Owned.Add(obj);
+            return obj;
+        }
 
         public void Dispose()
         {
-            BackShadow?.Dispose();
-            FrontShadow?.Dispose();
-            AcrylicBleed?.Dispose();
-            ClockDiscAndShadow?.Dispose();
-            BackWinClip?.Dispose();
-            FrontWinClip?.Dispose();
-            BarsBaselineClip?.Dispose();
-            RoundStroke?.Dispose();
-            WordmarkFormat?.Dispose();
+            for (var i = Owned.Count - 1; i >= 0; i--)
+            {
+                try { Owned[i].Dispose(); } catch { }
+            }
+            Owned.Clear();
         }
     }
 
     private sealed class SplashRuntime
     {
-        public readonly object CacheLock = new();
-
-        // 跨线程共享快照（UI 线程写配置、Win2D 游戏线程读）
-        public volatile bool IsDark;
-        public volatile bool IsHighContrast;
-        public volatile bool ShellReadyForReveal;
-        public volatile bool Disposed;
-        public volatile bool ExitDispatched;
-        public volatile bool FirstDrawSeen;
-        public volatile bool FinalFrameDrawn;
-        public volatile bool ShellPrepareDispatched;
-        public volatile uint WordmarkArgb = PackArgb(0xE4, 0x00, 0x00, 0x00);
-
-        // 游戏线程独占计时状态
-        public long LastUpdateTimestamp;
-        public double AnimElapsedMs;
-        public double HoldElapsedMs;
-        public float Progress;
-
-        // UI 线程引用
-        public DispatcherQueue? UiDispatcher;
-        public Grid? RootGrid;
-        public CanvasAnimatedControl? AnimatedCanvas;
+        public bool Started;
+        public bool ShellPrepareDispatched;
+        public bool ShellPaintScheduled;
+        public bool ShellReadyForReveal;
+        public bool RevealAndHoldDone;
         public bool Exiting;
         public bool Completed;
-        public bool ShellPaintScheduled;
-        public Microsoft.UI.Dispatching.DispatcherQueueTimer? ExitFallbackTimer;
+        public bool Disposed;
+        public bool IsDark;
+        public bool IsHighContrast;
+        public Grid? RootGrid;
+        public Border? VisualHost;
+        public SizeChangedEventHandler? SizeChangedHandler;
+        public CompositionScene? Scene;
+        public DispatcherQueue? UiDispatcher;
+        public DispatcherQueueTimer? PrepareShellTimer;
+        public DispatcherQueueTimer? HoldDoneTimer;
+        public DispatcherQueueTimer? ShellSafetyTimer;
+        public DispatcherQueueTimer? ExitFallbackTimer;
         public Action? OnPrepareShell;
+        public Action? OnBeginReveal;
         public Action? OnCompleted;
-        public BakedGpuLayers? Cache;
-
 #if DEBUG
-        public double? DebugFreezeMs;
-        public string? DebugDumpPath;
-        public bool DebugDumpDone;
-        public bool DebugTrace;
-        public long MountTimestamp;
-        public int UpdateCount;
-        public int DrawCount;
+        public bool DebugFreezeEnd;
 #endif
     }
 
@@ -242,13 +241,12 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
 
         runtime.IsDark = Props.IsDark;
         runtime.IsHighContrast = Props.IsHighContrast;
-        var wmColor = ResolveWordmarkColor(Props.IsDark, Props.IsHighContrast);
-        runtime.WordmarkArgb = PackArgb(wmColor.A, wmColor.R, wmColor.G, wmColor.B);
         runtime.OnPrepareShell = Props.OnPrepareShell;
+        runtime.OnBeginReveal = Props.OnBeginReveal;
         runtime.OnCompleted = Props.OnCompleted;
         runtime.UiDispatcher ??= DispatcherQueue.GetForCurrentThread();
 
-        // 主页在幕后挂载后，等当前 UI 帧提交完成后立刻通知游戏线程允许淡出揭幕
+        // 主页在幕后完成挂载后，等本帧布局提交即就绪；若终帧静置也已满 120ms，立刻同步柔和交接
         if (Props.IsShellMounted && !runtime.ShellPaintScheduled)
         {
             runtime.ShellPaintScheduled = true;
@@ -257,22 +255,15 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
             {
                 dq.TryEnqueue(DispatcherQueuePriority.Normal, () =>
                 {
-                    if (!runtime.Disposed)
-                    {
-                        runtime.ShellReadyForReveal = true;
-#if DEBUG
-                        if (runtime.DebugTrace)
-                        {
-                            var wall = (Stopwatch.GetTimestamp() - runtime.MountTimestamp) * 1000.0 / Stopwatch.Frequency;
-                            Console.Error.WriteLine($"[SplashTrace] ShellReadyForReveal=True @ wall={wall:F1}ms hold={runtime.HoldElapsedMs:F1}ms");
-                        }
-#endif
-                    }
+                    if (runtime.Disposed) return;
+                    runtime.ShellReadyForReveal = true;
+                    TryStartExit(runtime);
                 });
             }
             else
             {
                 runtime.ShellReadyForReveal = true;
+                TryStartExit(runtime);
             }
         }
 
@@ -281,108 +272,92 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
             var rt = runtimeRef.Current;
             if (rt is null) return () => { };
             rt.Disposed = false;
-            rt.UiDispatcher ??= DispatcherQueue.GetForCurrentThread();
-#if DEBUG
-            rt.MountTimestamp = Stopwatch.GetTimestamp();
-#endif
-            return () =>
-            {
-                rt.Disposed = true;
-                StopFallbackTimer(rt);
-                PauseAnimatedCanvas(rt);
-                DisposeCache(rt);
-            };
+            return () => CleanupRuntime(rt);
         });
 
         void RequestSkip()
         {
             var rt = runtimeRef.Current;
             if (rt is null || rt.Disposed || rt.Exiting || rt.Completed) return;
-            if (!rt.ShellPrepareDispatched)
-            {
-                rt.ShellPrepareDispatched = true;
-                rt.OnPrepareShell?.Invoke();
-            }
-            rt.ExitDispatched = true;
+            EnsureShellPrepared(rt);
             BeginExitTransition(rt);
         }
 
-        var animatedLogo = (Win2DAnimatedCanvas(
-            onUpdate: static (args, stateObj) =>
-            {
-                if (stateObj is SplashRuntime rt)
-                {
-                    StepAnimationOnGameThread(rt);
-                }
-            },
-            onDraw: static (session, args, stateObj) =>
-            {
-                if (stateObj is not SplashRuntime rt || rt.Disposed) return;
-
-                rt.FirstDrawSeen = true;
-                var p = rt.Progress;
-                DrawAnimatedSplash(session, rt, p);
-                if (p >= 0.999f)
-                {
-                    rt.FinalFrameDrawn = true;
-                }
-#if DEBUG
-                rt.DrawCount++;
-                if (!rt.DebugDumpDone && !string.IsNullOrEmpty(rt.DebugDumpPath) && rt.DebugFreezeMs is not null)
-                {
-                    rt.DebugDumpDone = true;
-                    DumpDebugCanvasFrame(session.Device, session.Dpi, rt, p, rt.DebugDumpPath);
-                }
-#endif
-            },
-            drawState: runtime,
-            isPaused: false) with
-        {
-            ClearColor = Colors.Transparent,
-            UseSharedDevice = true,
-            TargetElapsedTime = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 120),
-            Setters =
-            [
-                ctrl =>
-                {
-                    ctrl.IsFixedTimeStep = true;
-                    if (runtimeRef.Current is { } rt)
-                    {
-                        rt.AnimatedCanvas = ctrl;
-                        rt.UiDispatcher ??= ctrl.DispatcherQueue;
-                    }
-                }
-            ]
-        })
-        .Size(CanvasDipWidth, CanvasDipHeight)
-        .HAlign(HorizontalAlignment.Center)
-        .VAlign(VerticalAlignment.Center)
-        .Margin(0, 0, 0, 12)
-        .OnUnmount(fe =>
-        {
-            if (fe is CanvasAnimatedControl ctrl)
-            {
-                try { ctrl.Paused = true; } catch { }
-            }
-            if (runtimeRef.Current is { } rt)
-            {
-                rt.AnimatedCanvas = null;
-                DisposeCache(rt);
-            }
-        })
-        .AccessibilityHidden();
-
-        var backdropRef = Props.IsHighContrast
-            ? Theme.Ref("SystemColorWindowColorBrush")
-            : Theme.Ref("SolidBackgroundFillColorBaseBrush");
-
-        return Grid(
-                columns: [GridSize.Star()],
-                rows: [GridSize.Star()],
-                animatedLogo)
-            .Background(backdropRef)
+        // 铺满整窗的透明 DirectComposition 宿主：由 ScaleHostVisual 通过 GPU Offset/Scale 实现亚像素光学居中与全屏自适应，
+        // 避免固定尺寸裁切或 Reactor 重渲染覆盖 Width/Height
+        var visualHost = Border(Empty())
             .HAlign(HorizontalAlignment.Stretch)
             .VAlign(VerticalAlignment.Stretch)
+            .Background(FluentThemeResources.SubtleTransparent)
+            .Set(border =>
+            {
+                var rt = runtimeRef.Current;
+                if (rt is null || rt.Disposed) return;
+                rt.VisualHost = border;
+                rt.UiDispatcher ??= border.DispatcherQueue;
+
+                if (rt.SizeChangedHandler is null)
+                {
+                    rt.SizeChangedHandler = (_, args) => UpdateResponsiveLayout(rt, args.NewSize.Width, args.NewSize.Height);
+                    border.SizeChanged += rt.SizeChangedHandler;
+                }
+
+                if (!rt.Started)
+                {
+                    rt.Started = true;
+                    // 等 Border 完成首帧挂载拿到准确窗口尺寸与 XamlRoot DPI 后再构建并启动 DWM 动画
+                    if (border.IsLoaded)
+                    {
+                        StartDirectCompositionSplash(rt, border);
+                    }
+                    else
+                    {
+                        void OnLoaded(object sender, RoutedEventArgs e)
+                        {
+                            border.Loaded -= OnLoaded;
+                            if (!rt.Disposed && ReferenceEquals(rt.VisualHost, border))
+                            {
+                                StartDirectCompositionSplash(rt, border);
+                            }
+                        }
+                        border.Loaded += OnLoaded;
+                    }
+                }
+            })
+            .OnUnmount(fe =>
+            {
+                if (runtimeRef.Current is { } rt)
+                {
+                    if (fe is Border b && rt.SizeChangedHandler is not null)
+                    {
+                        try { b.SizeChanged -= rt.SizeChangedHandler; } catch { }
+                        rt.SizeChangedHandler = null;
+                    }
+                    if (fe is UIElement el)
+                    {
+                        try { ElementCompositionPreview.SetElementChildVisual(el, null); } catch { }
+                    }
+                    rt.VisualHost = null;
+                    DisposeScene(rt);
+                }
+                else if (fe is UIElement el)
+                {
+                    try { ElementCompositionPreview.SetElementChildVisual(el, null); } catch { }
+                }
+            })
+            .AccessibilityHidden();
+
+        // 非高对比度下完全透明，直接透出 MainShell 根容器托管的深/浅色原生材质（Mica / Mica Alt / Acrylic / 无材质纯色），
+        // 避免 WinUI 内置 SolidBackgroundFillColorBaseBrush 在“系统浅色+应用深色”下回退浅色导致露馅
+        var rootGrid = Grid(
+                columns: [GridSize.Star()],
+                rows: [GridSize.Star()],
+                visualHost)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch)
+            .Background(Props.IsHighContrast
+                ? Theme.Ref("SystemColorWindowColorBrush")
+                : FluentThemeResources.SubtleTransparent)
             .OnPointerPressed((_, _) => RequestSkip())
             .OnKeyDown((_, e) =>
             {
@@ -402,189 +377,155 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
                     rt.UiDispatcher ??= grid.DispatcherQueue;
                 }
             })
-            .OnUnmount(fe =>
+            .OnUnmount(_ =>
             {
                 if (runtimeRef.Current is { } rt)
                 {
                     rt.RootGrid = null;
-                    StopFallbackTimer(rt);
-                    PauseAnimatedCanvas(rt);
-                    DisposeCache(rt);
-                }
-                if (fe is UIElement el)
-                {
-                    try
-                    {
-                        var v = ElementCompositionPreview.GetElementVisual(el);
-                        v.StopAnimation("Opacity");
-                        v.StopAnimation("Scale");
-                    }
-                    catch { }
+                    CleanupRuntime(rt);
                 }
             })
             .AutomationName(L10n.T("FluentTime 启动动画"));
+
+        return rootGrid;
     }
 
     private static SplashRuntime CreateRuntime()
     {
         var rt = new SplashRuntime();
 #if DEBUG
-        rt.DebugTrace = string.Equals(
-            Environment.GetEnvironmentVariable("FLUENTTIME_SPLASH_TRACE")?.Trim(),
-            "1",
-            StringComparison.Ordinal);
-        rt.DebugDumpPath = Environment.GetEnvironmentVariable("FLUENTTIME_SPLASH_DUMP_RAW")?.Trim();
-        var freezeRaw = Environment.GetEnvironmentVariable("FLUENTTIME_SPLASH_FREEZE_MS");
-        if (!string.IsNullOrWhiteSpace(freezeRaw)
-            && double.TryParse(freezeRaw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var freezeMs)
-            && freezeMs >= 0)
-        {
-            rt.DebugFreezeMs = freezeMs;
-            rt.Progress = Math.Clamp((float)(freezeMs / RevealDurationMs), 0f, 1f);
-        }
+        var freezeRaw = Environment.GetEnvironmentVariable("FLUENTTIME_SPLASH_FREEZE_END")?.Trim();
+        rt.DebugFreezeEnd = string.Equals(freezeRaw, "1", StringComparison.Ordinal);
 #endif
         return rt;
     }
 
-    private static Color ResolveWordmarkColor(bool isDark, bool isHighContrast)
+    private static float ComputeTargetIconDip(double hostWidth, double hostHeight)
     {
-        if (isHighContrast)
+        var w = hostWidth > 100.0 ? hostWidth : 1120.0;
+        var h = hostHeight > 100.0 ? hostHeight : 740.0;
+        // 有效主体高 = IconDip * 0.6875，宽 = IconDip * 0.875：
+        // 目标高度占比 ~21%（h * 0.21 / 0.6875 ≈ h * 0.3055），宽占比上限 ~22.3%（w * 0.255）
+        var byHeight = h * 0.3055;
+        var byWidth = w * 0.255;
+        return (float)Math.Clamp(Math.Min(byHeight, byWidth), MinIconDipSize, MaxIconDipSize);
+    }
+
+    private static (double Width, double Height) ResolveHostSize(SplashRuntime rt, Border host)
+    {
+        if (host.ActualWidth > 100.0 && host.ActualHeight > 100.0)
         {
-            try
+            return (host.ActualWidth, host.ActualHeight);
+        }
+        if (rt.RootGrid is { } g && g.ActualWidth > 100.0 && g.ActualHeight > 100.0)
+        {
+            return (g.ActualWidth, g.ActualHeight);
+        }
+        if (host.XamlRoot is { } xr && xr.Size.Width > 100.0 && xr.Size.Height > 100.0)
+        {
+            return (xr.Size.Width, xr.Size.Height);
+        }
+        return (1120.0, 740.0);
+    }
+
+    private static void UpdateResponsiveLayout(SplashRuntime rt, double hostWidth, double hostHeight)
+    {
+        if (rt.Disposed || rt.Scene is not { } scene) return;
+        if (hostWidth <= 100.0 || hostHeight <= 100.0) return;
+
+        var targetIconDip = ComputeTargetIconDip(hostWidth, hostHeight);
+        var scaleRatio = targetIconDip / scene.Metrics.IconDip;
+        var canvasDip = scene.Metrics.CanvasDip;
+
+        // 水平精确居中；垂直方向补偿 Tall 标题栏高度，落于内容区光学正中
+        var offsetX = ((float)hostWidth - canvasDip) * 0.5f;
+        var offsetY = ((float)hostHeight - canvasDip) * 0.5f + TitleBarOpticalDropDip;
+
+        scene.ScaleHostVisual.Offset = new Vector3(offsetX, offsetY, 0f);
+        scene.ScaleHostVisual.Scale = new Vector3(scaleRatio, scaleRatio, 1f);
+    }
+
+    private static void StartDirectCompositionSplash(SplashRuntime rt, Border host)
+    {
+        if (rt.Disposed || rt.Completed) return;
+        try
+        {
+            var hostVisual = ElementCompositionPreview.GetElementVisual(host);
+            var compositor = hostVisual.Compositor;
+            var rasterScale = (float)Math.Clamp(host.XamlRoot?.RasterizationScale ?? 1.0, 1.0, 3.0);
+            var (hostW, hostH) = ResolveHostSize(rt, host);
+            var initialIconDip = ComputeTargetIconDip(hostW, hostH);
+            var metrics = new SplashMetrics(initialIconDip);
+
+            // 若开屏首帧后立刻从普通窗口持久化恢复为最大化，保持按上限尺寸的超采样清晰度，放大绝不发虚
+            var oversample = MathF.Max(1f, MaxIconDipSize / initialIconDip);
+            var dpi = 96f * MathF.Min(rasterScale * oversample, 3.5f);
+
+            var scene = BuildCompositionScene(compositor, dpi, metrics, rt.IsDark, rt.IsHighContrast);
+            rt.Scene = scene;
+            UpdateResponsiveLayout(rt, hostW, hostH);
+
+#if DEBUG
+            if (rt.DebugFreezeEnd)
             {
-                if (Application.Current?.Resources.TryGetValue("SystemColorWindowTextColor", out var cObj) == true
-                    && cObj is Color hcColor)
+                ElementCompositionPreview.SetElementChildVisual(host, scene.ScaleHostVisual);
+                return;
+            }
+#endif
+
+            // 先绑定首帧初始态与全部 DWM 关键帧动画，再挂载到可视树，杜绝首帧闪现静态完成态
+            ScheduleChoreography(compositor, scene);
+            ElementCompositionPreview.SetElementChildVisual(host, scene.ScaleHostVisual);
+
+            var dq = host.DispatcherQueue ?? rt.UiDispatcher;
+            if (dq is not null)
+            {
+                // 240ms 时后台数据已预热完毕，在 DWM 独立播动画的同时静默挂载底层 MainShell（Opacity = 0）
+                rt.PrepareShellTimer = StartOneShot(dq, PrepareShellDelayMs, () => EnsureShellPrepared(rt));
+
+                // 680ms 动效 + 120ms 终帧落稳后，若主页已就绪立即同步柔和交接
+                rt.HoldDoneTimer = StartOneShot(dq, RevealDurationMs + SettleHoldMs, () =>
                 {
-                    return hcColor;
-                }
-            }
-            catch { }
-            return isDark ? Colors.White : Colors.Black;
-        }
+                    rt.RevealAndHoldDone = true;
+                    EnsureShellPrepared(rt);
+                    TryStartExit(rt);
+                });
 
-        // Fluent 2 TextFillColorPrimary: Light #E4000000 / Dark #FFFFFFFF
-        return isDark ? Colors.White : Hex(0xE4, 0x00, 0x00, 0x00);
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // Win2D 游戏线程状态机（纯数值演算，零 WinUI 控件访问）
-    // ──────────────────────────────────────────────────────────────────────────
-
-    private static void StepAnimationOnGameThread(SplashRuntime rt)
-    {
-        if (rt.Disposed || rt.ExitDispatched) return;
-
-#if DEBUG
-        if (rt.DebugFreezeMs is { } frozen)
-        {
-            rt.Progress = Math.Clamp((float)(frozen / RevealDurationMs), 0f, 1f);
-            return;
-        }
-#endif
-
-        // 严格等待首次真实 OnDraw 上屏后再起表，杜绝冷启动吞掉前半段动作
-        if (!rt.FirstDrawSeen) return;
-
-        var now = Stopwatch.GetTimestamp();
-        double dtMs;
-        if (rt.LastUpdateTimestamp == 0)
-        {
-            rt.LastUpdateTimestamp = now;
-            dtMs = 0.0;
-        }
-        else
-        {
-            var rawDt = (now - rt.LastUpdateTimestamp) * 1000.0 / Stopwatch.Frequency;
-            rt.LastUpdateTimestamp = now;
-            dtMs = Math.Clamp(rawDt, 0.0, MaxFrameDeltaMs);
-        }
-
-#if DEBUG
-        rt.UpdateCount++;
-#endif
-
-        if (rt.AnimElapsedMs < RevealDurationMs)
-        {
-            rt.AnimElapsedMs = Math.Min(RevealDurationMs, rt.AnimElapsedMs + dtMs);
-            rt.Progress = (float)(rt.AnimElapsedMs / RevealDurationMs);
-
-            // p >= 0.40 起由独立游戏线程继续 120fps 顺滑播完，同时让 UI 线程于 ZIndex=100 幕布后并行挂载已命中缓存的主页
-            if (rt.Progress >= 0.40f && !rt.ShellPrepareDispatched)
-            {
-                rt.ShellPrepareDispatched = true;
-                DispatchToUi(rt, static state => state.OnPrepareShell?.Invoke());
-            }
-
-#if DEBUG
-            if (rt.DebugTrace && (rt.UpdateCount <= 5 || rt.UpdateCount % 15 == 0 || rt.Progress >= 1f))
-            {
-                Console.Error.WriteLine($"[SplashTrace] Upd #{rt.UpdateCount} anim={rt.AnimElapsedMs:F1}ms p={rt.Progress:F3} draws={rt.DrawCount}");
-            }
-#endif
-            return;
-        }
-
-        rt.Progress = 1f;
-        if (!rt.FinalFrameDrawn) return;
-
-        // 兜底确保主页已挂载
-        if (!rt.ShellPrepareDispatched)
-        {
-            rt.ShellPrepareDispatched = true;
-            DispatchToUi(rt, static state => state.OnPrepareShell?.Invoke());
-        }
-
-        rt.HoldElapsedMs += dtMs;
-        var readyToExit = (rt.HoldElapsedMs >= SettleHoldMs && rt.ShellReadyForReveal)
-                       || rt.HoldElapsedMs >= ShellWaitSafetyCapMs;
-
-        if (readyToExit && !rt.ExitDispatched)
-        {
-            rt.ExitDispatched = true;
-#if DEBUG
-            if (rt.DebugTrace)
-            {
-                var wall = (Stopwatch.GetTimestamp() - rt.MountTimestamp) * 1000.0 / Stopwatch.Frequency;
-                Console.Error.WriteLine($"[SplashTrace] Exit triggered: anim={rt.AnimElapsedMs:F1}ms hold={rt.HoldElapsedMs:F1}ms shellReady={rt.ShellReadyForReveal} wall={wall:F1}ms updates={rt.UpdateCount} draws={rt.DrawCount}");
-            }
-#endif
-            DispatchToUi(rt, BeginExitTransition);
-        }
-    }
-
-    private static void DispatchToUi(SplashRuntime rt, Action<SplashRuntime> action)
-    {
-        if (rt.Disposed) return;
-        var dq = rt.UiDispatcher;
-        if (dq is not null)
-        {
-            dq.TryEnqueue(() =>
-            {
-                if (!rt.Disposed)
+                // 兜底定时器防止极端慢机长期等待主页就绪
+                rt.ShellSafetyTimer = StartOneShot(dq, RevealDurationMs + SettleHoldMs + ShellWaitSafetyCapMs, () =>
                 {
-                    action(rt);
-                }
-            });
-        }
-    }
-
-    private static void PauseAnimatedCanvas(SplashRuntime rt)
-    {
-        if (rt.AnimatedCanvas is { } ctrl)
-        {
-            try { ctrl.Paused = true; } catch { }
-        }
-    }
-
-    private static void DisposeCache(SplashRuntime rt)
-    {
-        lock (rt.CacheLock)
-        {
-            if (rt.Cache is { } cache)
-            {
-                rt.Cache = null;
-                try { cache.Dispose(); } catch { }
+                    rt.RevealAndHoldDone = true;
+                    rt.ShellReadyForReveal = true;
+                    EnsureShellPrepared(rt);
+                    TryStartExit(rt);
+                });
             }
+            else
+            {
+                EnsureShellPrepared(rt);
+                BeginExitTransition(rt);
+            }
+        }
+        catch
+        {
+            EnsureShellPrepared(rt);
+            FinishSplash(rt);
+        }
+    }
+
+    private static void EnsureShellPrepared(SplashRuntime rt)
+    {
+        if (rt.ShellPrepareDispatched || rt.Disposed) return;
+        rt.ShellPrepareDispatched = true;
+        rt.OnPrepareShell?.Invoke();
+    }
+
+    private static void TryStartExit(SplashRuntime rt)
+    {
+        if (rt.Disposed || rt.Exiting || rt.Completed) return;
+        if (rt.RevealAndHoldDone && rt.ShellReadyForReveal)
+        {
+            BeginExitTransition(rt);
         }
     }
 
@@ -592,31 +533,29 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
     {
         if (rt.Exiting || rt.Completed || rt.Disposed) return;
         rt.Exiting = true;
+        StopTimers(rt);
 
-        // 终帧已定格在 SwapChain，立即暂停游戏循环，仅由 DirectComposition 执行 220ms 淡出揭幕
-        PauseAnimatedCanvas(rt);
+        if (rt.RootGrid is { } grid)
+        {
+            grid.IsHitTestVisible = false;
+        }
 
-        var root = rt.RootGrid;
-        if (root is null)
+        // 同步唤醒底层 MainShell 柔和显现（Opacity 0 -> 1, TranslationY 8 -> 0）
+        rt.OnBeginReveal?.Invoke();
+
+        var rootVisual = rt.Scene?.RootVisual;
+        if (rootVisual is null)
         {
             FinishSplash(rt);
             return;
         }
 
-        root.IsHitTestVisible = false;
-
         try
         {
-            var visual = ElementCompositionPreview.GetElementVisual(root);
-            var compositor = visual.Compositor;
-
-            var w = (float)Math.Max(1.0, root.ActualWidth);
-            var h = (float)Math.Max(1.0, root.ActualHeight);
-            visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
-
+            var compositor = rootVisual.Compositor;
             var easing = compositor.CreateCubicBezierEasingFunction(
-                new Vector2(0.1f, 0.9f),
-                new Vector2(0.2f, 1.0f));
+                new Vector2(0.10f, 0.90f),
+                new Vector2(0.20f, 1.00f));
             var duration = TimeSpan.FromMilliseconds(ExitDurationMs);
 
             var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
@@ -628,17 +567,18 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
 
             var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
             scaleAnim.InsertKeyFrame(0f, Vector3.One);
-            scaleAnim.InsertKeyFrame(1f, new Vector3(1.028f, 1.028f, 1f), easing);
+            scaleAnim.InsertKeyFrame(1f, new Vector3(1.04f, 1.04f, 1f), easing);
             scaleAnim.Duration = duration;
 
-            visual.StartAnimation("Opacity", opacityAnim);
-            visual.StartAnimation("Scale", scaleAnim);
+            rootVisual.StartAnimation("Opacity", opacityAnim);
+            rootVisual.StartAnimation("Scale", scaleAnim);
 
             batch.End();
             batch.Completed += (_, _) =>
             {
                 if (rt.Disposed || rt.Completed) return;
-                if (root.DispatcherQueue is { } dq && !dq.HasThreadAccess)
+                var dq = rt.UiDispatcher;
+                if (dq is not null && !dq.HasThreadAccess)
                 {
                     dq.TryEnqueue(() => FinishSplash(rt));
                 }
@@ -648,14 +588,9 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
                 }
             };
 
-            if (root.DispatcherQueue is { } fallbackDq)
+            if (rt.UiDispatcher is { } fallbackDq)
             {
-                var timer = fallbackDq.CreateTimer();
-                timer.Interval = TimeSpan.FromMilliseconds(ExitDurationMs + 140);
-                timer.IsRepeating = false;
-                timer.Tick += (_, _) => FinishSplash(rt);
-                rt.ExitFallbackTimer = timer;
-                timer.Start();
+                rt.ExitFallbackTimer = StartOneShot(fallbackDq, ExitDurationMs + 140, () => FinishSplash(rt));
             }
         }
         catch
@@ -664,161 +599,585 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
         }
     }
 
-    private static void StopFallbackTimer(SplashRuntime rt)
-    {
-        if (rt.ExitFallbackTimer is { } timer)
-        {
-            rt.ExitFallbackTimer = null;
-            try { timer.Stop(); } catch { }
-        }
-    }
-
     private static void FinishSplash(SplashRuntime rt)
     {
         if (rt.Completed) return;
         rt.Completed = true;
-        StopFallbackTimer(rt);
-        PauseAnimatedCanvas(rt);
-        DisposeCache(rt);
-#if DEBUG
-        if (rt.DebugTrace)
+        StopTimers(rt);
+        if (rt.Scene?.RootVisual is { } rv)
         {
-            var wall = (Stopwatch.GetTimestamp() - rt.MountTimestamp) * 1000.0 / Stopwatch.Frequency;
-            Console.Error.WriteLine($"[SplashTrace] FinishSplash wall={wall:F1}ms draws={rt.DrawCount}");
+            try { rv.Opacity = 0f; } catch { }
         }
-#endif
+        if (rt.VisualHost is { } host)
+        {
+            if (rt.SizeChangedHandler is not null)
+            {
+                try { host.SizeChanged -= rt.SizeChangedHandler; } catch { }
+                rt.SizeChangedHandler = null;
+            }
+            try { ElementCompositionPreview.SetElementChildVisual(host, null); } catch { }
+        }
+        DisposeScene(rt);
         if (!rt.Disposed)
         {
             rt.OnCompleted?.Invoke();
         }
     }
 
-    // ──────────────────────────────────────────────────────────────────────────
-    // Win2D GPU 离屏预烘焙（按设备/DPI/主题仅烘焙一次，单帧绘制 < 0.3ms）
-    // ──────────────────────────────────────────────────────────────────────────
-
-    private static BakedGpuLayers EnsureGpuCache(
-        CanvasDrawingSession session,
-        SplashRuntime rt,
-        bool isDark,
-        bool isHighContrast)
+    private static void CleanupRuntime(SplashRuntime rt)
     {
-        var device = session.Device;
-        var dpi = session.Dpi;
-        lock (rt.CacheLock)
+        rt.Disposed = true;
+        StopTimers(rt);
+        if (rt.Scene?.RootVisual is { } rv)
         {
-            if (rt.Cache is { } existing && existing.Matches(device, dpi, isDark, isHighContrast))
+            try { rv.Opacity = 0f; } catch { }
+        }
+        if (rt.VisualHost is { } host)
+        {
+            if (rt.SizeChangedHandler is not null)
             {
-                return existing;
+                try { host.SizeChanged -= rt.SizeChangedHandler; } catch { }
+                rt.SizeChangedHandler = null;
             }
+            try { ElementCompositionPreview.SetElementChildVisual(host, null); } catch { }
+        }
+        DisposeScene(rt);
+    }
 
-            if (rt.Cache is { } old)
-            {
-                rt.Cache = null;
-                try { old.Dispose(); } catch { }
-            }
-
-            var cache = new BakedGpuLayers
-            {
-                Device = device,
-                Dpi = dpi,
-                IsDark = isDark,
-                IsHighContrast = isHighContrast,
-                BackWinClip = CanvasGeometry.CreateRoundedRectangle(device, ToDipRect(62f, 148f, 620f, 524f), 46f * Scale, 46f * Scale),
-                FrontWinClip = CanvasGeometry.CreateRoundedRectangle(device, ToDipRect(198f, 326f, 632f, 526f), 46f * Scale, 46f * Scale),
-                BarsBaselineClip = CanvasGeometry.CreateRectangle(device, ToDipRect(240f, 420f, 550f, 358f)),
-                RoundStroke = new CanvasStrokeStyle
-                {
-                    StartCap = CanvasCapStyle.Round,
-                    EndCap = CanvasCapStyle.Round,
-                    LineJoin = CanvasLineJoin.Round
-                },
-                WordmarkFormat = new CanvasTextFormat
-                {
-                    FontFamily = "Segoe UI Variable Display, Segoe UI",
-                    FontSize = 26f,
-                    FontWeight = FontWeights.SemiBold,
-                    HorizontalAlignment = CanvasHorizontalAlignment.Center,
-                    VerticalAlignment = CanvasVerticalAlignment.Top
-                }
-            };
-
-            if (!isHighContrast)
-            {
-                cache.BackShadow = BakeRectShadow(
-                    device, dpi,
-                    ToDipRect(62f, 148f, 620f, 524f), 46f * Scale,
-                    0f, 18f * Scale, 24f * Scale,
-                    Hex(isDark ? (byte)108 : (byte)56, 0x00, 0x2B, 0x5C));
-
-                cache.FrontShadow = BakeRectShadow(
-                    device, dpi,
-                    ToDipRect(198f, 326f, 632f, 526f), 46f * Scale,
-                    0f, 22f * Scale, 28f * Scale,
-                    Hex(isDark ? (byte)98 : (byte)46, 0x00, 0x22, 0x4A));
-
-                var bleedTarget = new CanvasRenderTarget(device, CanvasDipWidth, CanvasDipHeight, dpi);
-                using (var tds = bleedTarget.CreateDrawingSession())
-                {
-                    tds.Clear(Colors.Transparent);
-                    tds.Antialiasing = CanvasAntialiasing.Antialiased;
-                    using var bleedCmd = new CanvasCommandList(device);
-                    using (var bds = bleedCmd.CreateDrawingSession())
-                    {
-                        bds.Antialiasing = CanvasAntialiasing.Antialiased;
-                        using var backBrush = CreateLinearBrush(bds, BackWinStops, 62f, 148f, 682f, 672f);
-                        bds.FillRoundedRectangle(ToDipRect(62f, 148f, 620f, 524f), 46f * Scale, 46f * Scale, backBrush);
-                    }
-
-                    using var blur = new GaussianBlurEffect
-                    {
-                        Source = bleedCmd,
-                        BlurAmount = 52f * Scale,
-                        BorderMode = EffectBorderMode.Soft
-                    };
-                    tds.DrawImage(blur);
-                }
-                cache.AcrylicBleed = bleedTarget;
-            }
-
-            var clockTarget = new CanvasRenderTarget(device, CanvasDipWidth, CanvasDipHeight, dpi);
-            using (var cds = clockTarget.CreateDrawingSession())
-            {
-                cds.Clear(Colors.Transparent);
-                cds.Antialiasing = CanvasAntialiasing.Antialiased;
-                var center = ToDipPoint(824f, 336f);
-
-                using var discCmd = new CanvasCommandList(device);
-                using (var dds = discCmd.CreateDrawingSession())
-                {
-                    dds.Antialiasing = CanvasAntialiasing.Antialiased;
-                    using var discBrush = CreateLinearBrush(dds, ClockStops, 726f, 238f, 928f, 440f);
-                    dds.FillCircle(center, 134f * Scale, discBrush);
-                }
-
-                if (!isHighContrast)
-                {
-                    using var shadow = new ShadowEffect
-                    {
-                        Source = discCmd,
-                        BlurAmount = 20f * Scale,
-                        ShadowColor = Hex(isDark ? (byte)118 : (byte)77, 0x00, 0x4A, 0x9E)
-                    };
-                    cds.DrawImage(shadow, -2f * Scale, 14f * Scale);
-                }
-
-                cds.DrawImage(discCmd);
-            }
-            cache.ClockDiscAndShadow = clockTarget;
-
-            rt.Cache = cache;
-            return cache;
+    private static void DisposeScene(SplashRuntime rt)
+    {
+        if (rt.Scene is { } scene)
+        {
+            rt.Scene = null;
+            scene.Dispose();
         }
     }
 
-    private static CanvasRenderTarget BakeRectShadow(
-        CanvasDevice device,
+    private static void StopTimers(SplashRuntime rt)
+    {
+        StopTimer(ref rt.PrepareShellTimer);
+        StopTimer(ref rt.HoldDoneTimer);
+        StopTimer(ref rt.ShellSafetyTimer);
+        StopTimer(ref rt.ExitFallbackTimer);
+    }
+
+    private static void StopTimer(ref DispatcherQueueTimer? timer)
+    {
+        if (timer is not null)
+        {
+            try { timer.Stop(); } catch { }
+            timer = null;
+        }
+    }
+
+    private static DispatcherQueueTimer StartOneShot(DispatcherQueue dq, double delayMs, Action callback)
+    {
+        var timer = dq.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(Math.Max(1.0, delayMs));
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            callback();
+        };
+        timer.Start();
+        return timer;
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // DirectComposition 视觉树构建：每层一次性 Win2D 预绘 + 硬件单次圆角裁切
+    // ──────────────────────────────────────────────────────────────────────────
+
+    private static CompositionScene BuildCompositionScene(
+        Compositor compositor,
         float dpi,
+        SplashMetrics m,
+        bool isDark,
+        bool isHighContrast)
+    {
+        var scene = new CompositionScene { Metrics = m };
+        var canvasDevice = CanvasDevice.GetSharedDevice();
+        var graphicsDevice = scene.Track(CanvasComposition.CreateCompositionGraphicsDevice(compositor, canvasDevice));
+
+        var pixelSize = new Size(
+            Math.Ceiling(m.CanvasDip * dpi / 96.0),
+            Math.Ceiling(m.CanvasDip * dpi / 96.0));
+        var pixelRect = new Rect(0, 0, pixelSize.Width, pixelSize.Height);
+        var dipSize = new Vector2(m.CanvasDip, m.CanvasDip);
+
+        SpriteVisual CreateLayerSprite(Action<CanvasDrawingSession> draw)
+        {
+            var surface = scene.Track(graphicsDevice.CreateDrawingSurface(
+                pixelSize,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                DirectXAlphaMode.Premultiplied));
+            using (var ds = CanvasComposition.CreateDrawingSession(surface, pixelRect, dpi))
+            {
+                ds.Clear(Colors.Transparent);
+                ds.Antialiasing = CanvasAntialiasing.Antialiased;
+                draw(ds);
+            }
+
+            var brush = scene.Track(compositor.CreateSurfaceBrush(surface));
+            brush.Stretch = CompositionStretch.Fill;
+
+            var sprite = scene.Track(compositor.CreateSpriteVisual());
+            sprite.Size = dipSize;
+            sprite.Brush = brush;
+            return sprite;
+        }
+
+        CompositionGeometricClip CreateRoundedClip(float x, float y, float w, float h, float rx)
+        {
+            var geo = scene.Track(compositor.CreateRoundedRectangleGeometry());
+            geo.Offset = m.ToDipPoint(x, y);
+            geo.Size = new Vector2(w * m.Scale, h * m.Scale);
+            geo.CornerRadius = new Vector2(rx * m.Scale, rx * m.Scale);
+            return scene.Track(compositor.CreateGeometricClip(geo));
+        }
+
+        // 外层响应式定位/缩放容器（与内层 RootVisual 退场动画正交，互不干扰）
+        var scaleHost = scene.Track(compositor.CreateContainerVisual());
+        scaleHost.Size = dipSize;
+        scaleHost.CenterPoint = new Vector3(m.CanvasDip * 0.5f, m.CanvasDip * 0.5f, 0f);
+        scene.ScaleHostVisual = scaleHost;
+
+        var root = scene.Track(compositor.CreateLayerVisual());
+        root.Size = dipSize;
+        root.CenterPoint = new Vector3(m.CanvasDip * 0.5f, m.CanvasDip * 0.5f, 0f);
+        scene.RootVisual = root;
+        scaleHost.Children.InsertAtTop(root);
+
+        using var roundStroke = new CanvasStrokeStyle
+        {
+            StartCap = CanvasCapStyle.Round,
+            EndCap = CanvasCapStyle.Round,
+            LineJoin = CanvasLineJoin.Round
+        };
+
+        // 深色模式下使用纯净中性黑阴影，避免深灰/深黑 Mica 上泛出脏蓝光晕
+        var backShadowColor = isDark ? Hex(145, 0x00, 0x00, 0x00) : Hex(56, 0x00, 0x2B, 0x5C);
+        var frontShadowColor = isDark ? Hex(135, 0x00, 0x00, 0x00) : Hex(46, 0x00, 0x22, 0x4A);
+        var clockShadowColor = isDark ? Hex(140, 0x00, 0x00, 0x00) : Hex(77, 0x00, 0x4A, 0x9E);
+
+        // ── 1. 底层蓝色窗口组 (#back-window，使用 LayerVisual 保证整体淡入零自身阴影透视) ──
+        var backGroup = scene.Track(compositor.CreateLayerVisual());
+        backGroup.Size = dipSize;
+        backGroup.CenterPoint = m.ToDipCenter(372f, 410f);
+        backGroup.Comment = "back-window";
+
+        if (!isHighContrast)
+        {
+            var backShadow = CreateLayerSprite(ds =>
+                DrawDropShadow(ds, canvasDevice, m.ToDipRect(62f, 148f, 620f, 524f), 46f * m.Scale, 0f, 18f * m.Scale, 24f * m.Scale, backShadowColor));
+            backGroup.Children.InsertAtTop(backShadow);
+        }
+
+        // 单次硬件圆角裁切容器：彻底消除多层圆角抗锯齿叠加白边与标题栏滑入露缝
+        var backClipGroup = scene.Track(compositor.CreateContainerVisual());
+        backClipGroup.Size = dipSize;
+        backClipGroup.Clip = CreateRoundedClip(62f, 148f, 620f, 524f, 46f);
+
+        var backBody = CreateLayerSprite(ds =>
+        {
+            using var bodyBrush = CreateLinearBrush(ds, m, BackWinStops, 62f, 148f, 682f, 672f);
+            ds.FillRectangle(m.ToDipRect(50f, 136f, 644f, 548f), bodyBrush);
+        });
+
+        var backHeader = CreateLayerSprite(ds =>
+        {
+            using var hdrBrush = CreateLinearBrush(ds, m, BackHdrStops, 62f, 148f, 682f, 232f);
+            ds.FillRectangle(m.ToDipRect(50f, 124f, 644f, 108f), hdrBrush);
+        });
+        backHeader.Comment = "back-header";
+
+        var backRim = CreateLayerSprite(ds =>
+        {
+            ds.DrawRoundedRectangle(
+                m.ToDipRect(63f, 149f, 618f, 522f),
+                45f * m.Scale,
+                45f * m.Scale,
+                Hex(isDark ? (byte)22 : (byte)15, 0xFF, 0xFF, 0xFF),
+                2f * m.Scale);
+        });
+
+        backClipGroup.Children.InsertAtTop(backBody);
+        backClipGroup.Children.InsertAtTop(backHeader);
+        backClipGroup.Children.InsertAtTop(backRim);
+        backGroup.Children.InsertAtTop(backClipGroup);
+        root.Children.InsertAtTop(backGroup);
+
+        // ── 2. 前景 Acrylic 磨砂玻璃分析窗口组 (#front-window，LayerVisual 统一分组透明) ──
+        var frontGroup = scene.Track(compositor.CreateLayerVisual());
+        frontGroup.Size = dipSize;
+        frontGroup.CenterPoint = m.ToDipCenter(514f, 589f);
+        frontGroup.Comment = "front-window";
+
+        if (!isHighContrast)
+        {
+            var frontShadow = CreateLayerSprite(ds =>
+                DrawDropShadow(ds, canvasDevice, m.ToDipRect(198f, 326f, 632f, 526f), 46f * m.Scale, 0f, 22f * m.Scale, 28f * m.Scale, frontShadowColor));
+            frontGroup.Children.InsertAtTop(frontShadow);
+        }
+
+        // 单次硬件圆角裁切容器：所有前景玻璃层共享唯一一次抗锯齿边缘，深色模式下零白边光晕
+        var frontClipGroup = scene.Track(compositor.CreateContainerVisual());
+        frontClipGroup.Size = dipSize;
+        frontClipGroup.Clip = CreateRoundedClip(198f, 326f, 632f, 526f, 46f);
+
+        var frontBase = CreateLayerSprite(ds =>
+        {
+            using var baseBrush = CreateLinearBrush(ds, m, GlassBaseStops, 198f, 326f, 830f, 852f);
+            ds.FillRectangle(m.ToDipRect(186f, 314f, 656f, 550f), baseBrush);
+        });
+
+        var acrylicBleed = CreateLayerSprite(ds =>
+        {
+            if (isHighContrast) return;
+            using var bleedCmd = new CanvasCommandList(canvasDevice);
+            using (var bds = bleedCmd.CreateDrawingSession())
+            {
+                bds.Antialiasing = CanvasAntialiasing.Antialiased;
+                using var backBrush = CreateLinearBrush(bds, m, BackWinStops, 62f, 148f, 682f, 672f);
+                bds.FillRoundedRectangle(m.ToDipRect(62f, 148f, 620f, 524f), 46f * m.Scale, 46f * m.Scale, backBrush);
+            }
+            using var blur = new GaussianBlurEffect
+            {
+                Source = bleedCmd,
+                BlurAmount = 52f * m.Scale,
+                BorderMode = EffectBorderMode.Soft
+            };
+            using (ds.CreateLayer(0.62f))
+            {
+                ds.DrawImage(blur);
+            }
+        });
+        acrylicBleed.Comment = "acrylic-bleed";
+
+        var frontOverlay = CreateLayerSprite(ds =>
+        {
+            using var bodyBrush = CreateLinearBrush(ds, m, GlassBodyStops, 198f, 326f, 830f, 852f);
+            ds.FillRectangle(m.ToDipRect(186f, 314f, 656f, 550f), bodyBrush);
+        });
+
+        var frontHeader = CreateLayerSprite(ds =>
+        {
+            using var hdrBrush = CreateLinearBrush(ds, m, GlassHdrStops, 198f, 326f, 830f, 410f);
+            ds.FillRectangle(m.ToDipRect(186f, 302f, 656f, 108f), hdrBrush);
+            ds.DrawLine(m.ToDipPoint(186f, 410f), m.ToDipPoint(842f, 410f), Hex(97, 0xFF, 0xFF, 0xFF), 2f * m.Scale);
+        });
+        frontHeader.Comment = "front-header";
+
+        // 4 根阶梯递增圆角柱状图（在 y=778 精确基线 InsetClip，纯平移升起，零圆角畸变）
+        var barsClipGroup = scene.Track(compositor.CreateContainerVisual());
+        barsClipGroup.Size = dipSize;
+        var barsInsetClip = scene.Track(compositor.CreateInsetClip());
+        barsInsetClip.LeftInset = m.IconInsetDip + (240f + OpticalShiftX) * m.Scale;
+        barsInsetClip.TopInset = m.IconInsetDip + (420f + OpticalShiftY) * m.Scale;
+        barsInsetClip.RightInset = m.CanvasDip - (m.IconInsetDip + (790f + OpticalShiftX) * m.Scale);
+        barsInsetClip.BottomInset = m.CanvasDip - (m.IconInsetDip + (778f + OpticalShiftY) * m.Scale);
+        barsClipGroup.Clip = barsInsetClip;
+
+        SpriteVisual CreateBarSprite(string id, float x, float y, float h, CanvasGradientStop[] stops)
+        {
+            var bar = CreateLayerSprite(ds =>
+            {
+                using var brush = CreateLinearBrush(ds, m, stops, x, y, x, y + h);
+                ds.FillRoundedRectangle(m.ToDipRect(x, y, 86f, h), 22f * m.Scale, 22f * m.Scale, brush);
+            });
+            bar.Comment = id;
+            return bar;
+        }
+
+        barsClipGroup.Children.InsertAtTop(CreateBarSprite("bar-1", 273f, 662f, 116f, Bar1Stops));
+        barsClipGroup.Children.InsertAtTop(CreateBarSprite("bar-2", 405f, 600f, 178f, Bar2Stops));
+        barsClipGroup.Children.InsertAtTop(CreateBarSprite("bar-3", 537f, 536f, 242f, Bar3Stops));
+        barsClipGroup.Children.InsertAtTop(CreateBarSprite("bar-4", 669f, 474f, 304f, Bar4Stops));
+
+        var frontRim = CreateLayerSprite(ds =>
+        {
+            using var rimBrush = CreateLinearBrush(ds, m, isDark ? GlassRimDarkStops : GlassRimLightStops, 198f, 326f, 830f, 852f);
+            ds.DrawRoundedRectangle(m.ToDipRect(199f, 327f, 630f, 524f), 45f * m.Scale, 45f * m.Scale, rimBrush, 2f * m.Scale);
+        });
+        frontRim.Comment = "front-rim";
+
+        frontClipGroup.Children.InsertAtTop(frontBase);
+        frontClipGroup.Children.InsertAtTop(acrylicBleed);
+        frontClipGroup.Children.InsertAtTop(frontOverlay);
+        frontClipGroup.Children.InsertAtTop(frontHeader);
+        frontClipGroup.Children.InsertAtTop(barsClipGroup);
+        frontClipGroup.Children.InsertAtTop(frontRim);
+        frontGroup.Children.InsertAtTop(frontClipGroup);
+        root.Children.InsertAtTop(frontGroup);
+
+        // ── 3. 右上悬浮圆形时钟徽章组 (#clock-badge，LayerVisual 统一分组透明) ──
+        var clockGroup = scene.Track(compositor.CreateLayerVisual());
+        clockGroup.Size = dipSize;
+        clockGroup.CenterPoint = m.ToDipCenter(824f, 336f);
+        clockGroup.Comment = "clock-badge";
+
+        var clockDisc = CreateLayerSprite(ds =>
+        {
+            var center = m.ToDipPoint(824f, 336f);
+            using var discCmd = new CanvasCommandList(canvasDevice);
+            using (var dds = discCmd.CreateDrawingSession())
+            {
+                dds.Antialiasing = CanvasAntialiasing.Antialiased;
+                using var discBrush = CreateLinearBrush(dds, m, ClockStops, 726f, 238f, 928f, 440f);
+                dds.FillCircle(center, 134f * m.Scale, discBrush);
+            }
+            if (!isHighContrast)
+            {
+                using var shadow = new ShadowEffect
+                {
+                    Source = discCmd,
+                    BlurAmount = 20f * m.Scale,
+                    ShadowColor = clockShadowColor
+                };
+                ds.DrawImage(shadow, -2f * m.Scale, 14f * m.Scale);
+            }
+            ds.DrawImage(discCmd);
+        });
+
+        var clockRim = CreateLayerSprite(ds =>
+        {
+            using var rimBrush = CreateLinearBrush(ds, m, ClockRimStops, 700f, 210f, 948f, 462f);
+            ds.DrawCircle(m.ToDipPoint(824f, 336f), 133f * m.Scale, rimBrush, 2.5f * m.Scale);
+        });
+        clockRim.Comment = "clock-rim";
+
+        var pivotCenter = m.ToDipCenter(824f, 344f);
+
+        var hourHand = CreateLayerSprite(ds =>
+        {
+            var p0 = m.ToDipPoint(824f, 344f);
+            var p1 = m.ToDipPoint(776f, 314f);
+            if (!isHighContrast)
+            {
+                var dy = 5.5f * m.Scale;
+                ds.DrawLine(new Vector2(p0.X, p0.Y + dy), new Vector2(p1.X, p1.Y + dy), Hex(72, 0x00, 0x2D, 0x72), 21f * m.Scale, roundStroke);
+            }
+            ds.DrawLine(p0, p1, Colors.White, 21f * m.Scale, roundStroke);
+        });
+        hourHand.CenterPoint = pivotCenter;
+        hourHand.Comment = "clock-hand-hour";
+
+        var minHand = CreateLayerSprite(ds =>
+        {
+            var p0 = m.ToDipPoint(824f, 344f);
+            var p1 = m.ToDipPoint(884f, 288f);
+            if (!isHighContrast)
+            {
+                var dy = 5.5f * m.Scale;
+                ds.DrawLine(new Vector2(p0.X, p0.Y + dy), new Vector2(p1.X, p1.Y + dy), Hex(72, 0x00, 0x2D, 0x72), 21f * m.Scale, roundStroke);
+            }
+            ds.DrawLine(p0, p1, Colors.White, 21f * m.Scale, roundStroke);
+        });
+        minHand.CenterPoint = pivotCenter;
+        minHand.Comment = "clock-hand-minute";
+
+        var clockPivot = CreateLayerSprite(ds =>
+        {
+            var pc = m.ToDipPoint(824f, 344f);
+            if (!isHighContrast)
+            {
+                var dy = 5.5f * m.Scale;
+                ds.FillCircle(new Vector2(pc.X, pc.Y + dy), 15.5f * m.Scale, Hex(72, 0x00, 0x2D, 0x72));
+            }
+            ds.FillCircle(pc, 15f * m.Scale, Colors.White);
+        });
+        clockPivot.CenterPoint = pivotCenter;
+        clockPivot.Comment = "clock-pivot";
+
+        clockGroup.Children.InsertAtTop(clockDisc);
+        clockGroup.Children.InsertAtTop(clockRim);
+        clockGroup.Children.InsertAtTop(hourHand);
+        clockGroup.Children.InsertAtTop(minHand);
+        clockGroup.Children.InsertAtTop(clockPivot);
+        root.Children.InsertAtTop(clockGroup);
+
+        return scene;
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 统一 680ms 单时钟 DirectComposition 关键帧编排（DWM 独立合成线程 60/120/144/240Hz）
+    // ──────────────────────────────────────────────────────────────────────────
+
+    private static void ScheduleChoreography(Compositor compositor, CompositionScene scene)
+    {
+        var m = scene.Metrics;
+        var dur = TimeSpan.FromMilliseconds(RevealDurationMs);
+        var fluentDecel = compositor.CreateCubicBezierEasingFunction(new Vector2(0.10f, 0.90f), new Vector2(0.20f, 1.00f));
+        var narrative = compositor.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1.00f), new Vector2(0.36f, 1.00f));
+        var settle = compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.00f), new Vector2(0.30f, 1.00f));
+        var refract = compositor.CreateCubicBezierEasingFunction(new Vector2(0.40f, 0.00f), new Vector2(0.20f, 1.00f));
+
+        Visual? Find(string comment)
+        {
+            foreach (var obj in scene.Owned)
+            {
+                if (obj is Visual v && string.Equals(v.Comment, comment, StringComparison.Ordinal))
+                {
+                    return v;
+                }
+            }
+            return null;
+        }
+
+        // 1. Back Window: 4% -> 30%
+        if (Find("back-window") is { } backWin)
+        {
+            backWin.Opacity = 0f;
+            AnimateScalar(compositor, backWin, "Opacity", dur, (0f, 0f, null), (0.04f, 0f, null), (0.14f, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, backWin, "Offset", dur,
+                (0f, m.DipOffset(-14f, 16f), null), (0.04f, m.DipOffset(-14f, 16f), null), (0.30f, Vector3.Zero, fluentDecel), (1f, Vector3.Zero, null));
+            AnimateVec3(compositor, backWin, "Scale", dur,
+                (0f, UniformScale(0.92f), null), (0.04f, UniformScale(0.92f), null), (0.30f, Vector3.One, fluentDecel), (1f, Vector3.One, null));
+        }
+
+        if (Find("back-header") is { } backHdr)
+        {
+            backHdr.Opacity = 0f;
+            AnimateScalar(compositor, backHdr, "Opacity", dur, (0f, 0f, null), (0.09f, 0f, null), (0.33f, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, backHdr, "Offset", dur,
+                (0f, m.DipOffset(0f, -10f), null), (0.09f, m.DipOffset(0f, -10f), null), (0.33f, Vector3.Zero, settle), (1f, Vector3.Zero, null));
+        }
+
+        // 2. Front Acrylic Window: 15% -> 34% -> 48%
+        if (Find("front-window") is { } frontWin)
+        {
+            frontWin.Opacity = 0f;
+            AnimateScalar(compositor, frontWin, "Opacity", dur, (0f, 0f, null), (0.15f, 0f, null), (0.27f, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, frontWin, "Offset", dur,
+                (0f, m.DipOffset(22f, 38f), null), (0.15f, m.DipOffset(22f, 38f), null),
+                (0.34f, m.DipOffset(5f, 7f), narrative), (0.48f, Vector3.Zero, settle), (1f, Vector3.Zero, null));
+            AnimateVec3(compositor, frontWin, "Scale", dur,
+                (0f, UniformScale(0.93f), null), (0.15f, UniformScale(0.93f), null),
+                (0.34f, UniformScale(0.988f), narrative), (0.48f, Vector3.One, settle), (1f, Vector3.One, null));
+        }
+
+        if (Find("acrylic-bleed") is { } bleed)
+        {
+            bleed.Opacity = 0f;
+            AnimateScalar(compositor, bleed, "Opacity", dur, (0f, 0f, null), (0.24f, 0f, null), (0.56f, 1f, refract), (1f, 1f, null));
+        }
+
+        if (Find("front-header") is { } frontHdr)
+        {
+            frontHdr.Opacity = 0f;
+            AnimateScalar(compositor, frontHdr, "Opacity", dur, (0f, 0f, null), (0.26f, 0f, null), (0.52f, 1f, fluentDecel), (1f, 1f, null));
+            AnimateVec3(compositor, frontHdr, "Offset", dur,
+                (0f, m.DipOffset(0f, -8f), null), (0.26f, m.DipOffset(0f, -8f), null), (0.52f, Vector3.Zero, fluentDecel), (1f, Vector3.Zero, null));
+        }
+
+        if (Find("front-rim") is { } frontRim)
+        {
+            frontRim.Opacity = 0.30f;
+            AnimateScalar(compositor, frontRim, "Opacity", dur, (0f, 0.30f, null), (0.72f, 0.30f, null), (0.97f, 1f, refract), (1f, 1f, null));
+        }
+
+        // 3. 4 Ascending Usage Bars (clipped at y=778 baseline, zero corner distortion)
+        AnimateBar("bar-1", 124f, 0.300f, 0.540f, 0.370f);
+        AnimateBar("bar-2", 186f, 0.350f, 0.595f, 0.420f);
+        AnimateBar("bar-3", 250f, 0.400f, 0.650f, 0.470f);
+        AnimateBar("bar-4", 312f, 0.450f, 0.710f, 0.520f);
+
+        void AnimateBar(string name, float startDy, float startP, float endP, float fadeEndP)
+        {
+            if (Find(name) is not { } bar) return;
+            bar.Opacity = 0f;
+            AnimateScalar(compositor, bar, "Opacity", dur, (0f, 0f, null), (startP, 0f, null), (fadeEndP, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, bar, "Offset", dur,
+                (0f, m.DipOffset(0f, startDy), null), (startP, m.DipOffset(0f, startDy), null), (endP, Vector3.Zero, fluentDecel), (1f, Vector3.Zero, null));
+        }
+
+        // 4. Floating Clock Badge: curved arc + 2.4% restrained settle
+        if (Find("clock-badge") is { } clock)
+        {
+            clock.Opacity = 0f;
+            AnimateScalar(compositor, clock, "Opacity", dur, (0f, 0f, null), (0.40f, 0f, null), (0.49f, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, clock, "Offset", dur,
+                (0f, m.DipOffset(26f, -24f), null), (0.40f, m.DipOffset(26f, -24f), null),
+                (0.55f, m.DipOffset(4f, -10f), narrative), (0.65f, Vector3.Zero, narrative), (1f, Vector3.Zero, null));
+            AnimateVec3(compositor, clock, "Scale", dur,
+                (0f, UniformScale(0.76f), null), (0.40f, UniformScale(0.76f), null),
+                (0.55f, UniformScale(0.985f), narrative), (0.65f, UniformScale(1.024f), narrative),
+                (0.76f, Vector3.One, settle), (1f, Vector3.One, null));
+        }
+
+        if (Find("clock-rim") is { } clockRim)
+        {
+            clockRim.Opacity = 0.25f;
+            AnimateScalar(compositor, clockRim, "Opacity", dur, (0f, 0.25f, null), (0.76f, 0.25f, null), (1f, 1f, refract));
+        }
+
+        if (Find("clock-pivot") is { } pivot)
+        {
+            pivot.Opacity = 0f;
+            AnimateScalar(compositor, pivot, "Opacity", dur, (0f, 0f, null), (0.56f, 0f, null), (0.65f, 1f, narrative), (1f, 1f, null));
+            AnimateVec3(compositor, pivot, "Scale", dur,
+                (0f, UniformScale(0.01f), null), (0.56f, UniformScale(0.01f), null),
+                (0.65f, UniformScale(1.10f), narrative), (0.73f, Vector3.One, settle), (1f, Vector3.One, null));
+        }
+
+        if (Find("clock-hand-hour") is { } hour)
+        {
+            hour.Opacity = 0f;
+            AnimateScalar(compositor, hour, "Opacity", dur, (0f, 0f, null), (0.59f, 0f, null), (0.65f, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, hour, "Scale", dur,
+                (0f, UniformScale(0.35f), null), (0.59f, UniformScale(0.35f), null), (0.76f, Vector3.One, narrative), (1f, Vector3.One, null));
+            AnimateScalar(compositor, hour, "RotationAngleInDegrees", dur,
+                (0f, -28f, null), (0.59f, -28f, null), (0.80f, 2.5f, narrative), (0.89f, 0f, settle), (1f, 0f, null));
+        }
+
+        if (Find("clock-hand-minute") is { } min)
+        {
+            min.Opacity = 0f;
+            AnimateScalar(compositor, min, "Opacity", dur, (0f, 0f, null), (0.63f, 0f, null), (0.69f, 1f, settle), (1f, 1f, null));
+            AnimateVec3(compositor, min, "Scale", dur,
+                (0f, UniformScale(0.35f), null), (0.63f, UniformScale(0.35f), null), (0.80f, Vector3.One, narrative), (1f, Vector3.One, null));
+            AnimateScalar(compositor, min, "RotationAngleInDegrees", dur,
+                (0f, -44f, null), (0.63f, -44f, null), (0.84f, 2.2f, narrative), (0.95f, 0f, settle), (1f, 0f, null));
+        }
+    }
+
+    private static void AnimateScalar(
+        Compositor compositor,
+        Visual visual,
+        string property,
+        TimeSpan duration,
+        params (float Key, float Value, CompositionEasingFunction? Easing)[] frames)
+    {
+        var anim = compositor.CreateScalarKeyFrameAnimation();
+        anim.Duration = duration;
+        foreach (var (k, v, e) in frames)
+        {
+            if (e is not null) anim.InsertKeyFrame(k, v, e);
+            else anim.InsertKeyFrame(k, v);
+        }
+        visual.StartAnimation(property, anim);
+    }
+
+    private static void AnimateVec3(
+        Compositor compositor,
+        Visual visual,
+        string property,
+        TimeSpan duration,
+        params (float Key, Vector3 Value, CompositionEasingFunction? Easing)[] frames)
+    {
+        var anim = compositor.CreateVector3KeyFrameAnimation();
+        anim.Duration = duration;
+        foreach (var (k, v, e) in frames)
+        {
+            if (e is not null) anim.InsertKeyFrame(k, v, e);
+            else anim.InsertKeyFrame(k, v);
+        }
+        visual.StartAnimation(property, anim);
+    }
+
+    private static void DrawDropShadow(
+        CanvasDrawingSession ds,
+        CanvasDevice device,
         Rect rect,
         float rx,
         float dx,
@@ -826,11 +1185,6 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
         float blurAmount,
         Color shadowColor)
     {
-        var target = new CanvasRenderTarget(device, CanvasDipWidth, CanvasDipHeight, dpi);
-        using var tds = target.CreateDrawingSession();
-        tds.Clear(Colors.Transparent);
-        tds.Antialiasing = CanvasAntialiasing.Antialiased;
-
         using var maskCmd = new CanvasCommandList(device);
         using (var mds = maskCmd.CreateDrawingSession())
         {
@@ -844,371 +1198,14 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
             BlurAmount = blurAmount,
             ShadowColor = shadowColor
         };
-        tds.DrawImage(shadow, dx, dy);
-        return target;
+        ds.DrawImage(shadow, dx, dy);
     }
 
-    // ──────────────────────────────────────────────────────────────────────────
-    // 同帧同步绘制图标与 DirectWrite 品牌字标（60/120/144Hz 绝对锁帧）
-    // ──────────────────────────────────────────────────────────────────────────
-
-    private static void DrawAnimatedSplash(CanvasDrawingSession session, SplashRuntime rt, float p)
-    {
-        var isDark = rt.IsDark;
-        var isHighContrast = rt.IsHighContrast;
-
-        session.Antialiasing = CanvasAntialiasing.Antialiased;
-        session.TextAntialiasing = CanvasTextAntialiasing.Grayscale;
-        var cache = EnsureGpuCache(session, rt, isDark, isHighContrast);
-
-        // 1. 底层蓝色窗口 (#back-window): 4% -> 30%
-        var backOpacity = SampleSettle(WindowProgress(p, 0.04f, 0.14f));
-        if (backOpacity > 0.002f)
-        {
-            var backMove = SampleFluentDecel(WindowProgress(p, 0.04f, 0.30f));
-            var backTx = Lerp(-14f, 0f, backMove);
-            var backTy = Lerp(16f, 0f, backMove);
-            var backScale = Lerp(0.92f, 1f, backMove);
-
-            var backHdrT = SampleSettle(WindowProgress(p, 0.09f, 0.33f));
-            DrawBackWindow(session, cache, backOpacity, backTx, backTy, backScale, backHdrT, Lerp(-10f, 0f, backHdrT));
-        }
-
-        // 2. 前景 Acrylic 磨砂分析窗口 (#front-window): 15% -> 48%
-        var frontOpacity = SampleSettle(WindowProgress(p, 0.15f, 0.27f));
-        if (frontOpacity > 0.002f)
-        {
-            float frontTx, frontTy, frontScale;
-            if (p <= 0.34f)
-            {
-                var u = SampleNarrative(WindowProgress(p, 0.15f, 0.34f));
-                frontTx = Lerp(22f, 5f, u);
-                frontTy = Lerp(38f, 7f, u);
-                frontScale = Lerp(0.93f, 0.988f, u);
-            }
-            else
-            {
-                var u = SampleSettle(WindowProgress(p, 0.34f, 0.48f));
-                frontTx = Lerp(5f, 0f, u);
-                frontTy = Lerp(7f, 0f, u);
-                frontScale = Lerp(0.988f, 1f, u);
-            }
-
-            var acrylicBloom = SampleRefract(WindowProgress(p, 0.24f, 0.56f));
-            var frontHdrT = SampleFluentDecel(WindowProgress(p, 0.26f, 0.52f));
-            var frontRimAlpha = Lerp(0.30f, 1f, SampleRefract(WindowProgress(p, 0.72f, 0.97f)));
-
-            DrawFrontWindow(session, cache, p, frontOpacity, frontTx, frontTy, frontScale, acrylicBloom, frontHdrT, frontRimAlpha);
-        }
-
-        // 3. 右上悬浮圆形时钟徽章 (#clock-badge): 40% -> 76% + 指针 56% -> 100%
-        var clockOpacity = SampleSettle(WindowProgress(p, 0.40f, 0.49f));
-        if (clockOpacity > 0.002f)
-        {
-            float clockTx, clockTy, clockScale;
-            if (p <= 0.55f)
-            {
-                var u = SampleNarrative(WindowProgress(p, 0.40f, 0.55f));
-                clockTx = Lerp(26f, 4f, u);
-                clockTy = Lerp(-24f, -10f, u);
-                clockScale = Lerp(0.76f, 0.985f, u);
-            }
-            else if (p <= 0.65f)
-            {
-                var u = SampleNarrative(WindowProgress(p, 0.55f, 0.65f));
-                clockTx = Lerp(4f, 0f, u);
-                clockTy = Lerp(-10f, 0f, u);
-                clockScale = Lerp(0.985f, 1.024f, u);
-            }
-            else
-            {
-                var u = SampleSettle(WindowProgress(p, 0.65f, 0.76f));
-                clockTx = 0f;
-                clockTy = 0f;
-                clockScale = Lerp(1.024f, 1f, u);
-            }
-
-            DrawClockBadge(session, cache, p, clockOpacity, clockTx, clockTy, clockScale, isHighContrast);
-        }
-
-        // 4. DirectWrite 品牌字标同步浮现（52% -> 88%，与指针合拢同帧锁定）
-        var wordT = SampleFluentDecel(WindowProgress(p, 0.52f, 0.88f));
-        if (wordT > 0.002f)
-        {
-            var y = WordmarkBaseY + (1f - wordT) * 8f;
-            var baseCol = UnpackArgb(rt.WordmarkArgb);
-            var col = Color.FromArgb((byte)Math.Clamp((int)MathF.Round(baseCol.A * wordT), 0, 255), baseCol.R, baseCol.G, baseCol.B);
-            session.DrawText("FluentTime", new Rect(0, y, CanvasDipWidth, 44), col, cache.WordmarkFormat);
-        }
-    }
-
-    private static void DrawBackWindow(
-        CanvasDrawingSession session,
-        BakedGpuLayers cache,
-        float opacity,
-        float tx,
-        float ty,
-        float scale,
-        float hdrOpacity,
-        float hdrDy)
-    {
-        var prev = session.Transform;
-        session.Transform = PivotTransform(372f, 410f, tx, ty, scale) * prev;
-        using (session.CreateLayer(opacity))
-        {
-            if (cache.BackShadow is not null)
-            {
-                session.DrawImage(cache.BackShadow);
-            }
-
-            var rect = ToDipRect(62f, 148f, 620f, 524f);
-            using (session.CreateLayer(1f, cache.BackWinClip))
-            {
-                using var bodyBrush = CreateLinearBrush(session, BackWinStops, 62f, 148f, 682f, 672f);
-                session.FillRectangle(rect, bodyBrush);
-
-                if (hdrOpacity > 0.002f)
-                {
-                    using var hdrBrush = CreateLinearBrush(session, BackHdrStops, 62f, 148f + hdrDy, 682f, 232f + hdrDy);
-                    using (session.CreateLayer(hdrOpacity))
-                    {
-                        session.FillRectangle(ToDipRect(62f, 148f + hdrDy, 620f, 84f), hdrBrush);
-                    }
-                }
-            }
-
-            session.DrawRoundedRectangle(ToDipRect(63f, 149f, 618f, 522f), 45f * Scale, 45f * Scale, Hex(15, 0xFF, 0xFF, 0xFF), 2f * Scale);
-        }
-        session.Transform = prev;
-    }
-
-    private static void DrawFrontWindow(
-        CanvasDrawingSession session,
-        BakedGpuLayers cache,
-        float p,
-        float opacity,
-        float tx,
-        float ty,
-        float scale,
-        float acrylicBloom,
-        float hdrT,
-        float rimAlpha)
-    {
-        var prev = session.Transform;
-        session.Transform = PivotTransform(514f, 589f, tx, ty, scale) * prev;
-        using (session.CreateLayer(opacity))
-        {
-            if (cache.FrontShadow is not null)
-            {
-                session.DrawImage(cache.FrontShadow);
-            }
-
-            var rect = ToDipRect(198f, 326f, 632f, 526f);
-            using (session.CreateLayer(1f, cache.FrontWinClip))
-            {
-                using var baseBrush = CreateLinearBrush(session, GlassBaseStops, 198f, 326f, 830f, 852f);
-                session.FillRectangle(rect, baseBrush);
-
-                if (acrylicBloom > 0.002f && cache.AcrylicBleed is not null)
-                {
-                    using (session.CreateLayer(0.62f * acrylicBloom))
-                    {
-                        session.DrawImage(cache.AcrylicBleed);
-                    }
-                }
-
-                using var bodyBrush = CreateLinearBrush(session, GlassBodyStops, 198f, 326f, 830f, 852f);
-                session.FillRectangle(rect, bodyBrush);
-
-                if (hdrT > 0.002f)
-                {
-                    var hdrDy = Lerp(-8f, 0f, hdrT);
-                    using var hdrBrush = CreateLinearBrush(session, GlassHdrStops, 198f, 326f + hdrDy, 830f, 410f + hdrDy);
-                    using (session.CreateLayer(hdrT))
-                    {
-                        session.FillRectangle(ToDipRect(198f, 326f + hdrDy, 632f, 84f), hdrBrush);
-                        session.DrawLine(
-                            ToDipPoint(198f, 410f + hdrDy),
-                            ToDipPoint(830f, 410f + hdrDy),
-                            Hex(97, 0xFF, 0xFF, 0xFF),
-                            2f * Scale);
-                    }
-                }
-
-                using (session.CreateLayer(1f, cache.BarsBaselineClip))
-                {
-                    DrawUsageBar(session, p, 273f, 662f, 116f, 124f, 0.300f, 0.540f, 0.370f, Bar1Stops);
-                    DrawUsageBar(session, p, 405f, 600f, 178f, 186f, 0.350f, 0.595f, 0.420f, Bar2Stops);
-                    DrawUsageBar(session, p, 537f, 536f, 242f, 250f, 0.400f, 0.650f, 0.470f, Bar3Stops);
-                    DrawUsageBar(session, p, 669f, 474f, 304f, 312f, 0.450f, 0.710f, 0.520f, Bar4Stops);
-                }
-            }
-
-            using var rimBrush = CreateLinearBrush(session, GlassRimStops, 198f, 326f, 830f, 852f);
-            using (session.CreateLayer(rimAlpha))
-            {
-                session.DrawRoundedRectangle(ToDipRect(199f, 327f, 630f, 524f), 45f * Scale, 45f * Scale, rimBrush, 2f * Scale);
-            }
-        }
-        session.Transform = prev;
-    }
-
-    private static void DrawUsageBar(
-        CanvasDrawingSession ds,
-        float p,
-        float x,
-        float y,
-        float h,
-        float startOffsetY,
-        float startP,
-        float endP,
-        float fadeEndP,
-        CanvasGradientStop[] stops)
-    {
-        var alpha = SampleSettle(WindowProgress(p, startP, fadeEndP));
-        if (alpha <= 0.002f) return;
-
-        var rise = SampleFluentDecel(WindowProgress(p, startP, endP));
-        var dy = Lerp(startOffsetY, 0f, rise);
-        var rect = ToDipRect(x, y + dy, 86f, h);
-        var rx = 22f * Scale;
-
-        using var brush = CreateLinearBrush(ds, stops, x, y + dy, x, y + h + dy);
-        using (ds.CreateLayer(alpha))
-        {
-            ds.FillRoundedRectangle(rect, rx, rx, brush);
-        }
-    }
-
-    private static void DrawClockBadge(
-        CanvasDrawingSession session,
-        BakedGpuLayers cache,
-        float p,
-        float opacity,
-        float tx,
-        float ty,
-        float scale,
-        bool isHighContrast)
-    {
-        var prev = session.Transform;
-        session.Transform = PivotTransform(824f, 336f, tx, ty, scale) * prev;
-        using (session.CreateLayer(opacity))
-        {
-            if (cache.ClockDiscAndShadow is not null)
-            {
-                session.DrawImage(cache.ClockDiscAndShadow);
-            }
-
-            var rimAlpha = Lerp(0.25f, 1f, SampleRefract(WindowProgress(p, 0.76f, 1.00f)));
-            using var rimBrush = CreateLinearBrush(session, ClockRimStops, 700f, 210f, 948f, 462f);
-            using (session.CreateLayer(rimAlpha))
-            {
-                session.DrawCircle(ToDipPoint(824f, 336f), 133f * Scale, rimBrush, 2.5f * Scale);
-            }
-
-            if (p > 0.56f)
-            {
-                var hourVis = SampleSettle(WindowProgress(p, 0.59f, 0.62f));
-                var hourLen = SampleNarrative(WindowProgress(p, 0.59f, 0.76f));
-                var hourDeg = p <= 0.80f
-                    ? Lerp(-28f, 2.5f, SampleNarrative(WindowProgress(p, 0.59f, 0.80f)))
-                    : Lerp(2.5f, 0f, SampleSettle(WindowProgress(p, 0.80f, 0.89f)));
-
-                var minVis = SampleSettle(WindowProgress(p, 0.63f, 0.66f));
-                var minLen = SampleNarrative(WindowProgress(p, 0.63f, 0.80f));
-                var minDeg = p <= 0.84f
-                    ? Lerp(-44f, 2.2f, SampleNarrative(WindowProgress(p, 0.63f, 0.84f)))
-                    : Lerp(2.2f, 0f, SampleSettle(WindowProgress(p, 0.84f, 0.95f)));
-
-                var pivotAlpha = SampleNarrative(WindowProgress(p, 0.56f, 0.65f));
-                var pivotScale = p <= 0.65f
-                    ? Lerp(0f, 1.10f, pivotAlpha)
-                    : Lerp(1.10f, 1f, SampleSettle(WindowProgress(p, 0.65f, 0.73f)));
-
-                if (!isHighContrast)
-                {
-                    var shadowColor = Hex(72, 0x00, 0x2D, 0x72);
-                    var shadowDy = 5.5f * Scale;
-                    DrawClockHand(session, 824f, 344f, 776f, 314f, hourLen, hourDeg, hourVis, shadowColor, shadowDy, cache.RoundStroke);
-                    DrawClockHand(session, 824f, 344f, 884f, 288f, minLen, minDeg, minVis, shadowColor, shadowDy, cache.RoundStroke);
-                    if (pivotAlpha > 0.002f && pivotScale > 0.001f)
-                    {
-                        using (session.CreateLayer(pivotAlpha))
-                        {
-                            var pc = ToDipPoint(824f, 344f);
-                            session.FillCircle(new Vector2(pc.X, pc.Y + shadowDy), 15.5f * Scale * pivotScale, shadowColor);
-                        }
-                    }
-                }
-
-                DrawClockHand(session, 824f, 344f, 776f, 314f, hourLen, hourDeg, hourVis, Colors.White, 0f, cache.RoundStroke);
-                DrawClockHand(session, 824f, 344f, 884f, 288f, minLen, minDeg, minVis, Colors.White, 0f, cache.RoundStroke);
-
-                if (pivotAlpha > 0.002f && pivotScale > 0.001f)
-                {
-                    using (session.CreateLayer(pivotAlpha))
-                    {
-                        session.FillCircle(ToDipPoint(824f, 344f), 15f * Scale * pivotScale, Colors.White);
-                    }
-                }
-            }
-        }
-        session.Transform = prev;
-    }
-
-    private static void DrawClockHand(
-        CanvasDrawingSession ds,
-        float cx,
-        float cy,
-        float endX,
-        float endY,
-        float drawFraction,
-        float angleDeg,
-        float opacity,
-        Color color,
-        float offsetDipY,
-        CanvasStrokeStyle strokeStyle)
-    {
-        if (drawFraction <= 0.005f || opacity <= 0.002f) return;
-
-        var rad = angleDeg * (MathF.PI / 180f);
-        var cos = MathF.Cos(rad);
-        var sin = MathF.Sin(rad);
-        var dx = (endX - cx) * drawFraction;
-        var dy = (endY - cy) * drawFraction;
-        var p0 = ToDipPoint(cx, cy);
-        var p1 = ToDipPoint(cx + (dx * cos - dy * sin), cy + (dx * sin + dy * cos));
-
-        using (ds.CreateLayer(opacity))
-        {
-            ds.DrawLine(
-                new Vector2(p0.X, p0.Y + offsetDipY),
-                new Vector2(p1.X, p1.Y + offsetDipY),
-                color,
-                21f * Scale,
-                strokeStyle);
-        }
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // 坐标换算与精确 Cubic-Bézier 缓动求解器
-    // ──────────────────────────────────────────────────────────────────────────
-
-    private static Vector2 ToDipPoint(float x, float y) =>
-        new(IconOriginX + x * Scale, IconOriginY + y * Scale);
-
-    private static Rect ToDipRect(float x, float y, float w, float h) =>
-        new(IconOriginX + x * Scale, IconOriginY + y * Scale, w * Scale, h * Scale);
-
-    private static Matrix3x2 PivotTransform(float pivotX, float pivotY, float tx, float ty, float scale)
-    {
-        var pivot = ToDipPoint(pivotX, pivotY);
-        return Matrix3x2.CreateScale(scale, scale, pivot)
-             * Matrix3x2.CreateTranslation(tx * Scale, ty * Scale);
-    }
+    private static Vector3 UniformScale(float s) => new(s, s, 1f);
 
     private static CanvasLinearGradientBrush CreateLinearBrush(
         ICanvasResourceCreator creator,
+        SplashMetrics m,
         CanvasGradientStop[] stops,
         float x1,
         float y1,
@@ -1216,95 +1213,9 @@ internal sealed class StartupSplashOverlay : Component<StartupSplashProps>
         float y2) =>
         new(creator, stops)
         {
-            StartPoint = ToDipPoint(x1, y1),
-            EndPoint = ToDipPoint(x2, y2)
+            StartPoint = m.ToDipPoint(x1, y1),
+            EndPoint = m.ToDipPoint(x2, y2)
         };
 
     private static Color Hex(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
-
-    private static uint PackArgb(byte a, byte r, byte g, byte b) =>
-        ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
-
-    private static Color UnpackArgb(uint argb) =>
-        Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
-
-    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
-
-    private static float WindowProgress(float p, float start, float end)
-    {
-        if (p <= start) return 0f;
-        if (p >= end) return 1f;
-        return (p - start) / (end - start);
-    }
-
-    private static float SampleFluentDecel(float x) => SampleCubicBezier(0.10f, 0.90f, 0.20f, 1.00f, x);
-    private static float SampleNarrative(float x) => SampleCubicBezier(0.22f, 1.00f, 0.36f, 1.00f, x);
-    private static float SampleSettle(float x) => SampleCubicBezier(0.16f, 1.00f, 0.30f, 1.00f, x);
-    private static float SampleRefract(float x) => SampleCubicBezier(0.40f, 0.00f, 0.20f, 1.00f, x);
-
-    private static float SampleCubicBezier(float x1, float y1, float x2, float y2, float x)
-    {
-        if (x <= 0f) return 0f;
-        if (x >= 1f) return 1f;
-
-        float lo = 0f, hi = 1f, t = x;
-        for (var i = 0; i < 6; i++)
-        {
-            var bx = EvalBezier(x1, x2, t) - x;
-            if (MathF.Abs(bx) < 1e-5f) break;
-            if (bx < 0f) lo = t;
-            else hi = t;
-
-            var dx = EvalBezierDeriv(x1, x2, t);
-            if (dx > 1e-4f)
-            {
-                var next = t - bx / dx;
-                t = next > lo && next < hi ? next : (lo + hi) * 0.5f;
-            }
-            else
-            {
-                t = (lo + hi) * 0.5f;
-            }
-        }
-
-        return EvalBezier(y1, y2, t);
-    }
-
-    private static float EvalBezier(float p1, float p2, float t)
-    {
-        var mt = 1f - t;
-        return (3f * mt * mt * t * p1) + (3f * mt * t * t * p2) + (t * t * t);
-    }
-
-    private static float EvalBezierDeriv(float p1, float p2, float t)
-    {
-        var mt = 1f - t;
-        return (3f * mt * mt * p1) + (6f * mt * t * (p2 - p1)) + (3f * t * t * (1f - p2));
-    }
-
-#if DEBUG
-    private static void DumpDebugCanvasFrame(CanvasDevice device, float dpi, SplashRuntime rt, float p, string outPath)
-    {
-        try
-        {
-            using var target = new CanvasRenderTarget(device, CanvasDipWidth, CanvasDipHeight, dpi);
-            using (var ds = target.CreateDrawingSession())
-            {
-                ds.Clear(rt.IsDark ? Hex(0xFF, 0x20, 0x20, 0x20) : Hex(0xFF, 0xF3, 0xF3, 0xF3));
-                DrawAnimatedSplash(ds, rt, p);
-            }
-            var bytes = target.GetPixelBytes();
-            var w = (int)target.SizeInPixels.Width;
-            var h = (int)target.SizeInPixels.Height;
-            var parent = System.IO.Path.GetDirectoryName(outPath);
-            if (!string.IsNullOrEmpty(parent)) System.IO.Directory.CreateDirectory(parent);
-            using var fs = System.IO.File.Create(outPath);
-            using var bw = new System.IO.BinaryWriter(fs);
-            bw.Write(w);
-            bw.Write(h);
-            bw.Write(bytes);
-        }
-        catch { }
-    }
-#endif
 }
