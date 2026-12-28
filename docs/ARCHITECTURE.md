@@ -34,7 +34,7 @@
 
 ### 2.1 界面技术栈
 
-- **框架**：`Microsoft.UI.Reactor`（`0.1.0-preview.18`）+ `Microsoft.WindowsAppSDK`（`2.7.0`，商店 MSIX 默认采用 Framework-Dependent 依赖 `Microsoft.WindowsAppRuntime.2`，独立安装包采用自包含部署）+ `Microsoft.Graphics.Win2D`（`1.4.0`）。
+- **框架**：`Microsoft.UI.Reactor`（`0.1.0-preview.19`）+ `Microsoft.WindowsAppSDK`（`2.7.0`，商店 MSIX 默认采用 Framework-Dependent 依赖 `Microsoft.WindowsAppRuntime.2`，独立安装包采用自包含部署）+ `Microsoft.Graphics.Win2D`（`1.4.0`）。
 - **零 XAML / 零反射 / 零 WebView2**：页面全部用 C# 组件与 Hooks 声明式构建；JSON 序列化统一走 `System.Text.Json` Source Generator（`AppJsonContext.cs`）；Native AOT 运行时投影保活声明于 `ILLink.Descriptors.xml`。
 - **经典原生滚动体系**：统一使用 `ScrollViewer` / `ListView<T>` / `GridView<T>`，禁止使用 WinUI 3 `ScrollView` / `ItemsView`，禁止在 `ScrollViewer` 内嵌套 `ListView` / `GridView`。
 - **主题与视觉**：完全跟随 Windows 11 系统强调色、Mica/MicaAlt 材质与 `Theme.*` 语义画刷；界面图标使用 Microsoft Fluent System Icons 字体（`Assets/Fonts/FluentSystemIcons-{Regular,Filled}.ttf`）。

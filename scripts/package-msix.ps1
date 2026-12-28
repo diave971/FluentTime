@@ -16,7 +16,6 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet('x64', 'arm64')]
     [string[]]$Arch = @('x64'),
 
     [switch]$Store,
@@ -101,7 +100,21 @@ if ($Store) {
     }
 }
 
-$uniqueArch = @($Arch | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
+$parsedArch = @(
+    $Arch |
+        ForEach-Object { $_ -split '[,\s]+' } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { $_.Trim().ToLowerInvariant() }
+)
+if ($parsedArch.Count -eq 0) {
+    throw '必须至少指定一个目标架构（x64 或 arm64）'
+}
+foreach ($itemArch in $parsedArch) {
+    if ($itemArch -notin @('x64', 'arm64')) {
+        throw "不支持的目标架构：$itemArch（仅支持 x64、arm64）"
+    }
+}
+$uniqueArch = @($parsedArch | Select-Object -Unique)
 $runtimeMode = if ($SelfContained) { 'Self-Contained' } else { 'Framework-Dependent (Microsoft.WindowsAppRuntime.2)' }
 Write-Host "==> FluentTime MSIX 打包 (v$semver / MSIX $msixVersion, Arch: $($uniqueArch -join ', '), Mode: $(if ($Store) { 'Microsoft Store (无签名)' } else { '本地侧载测试' }))" -ForegroundColor Cyan
 Write-Host "    Runtime  : $runtimeMode"
@@ -150,6 +163,8 @@ foreach ($a in $uniqueArch) {
             '-p:DebugType=none',
             '-p:DebugSymbols=false',
             "-p:Version=$semver",
+            "-p:AssemblyVersion=$msixVersion",
+            "-p:FileVersion=$msixVersion",
             '-o', $publishDir
         )
         $ilWarnings = New-Object System.Collections.Generic.List[string]
@@ -413,7 +428,7 @@ $isBundle = $stagingDirs.Count -gt 1
 $suffix = if ($Store) { '-store' } else { '' }
 $outExt = if ($isBundle) { '.msixbundle' } else { '.msix' }
 $archTag = if ($isBundle) { ($uniqueArch -join '_') } else { $uniqueArch[0] }
-$outFile = Join-Path $distDir "FluentTime-$semver-$archTag$suffix$outExt"
+$outFile = Join-Path $distDir "FluentTime-$msixVersion-$archTag$suffix$outExt"
 
 $packArgs = New-Object System.Collections.Generic.List[string]
 $packArgs.Add('package')

@@ -31,14 +31,14 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <CetCompat>false</CetCompat>
     <ApplicationIcon>Assets\appicon.ico</ApplicationIcon>
-    <Version Condition="'$(Version)' == ''">0.1.0</Version>
-    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">0.1.0.0</AssemblyVersion>
-    <FileVersion Condition="'$(FileVersion)' == ''">0.1.0.0</FileVersion>
+    <Version Condition="'$(Version)' == ''">1.2612.1</Version>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">1.2612.1.0</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">1.2612.1.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.UI.Reactor" Version="0.1.0-preview.18" />
-    <PackageReference Include="Microsoft.UI.Reactor.Advanced" Version="0.1.0-preview.18" />
+    <PackageReference Include="Microsoft.UI.Reactor" Version="0.1.0-preview.19" />
+    <PackageReference Include="Microsoft.UI.Reactor.Advanced" Version="0.1.0-preview.19" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
