@@ -652,6 +652,13 @@ public sealed class ReportRequestDto
 public sealed class WidgetSummaryRequestDto
 {
     [JsonPropertyName("locale")] public string? Locale { get; set; }
+    [JsonPropertyName("day_offset")] public int? DayOffset { get; set; }
+}
+
+public sealed class WidgetInstanceStateDto
+{
+    [JsonPropertyName("dayOffset")] public int DayOffset { get; set; }
+    [JsonPropertyName("viewMode")] public int ViewMode { get; set; }
 }
 
 public sealed class WidgetAppRowDto
@@ -787,11 +794,22 @@ public sealed class WidgetLabelsDto
     [JsonPropertyName("shortcuts_heading")] public string ShortcutsHeading { get; set; } = string.Empty;
     [JsonPropertyName("privacy_keys_note")] public string PrivacyKeysNote { get; set; } = string.Empty;
     [JsonPropertyName("hour_ticks")] public List<string> HourTicks { get; set; } = [];
+    [JsonPropertyName("yesterday_heading")] public string YesterdayHeading { get; set; } = string.Empty;
+    [JsonPropertyName("yesterday_short_heading")] public string YesterdayShortHeading { get; set; } = string.Empty;
+    [JsonPropertyName("toggle_day_tooltip")] public string ToggleDayTooltip { get; set; } = string.Empty;
+    [JsonPropertyName("toggle_view_tooltip")] public string ToggleViewTooltip { get; set; } = string.Empty;
+    [JsonPropertyName("avg_short_tab")] public string AvgShortTab { get; set; } = string.Empty;
+    [JsonPropertyName("total_short_tab")] public string TotalShortTab { get; set; } = string.Empty;
+    [JsonPropertyName("heatmap_short_tab")] public string HeatmapShortTab { get; set; } = string.Empty;
+    [JsonPropertyName("hourly_short_tab")] public string HourlyShortTab { get; set; } = string.Empty;
+    [JsonPropertyName("view_all_label")] public string ViewAllLabel { get; set; } = string.Empty;
 }
 
 public sealed class WidgetSummaryDto
 {
     [JsonPropertyName("locale")] public string Locale { get; set; } = "zh-CN";
+    [JsonPropertyName("day_offset")] public int DayOffset { get; set; }
+    [JsonPropertyName("is_today")] public bool IsToday { get; set; } = true;
     [JsonPropertyName("day")] public string Day { get; set; } = string.Empty;
     [JsonPropertyName("date_label")] public string DateLabel { get; set; } = string.Empty;
     [JsonPropertyName("updated_at_label")] public string UpdatedAtLabel { get; set; } = string.Empty;

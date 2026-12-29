@@ -278,10 +278,13 @@ public static class CoreBridge
             static c => c.FfiEnvelopeHomeSummaryDto,
             ct);
 
-    public static Task<CoreResult<WidgetSummaryDto>> GetWidgetSummaryAsync(string? locale = null, CancellationToken ct = default) =>
+    public static Task<CoreResult<WidgetSummaryDto>> GetWidgetSummaryAsync(
+        string? locale = null,
+        int? dayOffset = null,
+        CancellationToken ct = default) =>
         InvokeAsync(
             "widget.summary.get",
-            new WidgetSummaryRequestDto { Locale = locale },
+            new WidgetSummaryRequestDto { Locale = locale, DayOffset = dayOffset },
             static c => c.WidgetSummaryRequestDto,
             static c => c.FfiEnvelopeWidgetSummaryDto,
             ct);
