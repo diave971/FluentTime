@@ -87,7 +87,7 @@
             </com:ExeServer>
           </com:ComServer>
         </com:Extension>
-        <!-- Windows 11 小组件扩展声明（FluentTimeToday：Small / Medium / Large） -->
+        <!-- Windows 11 小组件扩展声明（4 个独立小组件：Ring / Bars / Trends / Input，均支持 Small / Medium / Large） -->
         <uap3:Extension Category="windows.appExtension">
           <uap3:AppExtension
             Name="com.microsoft.windows.widgets"
@@ -104,9 +104,9 @@
                 </Activation>
                 <Definitions>
                   <Definition
-                    Id="FluentTimeToday"
-                    DisplayName="ms-resource:WidgetTodayDisplayName"
-                    Description="ms-resource:WidgetTodayDescription"
+                    Id="FluentTimeRing"
+                    DisplayName="ms-resource:WidgetRingDisplayName"
+                    Description="ms-resource:WidgetRingDescription"
                     AllowMultiple="false">
                     <Capabilities>
                       <Capability>
@@ -124,14 +124,14 @@
                         <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
                       </Icons>
                       <Screenshots>
-                        <Screenshot Path="Assets\Widgets\TodayPreview_Light.png" DisplayAltText="ms-resource:WidgetTodayPreviewAlt" />
+                        <Screenshot Path="Assets\Widgets\RingPreview_Light.png" DisplayAltText="ms-resource:WidgetRingPreviewAlt" />
                       </Screenshots>
                       <DarkMode>
                         <Icons>
                           <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
                         </Icons>
                         <Screenshots>
-                          <Screenshot Path="Assets\Widgets\TodayPreview_Dark.png" DisplayAltText="ms-resource:WidgetTodayPreviewAlt" />
+                          <Screenshot Path="Assets\Widgets\RingPreview_Dark.png" DisplayAltText="ms-resource:WidgetRingPreviewAlt" />
                         </Screenshots>
                       </DarkMode>
                       <LightMode>
@@ -139,7 +139,130 @@
                           <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
                         </Icons>
                         <Screenshots>
-                          <Screenshot Path="Assets\Widgets\TodayPreview_Light.png" DisplayAltText="ms-resource:WidgetTodayPreviewAlt" />
+                          <Screenshot Path="Assets\Widgets\RingPreview_Light.png" DisplayAltText="ms-resource:WidgetRingPreviewAlt" />
+                        </Screenshots>
+                      </LightMode>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition
+                    Id="FluentTimeBars"
+                    DisplayName="ms-resource:WidgetBarsDisplayName"
+                    Description="ms-resource:WidgetBarsDescription"
+                    AllowMultiple="false">
+                    <Capabilities>
+                      <Capability>
+                        <Size Name="small" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="medium" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="large" />
+                      </Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons>
+                        <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                      </Icons>
+                      <Screenshots>
+                        <Screenshot Path="Assets\Widgets\BarsPreview_Light.png" DisplayAltText="ms-resource:WidgetBarsPreviewAlt" />
+                      </Screenshots>
+                      <DarkMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\BarsPreview_Dark.png" DisplayAltText="ms-resource:WidgetBarsPreviewAlt" />
+                        </Screenshots>
+                      </DarkMode>
+                      <LightMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\BarsPreview_Light.png" DisplayAltText="ms-resource:WidgetBarsPreviewAlt" />
+                        </Screenshots>
+                      </LightMode>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition
+                    Id="FluentTimeTrends"
+                    DisplayName="ms-resource:WidgetTrendsDisplayName"
+                    Description="ms-resource:WidgetTrendsDescription"
+                    AllowMultiple="false">
+                    <Capabilities>
+                      <Capability>
+                        <Size Name="small" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="medium" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="large" />
+                      </Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons>
+                        <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                      </Icons>
+                      <Screenshots>
+                        <Screenshot Path="Assets\Widgets\TrendsPreview_Light.png" DisplayAltText="ms-resource:WidgetTrendsPreviewAlt" />
+                      </Screenshots>
+                      <DarkMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\TrendsPreview_Dark.png" DisplayAltText="ms-resource:WidgetTrendsPreviewAlt" />
+                        </Screenshots>
+                      </DarkMode>
+                      <LightMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\TrendsPreview_Light.png" DisplayAltText="ms-resource:WidgetTrendsPreviewAlt" />
+                        </Screenshots>
+                      </LightMode>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition
+                    Id="FluentTimeInput"
+                    DisplayName="ms-resource:WidgetInputDisplayName"
+                    Description="ms-resource:WidgetInputDescription"
+                    AllowMultiple="false">
+                    <Capabilities>
+                      <Capability>
+                        <Size Name="small" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="medium" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="large" />
+                      </Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons>
+                        <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                      </Icons>
+                      <Screenshots>
+                        <Screenshot Path="Assets\Widgets\InputPreview_Light.png" DisplayAltText="ms-resource:WidgetInputPreviewAlt" />
+                      </Screenshots>
+                      <DarkMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\InputPreview_Dark.png" DisplayAltText="ms-resource:WidgetInputPreviewAlt" />
+                        </Screenshots>
+                      </DarkMode>
+                      <LightMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\InputPreview_Light.png" DisplayAltText="ms-resource:WidgetInputPreviewAlt" />
                         </Screenshots>
                       </LightMode>
                     </ThemeResources>

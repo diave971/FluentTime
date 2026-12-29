@@ -18,13 +18,40 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>FluentTime Background Tracker</value>
   </data>
-  <data name="WidgetTodayDisplayName" xml:space="preserve">
-    <value>Today's Screen Time</value>
+  <data name="WidgetRingDisplayName" xml:space="preserve">
+    <value>Screen Overview (Ring)</value>
   </data>
-  <data name="WidgetTodayDescription" xml:space="preserve">
-    <value>View today's screen time, input counts, top apps, and 7-day trend</value>
+  <data name="WidgetRingDescription" xml:space="preserve">
+    <value>View today's screen time breakdown by category ring and top app shares</value>
   </data>
-  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
-    <value>Preview of the FluentTime Today's Screen Time widget</value>
+  <data name="WidgetRingPreviewAlt" xml:space="preserve">
+    <value>Preview of the FluentTime Screen Overview (Ring) widget</value>
+  </data>
+  <data name="WidgetBarsDisplayName" xml:space="preserve">
+    <value>Screen Overview (Bars)</value>
+  </data>
+  <data name="WidgetBarsDescription" xml:space="preserve">
+    <value>View today's 24-hour stacked usage bars and most-used apps</value>
+  </data>
+  <data name="WidgetBarsPreviewAlt" xml:space="preserve">
+    <value>Preview of the FluentTime Screen Overview (Bars) widget</value>
+  </data>
+  <data name="WidgetTrendsDisplayName" xml:space="preserve">
+    <value>Trends &amp; Activity</value>
+  </data>
+  <data name="WidgetTrendsDescription" xml:space="preserve">
+    <value>View 7-day daily average trend, week-over-week delta, and 28-day activity heatmap</value>
+  </data>
+  <data name="WidgetTrendsPreviewAlt" xml:space="preserve">
+    <value>Preview of the FluentTime Trends &amp; Activity widget</value>
+  </data>
+  <data name="WidgetInputDisplayName" xml:space="preserve">
+    <value>Keyboard &amp; Mouse</value>
+  </data>
+  <data name="WidgetInputDescription" xml:space="preserve">
+    <value>View today's keystrokes, clicks, mouse distance, key heatmap, and top shortcuts</value>
+  </data>
+  <data name="WidgetInputPreviewAlt" xml:space="preserve">
+    <value>Preview of the FluentTime Keyboard &amp; Mouse widget</value>
   </data>
 </root>

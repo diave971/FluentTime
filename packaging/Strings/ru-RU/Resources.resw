@@ -18,13 +18,40 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>Фоновая служба записи FluentTime</value>
   </data>
-  <data name="WidgetTodayDisplayName" xml:space="preserve">
-    <value>Экранное время сегодня</value>
+  <data name="WidgetRingDisplayName" xml:space="preserve">
+    <value>Обзор экрана (кольцо)</value>
   </data>
-  <data name="WidgetTodayDescription" xml:space="preserve">
-    <value>Экранное время за сегодня, счётчики ввода, топ приложений и тренд за 7 дней</value>
+  <data name="WidgetRingDescription" xml:space="preserve">
+    <value>Распределение экранного времени за сегодня по категориям и доля популярных приложений</value>
   </data>
-  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
-    <value>Предпросмотр виджета FluentTime «Экранное время сегодня»</value>
+  <data name="WidgetRingPreviewAlt" xml:space="preserve">
+    <value>Предпросмотр виджета FluentTime «Обзор экрана (кольцо)»</value>
+  </data>
+  <data name="WidgetBarsDisplayName" xml:space="preserve">
+    <value>Обзор экрана (столбцы)</value>
+  </data>
+  <data name="WidgetBarsDescription" xml:space="preserve">
+    <value>Почасовой график использования за 24 часа по категориям и популярные приложения</value>
+  </data>
+  <data name="WidgetBarsPreviewAlt" xml:space="preserve">
+    <value>Предпросмотр виджета FluentTime «Обзор экрана (столбцы)»</value>
+  </data>
+  <data name="WidgetTrendsDisplayName" xml:space="preserve">
+    <value>Тренды и активность</value>
+  </data>
+  <data name="WidgetTrendsDescription" xml:space="preserve">
+    <value>Среднесуточный тренд за 7 дней, динамика к прошлой неделе и тепловая карта за 28 дней</value>
+  </data>
+  <data name="WidgetTrendsPreviewAlt" xml:space="preserve">
+    <value>Предпросмотр виджета FluentTime «Тренды и активность»</value>
+  </data>
+  <data name="WidgetInputDisplayName" xml:space="preserve">
+    <value>Клавиатура и мышь</value>
+  </data>
+  <data name="WidgetInputDescription" xml:space="preserve">
+    <value>Нажатия клавиш, клики, пробег мыши, тепловая карта клавиш и частые сочетания за сегодня</value>
+  </data>
+  <data name="WidgetInputPreviewAlt" xml:space="preserve">
+    <value>Предпросмотр виджета FluentTime «Клавиатура и мышь»</value>
   </data>
 </root>

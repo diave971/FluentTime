@@ -18,13 +18,40 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>FluentTime 后台记录服务</value>
   </data>
-  <data name="WidgetTodayDisplayName" xml:space="preserve">
-    <value>今日屏幕使用</value>
+  <data name="WidgetRingDisplayName" xml:space="preserve">
+    <value>屏幕概览（环形）</value>
   </data>
-  <data name="WidgetTodayDescription" xml:space="preserve">
-    <value>查看今日屏幕时长、键鼠计数、常用应用与近 7 日趋势</value>
+  <data name="WidgetRingDescription" xml:space="preserve">
+    <value>以分类圆环查看今日屏幕使用构成与常用应用占比</value>
   </data>
-  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
-    <value>FluentTime 今日屏幕使用小组件预览</value>
+  <data name="WidgetRingPreviewAlt" xml:space="preserve">
+    <value>FluentTime 屏幕环形概览小组件预览</value>
+  </data>
+  <data name="WidgetBarsDisplayName" xml:space="preserve">
+    <value>屏幕概览（柱状）</value>
+  </data>
+  <data name="WidgetBarsDescription" xml:space="preserve">
+    <value>以 24 小时堆叠柱状图查看今日使用分布与常用应用</value>
+  </data>
+  <data name="WidgetBarsPreviewAlt" xml:space="preserve">
+    <value>FluentTime 屏幕柱状概览小组件预览</value>
+  </data>
+  <data name="WidgetTrendsDisplayName" xml:space="preserve">
+    <value>周期与趋势</value>
+  </data>
+  <data name="WidgetTrendsDescription" xml:space="preserve">
+    <value>查看近 7 日日均走势、周环比与 28 日活跃热力图</value>
+  </data>
+  <data name="WidgetTrendsPreviewAlt" xml:space="preserve">
+    <value>FluentTime 周期与趋势小组件预览</value>
+  </data>
+  <data name="WidgetInputDisplayName" xml:space="preserve">
+    <value>键鼠活跃</value>
+  </data>
+  <data name="WidgetInputDescription" xml:space="preserve">
+    <value>查看今日按键、点击、鼠标里程、键位热力图与常用快捷键</value>
+  </data>
+  <data name="WidgetInputPreviewAlt" xml:space="preserve">
+    <value>FluentTime 键鼠活跃小组件预览</value>
   </data>
 </root>

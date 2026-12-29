@@ -130,7 +130,17 @@ if (-not (Test-Path -LiteralPath $manifestTemplatePath -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath (Join-Path $storeAssetsDir 'Square150x150Logo.png') -PathType Leaf)) {
     throw "未找到 MSIX 图标资产目录：$storeAssetsDir（请先运行 winapp manifest update-assets）"
 }
-foreach ($widgetPreview in @('Widgets\TodayPreview_Light.png', 'Widgets\TodayPreview_Dark.png')) {
+$requiredWidgetPreviews = @(
+    'Widgets\RingPreview_Light.png',
+    'Widgets\RingPreview_Dark.png',
+    'Widgets\BarsPreview_Light.png',
+    'Widgets\BarsPreview_Dark.png',
+    'Widgets\TrendsPreview_Light.png',
+    'Widgets\TrendsPreview_Dark.png',
+    'Widgets\InputPreview_Light.png',
+    'Widgets\InputPreview_Dark.png'
+)
+foreach ($widgetPreview in $requiredWidgetPreviews) {
     $wpPath = Join-Path $storeAssetsDir $widgetPreview
     if (-not (Test-Path -LiteralPath $wpPath -PathType Leaf)) {
         throw "未找到小组件预览图：$wpPath"
