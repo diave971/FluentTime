@@ -29,7 +29,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -Ge
 # 首次侧载如提示证书不受信任，用管理员 PowerShell 运行一次：
 #   winapp cert install packaging\devcert.pfx
 # 然后安装测试：
-#   Add-AppxPackage dist\FluentTime-1.2612.1.0-x64.msix
+#   Add-AppxPackage dist\FluentTime-1.2612.2.0-x64.msix
 
 # 3. 产出正式提交 Microsoft Store 的无签名 MSIX 包（默认 Framework-Dependent 依赖 Microsoft.WindowsAppRuntime.2，微软认证通过后免费自动签名）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -Store
