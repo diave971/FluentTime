@@ -25,8 +25,9 @@ pub use period::{
 };
 pub use together::{days_together, set_installed_at, together_since};
 pub use widget::{
-    WIDGET_TOP_APPS_LIMIT, WIDGET_TREND_DAYS, WidgetAppUsage, WidgetDayPoint, WidgetRawSummary,
-    widget_summary,
+    WIDGET_ANSI_61_VKS, WIDGET_HEATMAP_WEEKS, WIDGET_TOP_APPS_LIMIT, WIDGET_TOP_SHORTCUTS_LIMIT,
+    WIDGET_TREND_DAYS, WidgetAppUsage, WidgetDayPoint, WidgetRawHeatRow, WidgetRawKeyboard,
+    WidgetRawSummary, WidgetRawTrends, normalize_ansi_vk, widget_summary,
 };
 
 use std::collections::HashMap;

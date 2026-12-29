@@ -799,6 +799,243 @@ pub fn longest_focus_at_label(d: Date, hhmm: &str, locale: Locale) -> String {
     }
 }
 
+/// 小组件分类元数据（稳定 key、6 语言本地化标签、Fluent 数据可视化色板序号）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidgetCategoryMeta {
+    pub key: String,
+    pub label: String,
+    pub color_index: i32,
+}
+
+/// 分类映射：开发/Dev -> 0, 浏览/Browser -> 1, 效率/Productivity -> 2,
+/// 沟通/Communication -> 3, 媒体/Media -> 4, 其他/Other 或自定义 -> 7。
+pub fn widget_category_meta(raw_category: &str, locale: Locale) -> WidgetCategoryMeta {
+    let trimmed = raw_category.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    match (trimmed, lower.as_str()) {
+        ("开发" | "開發", _) | (_, "dev" | "development") => WidgetCategoryMeta {
+            key: "dev".to_string(),
+            label: match locale {
+                Locale::ZhCn => "开发",
+                Locale::ZhTw => "開發",
+                Locale::EnUs => "Dev",
+                Locale::JaJp => "開発",
+                Locale::KoKr => "개발",
+                Locale::RuRu => "Разработка",
+            }
+            .to_string(),
+            color_index: 0,
+        },
+        ("浏览" | "瀏覽", _) | (_, "browser" | "browsing") => WidgetCategoryMeta {
+            key: "browser".to_string(),
+            label: match locale {
+                Locale::ZhCn => "浏览",
+                Locale::ZhTw => "瀏覽",
+                Locale::EnUs => "Browser",
+                Locale::JaJp => "ブラウザ",
+                Locale::KoKr => "브라우저",
+                Locale::RuRu => "Браузер",
+            }
+            .to_string(),
+            color_index: 1,
+        },
+        ("效率", _) | (_, "productivity") => WidgetCategoryMeta {
+            key: "productivity".to_string(),
+            label: match locale {
+                Locale::ZhCn => "效率",
+                Locale::ZhTw => "效率",
+                Locale::EnUs => "Productivity",
+                Locale::JaJp => "生産性",
+                Locale::KoKr => "생산성",
+                Locale::RuRu => "Продуктивность",
+            }
+            .to_string(),
+            color_index: 2,
+        },
+        ("沟通" | "溝通", _) | (_, "communication" | "chat") => WidgetCategoryMeta {
+            key: "communication".to_string(),
+            label: match locale {
+                Locale::ZhCn => "沟通",
+                Locale::ZhTw => "溝通",
+                Locale::EnUs => "Communication",
+                Locale::JaJp => "連絡",
+                Locale::KoKr => "소통",
+                Locale::RuRu => "Общение",
+            }
+            .to_string(),
+            color_index: 3,
+        },
+        ("媒体" | "媒體", _) | (_, "media") => WidgetCategoryMeta {
+            key: "media".to_string(),
+            label: match locale {
+                Locale::ZhCn => "媒体",
+                Locale::ZhTw => "媒體",
+                Locale::EnUs => "Media",
+                Locale::JaJp => "メディア",
+                Locale::KoKr => "미디어",
+                Locale::RuRu => "Медиа",
+            }
+            .to_string(),
+            color_index: 4,
+        },
+        ("设计" | "設計", _) | (_, "design") => WidgetCategoryMeta {
+            key: "design".to_string(),
+            label: match locale {
+                Locale::ZhCn => "设计",
+                Locale::ZhTw => "設計",
+                Locale::EnUs => "Design",
+                Locale::JaJp => "デザイン",
+                Locale::KoKr => "디자인",
+                Locale::RuRu => "Дизайн",
+            }
+            .to_string(),
+            color_index: 7,
+        },
+        ("游戏" | "遊戲", _) | (_, "game" | "games") => WidgetCategoryMeta {
+            key: "game".to_string(),
+            label: match locale {
+                Locale::ZhCn => "游戏",
+                Locale::ZhTw => "遊戲",
+                Locale::EnUs => "Games",
+                Locale::JaJp => "ゲーム",
+                Locale::KoKr => "게임",
+                Locale::RuRu => "Игры",
+            }
+            .to_string(),
+            color_index: 7,
+        },
+        ("系统" | "系統", _) | (_, "system") => WidgetCategoryMeta {
+            key: "system".to_string(),
+            label: match locale {
+                Locale::ZhCn => "系统",
+                Locale::ZhTw => "系統",
+                Locale::EnUs => "System",
+                Locale::JaJp => "システム",
+                Locale::KoKr => "시스템",
+                Locale::RuRu => "Система",
+            }
+            .to_string(),
+            color_index: 7,
+        },
+        ("", _) | ("其他", _) | (_, "other") => widget_other_category_meta(locale),
+        _ => WidgetCategoryMeta {
+            key: format!("custom:{}", trimmed.to_lowercase()),
+            label: trimmed.to_string(),
+            color_index: 7,
+        },
+    }
+}
+
+pub fn widget_other_category_meta(locale: Locale) -> WidgetCategoryMeta {
+    WidgetCategoryMeta {
+        key: "other".to_string(),
+        label: match locale {
+            Locale::ZhCn | Locale::ZhTw => "其他",
+            Locale::EnUs => "Other",
+            Locale::JaJp => "その他",
+            Locale::KoKr => "기타",
+            Locale::RuRu => "Другое",
+        }
+        .to_string(),
+        color_index: 7,
+    }
+}
+
+/// 小组件近 7 日日均较前 7 日日均的中性紧凑差值（如 `+18m` / `-12m` / `±0m`；前 7 日无记录时为 `None`）。
+pub fn format_widget_week_delta_text(
+    daily_avg_secs: i64,
+    prev_daily_avg_secs: Option<i64>,
+    locale: Locale,
+) -> Option<String> {
+    let prev = prev_daily_avg_secs?;
+    let delta_secs = daily_avg_secs - prev;
+    let mins = (delta_secs.abs() + 30) / 60;
+    if mins == 0 {
+        return Some(format!(
+            "±{}",
+            fluenttime_core::i18n::format_short_duration_in(0, locale)
+        ));
+    }
+    let sign = if delta_secs > 0 { "+" } else { "-" };
+    let dur = fluenttime_core::i18n::format_short_duration_in(mins * 60, locale);
+    Some(format!("{sign}{dur}"))
+}
+
+/// 小组件今日按键较昨日同期按键的中性紧凑差值（昨日按键为 0 时返回 `None`）。
+pub fn format_widget_keys_delta_text(
+    today_keys: i64,
+    yesterday_keys: i64,
+    locale: Locale,
+) -> Option<String> {
+    if yesterday_keys <= 0 {
+        return None;
+    }
+    let delta = today_keys - yesterday_keys;
+    if delta == 0 {
+        return Some(
+            match locale {
+                Locale::ZhCn => "较昨日同期 ±0",
+                Locale::ZhTw => "較昨日同期 ±0",
+                Locale::EnUs => "±0 vs yesterday",
+                Locale::JaJp => "昨日同時刻比 ±0",
+                Locale::KoKr => "어제 대비 ±0",
+                Locale::RuRu => "±0 к вчера",
+            }
+            .to_string(),
+        );
+    }
+    let sign = if delta > 0 { "+" } else { "-" };
+    let cnt = format_count_in(delta.abs(), locale);
+    Some(match locale {
+        Locale::ZhCn => format!("较昨日同期 {sign}{cnt}"),
+        Locale::ZhTw => format!("較昨日同期 {sign}{cnt}"),
+        Locale::EnUs => format!("{sign}{cnt} vs yesterday"),
+        Locale::JaJp => format!("昨日同時刻比 {sign}{cnt}"),
+        Locale::KoKr => format!("어제 대비 {sign}{cnt}"),
+        Locale::RuRu => format!("{sign}{cnt} к вчера"),
+    })
+}
+
+pub fn format_widget_streak_text(days: i64, locale: Locale) -> String {
+    let n = days.max(0);
+    match locale {
+        Locale::ZhCn | Locale::ZhTw => format!("{n} 天"),
+        Locale::EnUs => format!("{n}d"),
+        Locale::JaJp => format!("{n}日"),
+        Locale::KoKr => format!("{n}일"),
+        Locale::RuRu => format!("{n} дн."),
+    }
+}
+
+pub fn format_widget_total_days_text(days: i64, locale: Locale) -> String {
+    let n = days.max(0);
+    match locale {
+        Locale::ZhCn => format!("累计 {n} 天"),
+        Locale::ZhTw => format!("累計 {n} 天"),
+        Locale::EnUs => {
+            if n == 1 {
+                "1 day".to_string()
+            } else {
+                format!("{n} days")
+            }
+        }
+        Locale::JaJp => format!("累計 {n} 日"),
+        Locale::KoKr => format!("누적 {n}일"),
+        Locale::RuRu => format!("Всего {n} дн."),
+    }
+}
+
+pub fn widget_heatmap_row_labels(locale: Locale) -> [&'static str; 4] {
+    match locale {
+        Locale::ZhCn => ["3周前", "2周前", "上周", "本周"],
+        Locale::ZhTw => ["3週前", "2週前", "上週", "本週"],
+        Locale::EnUs => ["3w", "2w", "Last", "This"],
+        Locale::JaJp => ["3週前", "2週前", "先週", "今週"],
+        Locale::KoKr => ["3주전", "2주전", "지난주", "이번주"],
+        Locale::RuRu => ["3н", "2н", "Прош.", "Эта"],
+    }
+}
+
 /// 小组件 6 语言界面静态标签集（全部由 Rust 统一格式化输出，C# 侧零业务翻译逻辑）。
 #[derive(Debug, Clone, Copy)]
 pub struct WidgetStaticLabels {
@@ -820,6 +1057,26 @@ pub struct WidgetStaticLabels {
     pub status_recording_short: &'static str,
     pub status_paused_short: &'static str,
     pub status_offline_short: &'static str,
+    pub active_apps_label: &'static str,
+    pub top_category_label: &'static str,
+    pub longest_app_label: &'static str,
+    pub categories_heading: &'static str,
+    pub daily_avg_label: &'static str,
+    pub vs_last_week_label: &'static str,
+    pub streak_label: &'static str,
+    pub peak_hour_label: &'static str,
+    pub heatmap_28d_heading: &'static str,
+    pub week_categories_heading: &'static str,
+    pub less_label: &'static str,
+    pub more_label: &'static str,
+    pub lclick_label: &'static str,
+    pub rclick_label: &'static str,
+    pub scroll_label: &'static str,
+    pub hourly_keys_heading: &'static str,
+    pub key_heatmap_heading: &'static str,
+    pub shortcuts_heading: &'static str,
+    pub privacy_keys_note: &'static str,
+    pub hour_ticks: [&'static str; 4],
 }
 
 pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
@@ -843,6 +1100,26 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             status_recording_short: "记录中",
             status_paused_short: "已暂停",
             status_offline_short: "未运行",
+            active_apps_label: "活跃应用",
+            top_category_label: "主要分类",
+            longest_app_label: "最久应用",
+            categories_heading: "分类占比",
+            daily_avg_label: "7日日均",
+            vs_last_week_label: "较上周",
+            streak_label: "连续记录",
+            peak_hour_label: "峰值时段",
+            heatmap_28d_heading: "近 28 日活跃",
+            week_categories_heading: "分类构成",
+            less_label: "少",
+            more_label: "多",
+            lclick_label: "左键",
+            rclick_label: "右键",
+            scroll_label: "滚轮",
+            hourly_keys_heading: "24 小时按键分布",
+            key_heatmap_heading: "键位热力分布",
+            shortcuts_heading: "常用快捷键",
+            privacy_keys_note: "仅统计按键频次，绝不记录输入内容",
+            hour_ticks: ["0时", "6时", "12时", "18时"],
         },
         Locale::ZhTw => WidgetStaticLabels {
             app_title: "FluentTime",
@@ -863,6 +1140,26 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             status_recording_short: "記錄中",
             status_paused_short: "已暫停",
             status_offline_short: "未執行",
+            active_apps_label: "活躍應用",
+            top_category_label: "主要分類",
+            longest_app_label: "最久應用",
+            categories_heading: "分類佔比",
+            daily_avg_label: "7日日均",
+            vs_last_week_label: "較上週",
+            streak_label: "連續記錄",
+            peak_hour_label: "峰值時段",
+            heatmap_28d_heading: "近 28 日活躍",
+            week_categories_heading: "分類構成",
+            less_label: "少",
+            more_label: "多",
+            lclick_label: "左鍵",
+            rclick_label: "右鍵",
+            scroll_label: "滾輪",
+            hourly_keys_heading: "24 小時按鍵分佈",
+            key_heatmap_heading: "鍵位熱力分佈",
+            shortcuts_heading: "常用快速鍵",
+            privacy_keys_note: "僅統計按鍵頻次，絕不記錄輸入內容",
+            hour_ticks: ["0時", "6時", "12時", "18時"],
         },
         Locale::EnUs => WidgetStaticLabels {
             app_title: "FluentTime",
@@ -883,6 +1180,26 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             status_recording_short: "Active",
             status_paused_short: "Paused",
             status_offline_short: "Offline",
+            active_apps_label: "Active apps",
+            top_category_label: "Top category",
+            longest_app_label: "Most used",
+            categories_heading: "Categories",
+            daily_avg_label: "7d avg",
+            vs_last_week_label: "vs last week",
+            streak_label: "Streak",
+            peak_hour_label: "Peak hour",
+            heatmap_28d_heading: "Last 28 days",
+            week_categories_heading: "Category mix",
+            less_label: "Less",
+            more_label: "More",
+            lclick_label: "Left click",
+            rclick_label: "Right click",
+            scroll_label: "Scroll",
+            hourly_keys_heading: "24-hour keystrokes",
+            key_heatmap_heading: "Key heatmap",
+            shortcuts_heading: "Top shortcuts",
+            privacy_keys_note: "Counts only · never records typed content",
+            hour_ticks: ["0h", "6h", "12h", "18h"],
         },
         Locale::JaJp => WidgetStaticLabels {
             app_title: "FluentTime",
@@ -903,6 +1220,26 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             status_recording_short: "記録中",
             status_paused_short: "一時停止",
             status_offline_short: "停止中",
+            active_apps_label: "使用アプリ",
+            top_category_label: "主な分類",
+            longest_app_label: "最長アプリ",
+            categories_heading: "カテゴリ構成",
+            daily_avg_label: "7日平均",
+            vs_last_week_label: "先週比",
+            streak_label: "連続記録",
+            peak_hour_label: "ピーク時間帯",
+            heatmap_28d_heading: "直近 28 日間の活動",
+            week_categories_heading: "カテゴリ内訳",
+            less_label: "少",
+            more_label: "多",
+            lclick_label: "左クリック",
+            rclick_label: "右クリック",
+            scroll_label: "スクロール",
+            hourly_keys_heading: "24 時間キー入力",
+            key_heatmap_heading: "キーヒートマップ",
+            shortcuts_heading: "よく使うショートカット",
+            privacy_keys_note: "回数のみ集計・入力内容は記録しません",
+            hour_ticks: ["0時", "6時", "12時", "18時"],
         },
         Locale::KoKr => WidgetStaticLabels {
             app_title: "FluentTime",
@@ -923,6 +1260,26 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             status_recording_short: "기록 중",
             status_paused_short: "일시 중지",
             status_offline_short: "중지됨",
+            active_apps_label: "활성 앱",
+            top_category_label: "주요 분류",
+            longest_app_label: "최다 사용",
+            categories_heading: "분류 비중",
+            daily_avg_label: "7일 평균",
+            vs_last_week_label: "지난주 대비",
+            streak_label: "연속 기록",
+            peak_hour_label: "피크 시간대",
+            heatmap_28d_heading: "최근 28일 활동",
+            week_categories_heading: "분류 구성",
+            less_label: "적음",
+            more_label: "많음",
+            lclick_label: "좌클릭",
+            rclick_label: "우클릭",
+            scroll_label: "스크롤",
+            hourly_keys_heading: "24시간 키 입력",
+            key_heatmap_heading: "키 히트맵",
+            shortcuts_heading: "주요 단축키",
+            privacy_keys_note: "횟수만 집계 · 입력 내용은 기록하지 않음",
+            hour_ticks: ["0시", "6시", "12시", "18시"],
         },
         Locale::RuRu => WidgetStaticLabels {
             app_title: "FluentTime",
@@ -943,6 +1300,26 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             status_recording_short: "Учёт",
             status_paused_short: "Пауза",
             status_offline_short: "Офлайн",
+            active_apps_label: "Приложения",
+            top_category_label: "Категория",
+            longest_app_label: "Лидер",
+            categories_heading: "Категории",
+            daily_avg_label: "Средн. 7д",
+            vs_last_week_label: "К прош. нед.",
+            streak_label: "Серия",
+            peak_hour_label: "Пиковый час",
+            heatmap_28d_heading: "Активность за 28 дн.",
+            week_categories_heading: "По категориям",
+            less_label: "Меньше",
+            more_label: "Больше",
+            lclick_label: "ЛКМ",
+            rclick_label: "ПКМ",
+            scroll_label: "Прокрутка",
+            hourly_keys_heading: "Нажатия по часам",
+            key_heatmap_heading: "Тепловая карта клавиш",
+            shortcuts_heading: "Частые сочетания",
+            privacy_keys_note: "Только счётчик · текст ввода не сохраняется",
+            hour_ticks: ["0ч", "6ч", "12ч", "18ч"],
         },
     }
 }
@@ -1895,6 +2272,60 @@ mod tests {
             assert!(!wl.status_recording_short.is_empty());
             assert!(!wl.status_paused_short.is_empty());
             assert!(!wl.status_offline_short.is_empty());
+            assert!(!wl.active_apps_label.is_empty());
+            assert!(!wl.top_category_label.is_empty());
+            assert!(!wl.longest_app_label.is_empty());
+            assert!(!wl.categories_heading.is_empty());
+            assert!(!wl.daily_avg_label.is_empty());
+            assert!(!wl.vs_last_week_label.is_empty());
+            assert!(!wl.streak_label.is_empty());
+            assert!(!wl.peak_hour_label.is_empty());
+            assert!(!wl.heatmap_28d_heading.is_empty());
+            assert!(!wl.week_categories_heading.is_empty());
+            assert!(!wl.less_label.is_empty());
+            assert!(!wl.more_label.is_empty());
+            assert!(!wl.lclick_label.is_empty());
+            assert!(!wl.rclick_label.is_empty());
+            assert!(!wl.scroll_label.is_empty());
+            assert!(!wl.hourly_keys_heading.is_empty());
+            assert!(!wl.key_heatmap_heading.is_empty());
+            assert!(!wl.shortcuts_heading.is_empty());
+            assert!(!wl.privacy_keys_note.is_empty());
+            assert!(wl.hour_ticks.iter().all(|t| !t.is_empty()));
+
+            assert_eq!(widget_category_meta("开发", loc).color_index, 0);
+            assert_eq!(widget_category_meta("浏览", loc).color_index, 1);
+            assert_eq!(widget_category_meta("效率", loc).color_index, 2);
+            assert_eq!(widget_category_meta("沟通", loc).color_index, 3);
+            assert_eq!(widget_category_meta("媒体", loc).color_index, 4);
+            assert_eq!(widget_category_meta("其他", loc).color_index, 7);
+            assert_eq!(widget_category_meta("自定义分组", loc).color_index, 7);
+            assert!(widget_heatmap_row_labels(loc).iter().all(|s| !s.is_empty()));
+            assert!(!format_widget_streak_text(14, loc).is_empty());
+            assert!(!format_widget_total_days_text(42, loc).is_empty());
+            assert!(format_widget_week_delta_text(1800, Some(720), loc).is_some());
+            assert!(format_widget_week_delta_text(720, Some(1800), loc).is_some());
+            assert!(format_widget_week_delta_text(720, Some(720), loc).is_some());
+            assert_eq!(format_widget_week_delta_text(720, None, loc), None);
+            assert_eq!(format_widget_keys_delta_text(500, 0, loc), None);
+            assert!(format_widget_keys_delta_text(500, 300, loc).is_some());
+            assert!(format_widget_keys_delta_text(300, 300, loc).is_some());
         }
+        assert_eq!(
+            format_widget_week_delta_text(30 * 60, Some(12 * 60), Locale::EnUs).as_deref(),
+            Some("+18m")
+        );
+        assert_eq!(
+            format_widget_week_delta_text(18 * 60, Some(30 * 60), Locale::EnUs).as_deref(),
+            Some("-12m")
+        );
+        assert_eq!(
+            format_widget_week_delta_text(18 * 60 + 10, Some(18 * 60), Locale::EnUs).as_deref(),
+            Some("±0m")
+        );
+        assert_eq!(format_widget_streak_text(14, Locale::ZhCn), "14 天");
+        assert_eq!(format_widget_streak_text(14, Locale::EnUs), "14d");
+        assert_eq!(format_widget_total_days_text(42, Locale::ZhCn), "累计 42 天");
+        assert_eq!(format_widget_total_days_text(42, Locale::EnUs), "42 days");
     }
 }

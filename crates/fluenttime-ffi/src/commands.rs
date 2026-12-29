@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -104,12 +104,40 @@ pub struct WidgetAppRowDto {
     pub app_id: i64,
     pub name: String,
     pub exe_name: String,
+    pub icon_path: Option<String>,
+    pub category_label: String,
+    pub category_color_index: i32,
     pub color_index: i32,
     pub secs: i64,
     pub duration_text: String,
     pub short_duration_text: String,
     pub share: f64,
     pub share_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetCategoryRowDto {
+    pub key: String,
+    pub label: String,
+    pub color_index: i32,
+    pub secs: i64,
+    pub duration_text: String,
+    pub short_duration_text: String,
+    pub share: f64,
+    pub share_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetHourlySegDto {
+    pub color_index: i32,
+    pub secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetHourlySlotDto {
+    pub hour: u8,
+    pub total_secs: i64,
+    pub segments: Vec<WidgetHourlySegDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +149,47 @@ pub struct WidgetTrendDayDto {
     pub short_duration_text: String,
     pub ratio: f64,
     pub is_today: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetHeatRowDto {
+    pub label: String,
+    pub today_col: i32,
+    pub levels: [i32; 7],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTrendsDto {
+    pub daily_avg_secs: i64,
+    pub daily_avg_text: String,
+    pub daily_avg_short_text: String,
+    pub avg_ratio: f64,
+    pub week_total_text: String,
+    pub week_delta_text: Option<String>,
+    pub peak_hour_label: String,
+    pub streak_days: i64,
+    pub streak_text: String,
+    pub total_days_text: String,
+    pub heatmap_28d: Vec<WidgetHeatRowDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetShortcutDto {
+    pub combo: String,
+    pub count: i64,
+    pub count_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetKeyboardDto {
+    pub keys_delta_text: Option<String>,
+    pub lclick_text: String,
+    pub rclick_text: String,
+    pub scroll_text: String,
+    pub peak_hour_text: String,
+    pub hourly_keys: Vec<i64>,
+    pub ansi_heat_levels: Vec<u8>,
+    pub top_shortcuts: Vec<WidgetShortcutDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +212,26 @@ pub struct WidgetLabelsDto {
     pub status_recording_short: String,
     pub status_paused_short: String,
     pub status_offline_short: String,
+    pub active_apps_label: String,
+    pub top_category_label: String,
+    pub longest_app_label: String,
+    pub categories_heading: String,
+    pub daily_avg_label: String,
+    pub vs_last_week_label: String,
+    pub streak_label: String,
+    pub peak_hour_label: String,
+    pub heatmap_28d_heading: String,
+    pub week_categories_heading: String,
+    pub less_label: String,
+    pub more_label: String,
+    pub lclick_label: String,
+    pub rclick_label: String,
+    pub scroll_label: String,
+    pub hourly_keys_heading: String,
+    pub key_heatmap_heading: String,
+    pub shortcuts_heading: String,
+    pub privacy_keys_note: String,
+    pub hour_ticks: [String; 4],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,9 +246,14 @@ pub struct WidgetSummaryDto {
     pub yesterday_same_time_secs: Option<i64>,
     pub delta_secs: Option<i64>,
     pub delta_text: Option<String>,
+    pub active_app_count: usize,
     pub input: InputSummaryDto,
     pub top_apps: Vec<WidgetAppRowDto>,
+    pub categories: Vec<WidgetCategoryRowDto>,
+    pub hourly_bars: Vec<WidgetHourlySlotDto>,
     pub trend_7d: Vec<WidgetTrendDayDto>,
+    pub trends: WidgetTrendsDto,
+    pub keyboard: WidgetKeyboardDto,
     pub daemon: DaemonStatusDto,
     pub labels: WidgetLabelsDto,
 }
@@ -3426,6 +3520,131 @@ fn format_widget_short_duration(secs: i64, locale: Locale) -> String {
     }
 }
 
+fn build_widget_categories(
+    apps: &[fluenttime_core::model::AppUsage],
+    app_map: &HashMap<AppId, AppInfo>,
+    cfg: &Config,
+    locale: Locale,
+) -> Vec<WidgetCategoryRowDto> {
+    let mut grouped: HashMap<String, (String, i32, i64)> = HashMap::new();
+    for app in apps.iter().filter(|a| a.secs > 0) {
+        let exe_name = app_exe_of(app_map, app.app_id);
+        let raw_cat = cfg.record.category_for(&exe_name);
+        let meta = l10n::widget_category_meta(&raw_cat, locale);
+        grouped
+            .entry(meta.key)
+            .and_modify(|entry| entry.2 += app.secs)
+            .or_insert((meta.label, meta.color_index, app.secs));
+    }
+
+    let mut ranked: Vec<(String, String, i32, i64)> = grouped
+        .into_iter()
+        .filter(|(_, (_, _, secs))| *secs > 0)
+        .map(|(key, (label, color_index, secs))| (key, label, color_index, secs))
+        .collect();
+    ranked.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+
+    let top4: Vec<(String, String, i32, i64)> = if ranked.len() <= 4 {
+        ranked
+    } else if let Some(other_idx) = ranked[..3].iter().position(|c| c.0 == "other") {
+        // 前 3 名已含 "other"：保留其余前 3 个非 other 分类，并将第 5+ 项合并进既有 other
+        let mut non_other = Vec::with_capacity(3);
+        let mut other_secs = 0i64;
+        for (key, label, color_index, secs) in ranked {
+            if key != "other" && non_other.len() < 3 {
+                non_other.push((key, label, color_index, secs));
+            } else {
+                other_secs += secs;
+            }
+        }
+        let other_meta = l10n::widget_other_category_meta(locale);
+        non_other.insert(
+            other_idx.min(non_other.len()),
+            (
+                other_meta.key,
+                other_meta.label,
+                other_meta.color_index,
+                other_secs,
+            ),
+        );
+        non_other
+    } else {
+        let mut head: Vec<(String, String, i32, i64)> = ranked[..3].to_vec();
+        let tail_secs: i64 = ranked[3..].iter().map(|c| c.3).sum();
+        let other_meta = l10n::widget_other_category_meta(locale);
+        head.push((
+            other_meta.key,
+            other_meta.label,
+            other_meta.color_index,
+            tail_secs,
+        ));
+        head
+    };
+
+    let total_secs: i64 = top4.iter().map(|c| c.3).sum();
+    top4.into_iter()
+        .map(|(key, label, color_index, secs)| {
+            let share = if total_secs > 0 {
+                (secs as f64 / total_secs as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            WidgetCategoryRowDto {
+                key,
+                label,
+                color_index,
+                secs,
+                duration_text: format_widget_duration(secs, locale),
+                short_duration_text: format_widget_short_duration(secs, locale),
+                share,
+                share_percent: (share * 100.0).round().clamp(0.0, 100.0) as u32,
+            }
+        })
+        .collect()
+}
+
+fn build_widget_hourly_bars(
+    hourly_app_secs: &[Vec<(AppId, i64)>],
+    app_map: &HashMap<AppId, AppInfo>,
+    cfg: &Config,
+    locale: Locale,
+) -> Vec<WidgetHourlySlotDto> {
+    (0..24u8)
+        .map(|hour| {
+            let mut by_color: BTreeMap<i32, i64> = BTreeMap::new();
+            if let Some(entries) = hourly_app_secs.get(usize::from(hour)) {
+                for &(app_id, secs) in entries {
+                    if secs > 0 {
+                        let exe_name = app_exe_of(app_map, app_id);
+                        let raw_cat = cfg.record.category_for(&exe_name);
+                        let color_index = l10n::widget_category_meta(&raw_cat, locale).color_index;
+                        *by_color.entry(color_index).or_insert(0) += secs;
+                    }
+                }
+            }
+            let mut remaining = 3600i64;
+            let mut total_secs = 0i64;
+            let mut segments = Vec::with_capacity(by_color.len());
+            for (color_index, secs) in by_color {
+                let clamped = secs.max(0).min(remaining);
+                if clamped > 0 {
+                    segments.push(WidgetHourlySegDto {
+                        color_index,
+                        secs: clamped,
+                    });
+                    total_secs += clamped;
+                    remaining -= clamped;
+                }
+            }
+            WidgetHourlySlotDto {
+                hour,
+                total_secs: total_secs.clamp(0, 3600),
+                segments,
+            }
+        })
+        .collect()
+}
+
 fn handle_widget_summary(data_dir: &Path, payload: &[u8]) -> Result<WidgetSummaryDto, String> {
     let req: WidgetSummaryRequest = if payload.is_empty() {
         WidgetSummaryRequest::default()
@@ -3438,13 +3657,23 @@ fn handle_widget_summary(data_dir: &Path, payload: &[u8]) -> Result<WidgetSummar
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(Locale::from_lang_tag);
-    handle_widget_summary_at(data_dir, None, locale_override)
+    handle_widget_summary_with_delta(data_dir, None, locale_override, None)
 }
 
+#[cfg(test)]
 fn handle_widget_summary_at(
     data_dir: &Path,
     now_override: Option<i64>,
     locale_override: Option<Locale>,
+) -> Result<WidgetSummaryDto, String> {
+    handle_widget_summary_with_delta(data_dir, now_override, locale_override, None)
+}
+
+fn handle_widget_summary_with_delta(
+    data_dir: &Path,
+    now_override: Option<i64>,
+    locale_override: Option<Locale>,
+    delta_override: Option<LiveDelta>,
 ) -> Result<WidgetSummaryDto, String> {
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let locale = locale_override.unwrap_or_else(|| l10n::resolve_locale(&cfg));
@@ -3453,8 +3682,8 @@ fn handle_widget_summary_at(
     let pipe = pipe_name_for(data_dir);
 
     let db = open_db_readonly(data_dir);
-    let (snapshot, _running, delta) = if now_override.is_some() {
-        (None, false, None)
+    let (snapshot, _running, delta) = if now_override.is_some() || delta_override.is_some() {
+        (None, false, delta_override)
     } else {
         pipe_client::live_snapshot(db.as_ref(), &pipe)
     };
@@ -3479,18 +3708,29 @@ fn handle_widget_summary_at(
     let top_apps: Vec<WidgetAppRowDto> = raw
         .top_apps
         .iter()
-        .map(|a| WidgetAppRowDto {
-            app_id: a.app_id,
-            name: app_name_of(&app_map, a.app_id, locale),
-            exe_name: app_exe_of(&app_map, a.app_id),
-            color_index: color_index_for(a.app_id),
-            secs: a.secs,
-            duration_text: format_widget_duration(a.secs, locale),
-            short_duration_text: format_widget_short_duration(a.secs, locale),
-            share: a.share,
-            share_percent: (a.share * 100.0).round().clamp(0.0, 100.0) as u32,
+        .map(|a| {
+            let exe_name = app_exe_of(&app_map, a.app_id);
+            let raw_cat = cfg.record.category_for(&exe_name);
+            let cat_meta = l10n::widget_category_meta(&raw_cat, locale);
+            WidgetAppRowDto {
+                app_id: a.app_id,
+                name: app_name_of(&app_map, a.app_id, locale),
+                exe_name,
+                icon_path: ensure_icon_cached(data_dir, db.as_ref(), a.app_id),
+                category_label: cat_meta.label,
+                category_color_index: cat_meta.color_index,
+                color_index: color_index_for(a.app_id),
+                secs: a.secs,
+                duration_text: format_widget_duration(a.secs, locale),
+                short_duration_text: format_widget_short_duration(a.secs, locale),
+                share: a.share,
+                share_percent: (a.share * 100.0).round().clamp(0.0, 100.0) as u32,
+            }
         })
         .collect();
+
+    let categories = build_widget_categories(&raw.apps, &app_map, &cfg, locale);
+    let hourly_bars = build_widget_hourly_bars(&raw.hourly_app_secs, &app_map, &cfg, locale);
 
     let trend_7d: Vec<WidgetTrendDayDto> = raw
         .trend_7d
@@ -3505,6 +3745,84 @@ fn handle_widget_summary_at(
             is_today: d.is_today,
         })
         .collect();
+
+    let peak_screen_hour_label = hourly_bars
+        .iter()
+        .max_by(|a, b| a.total_secs.cmp(&b.total_secs).then(b.hour.cmp(&a.hour)))
+        .filter(|slot| slot.total_secs > 0)
+        .map(|slot| format!("{:02}:00", slot.hour))
+        .unwrap_or_else(|| "—".to_string());
+
+    let heat_row_labels = l10n::widget_heatmap_row_labels(locale);
+    let heatmap_28d: Vec<WidgetHeatRowDto> = raw
+        .trends
+        .heatmap_28d
+        .iter()
+        .map(|r| WidgetHeatRowDto {
+            label: heat_row_labels
+                .get(r.week_index)
+                .copied()
+                .unwrap_or("")
+                .to_string(),
+            today_col: r.today_col,
+            levels: r.levels,
+        })
+        .collect();
+
+    let trends = WidgetTrendsDto {
+        daily_avg_secs: raw.trends.daily_avg_secs,
+        daily_avg_text: format_widget_duration(raw.trends.daily_avg_secs, locale),
+        daily_avg_short_text: format_widget_short_duration(raw.trends.daily_avg_secs, locale),
+        avg_ratio: raw.trends.avg_ratio,
+        week_total_text: format_widget_duration(raw.trends.week_total_secs, locale),
+        week_delta_text: l10n::format_widget_week_delta_text(
+            raw.trends.daily_avg_secs,
+            raw.trends.prev_daily_avg_secs,
+            locale,
+        ),
+        peak_hour_label: peak_screen_hour_label,
+        streak_days: raw.trends.streak_days,
+        streak_text: l10n::format_widget_streak_text(raw.trends.streak_days, locale),
+        total_days_text: l10n::format_widget_total_days_text(raw.trends.total_active_days, locale),
+        heatmap_28d,
+    };
+
+    let peak_keys_hour_text = raw
+        .keyboard
+        .hourly_keys
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|(hi, a), (hj, b)| a.cmp(b).then(hj.cmp(hi)))
+        .filter(|(_, c)| *c > 0)
+        .map(|(h, c)| format!("{h:02}:00 · {}", format_count_in(c, locale)))
+        .unwrap_or_else(|| "—".to_string());
+
+    let top_shortcuts: Vec<WidgetShortcutDto> = raw
+        .keyboard
+        .top_shortcuts
+        .iter()
+        .map(|(combo, count)| WidgetShortcutDto {
+            combo: combo.clone(),
+            count: *count,
+            count_text: format_count_in(*count, locale),
+        })
+        .collect();
+
+    let keyboard = WidgetKeyboardDto {
+        keys_delta_text: l10n::format_widget_keys_delta_text(
+            raw.input.keys,
+            raw.keyboard.yesterday_keys,
+            locale,
+        ),
+        lclick_text: format_count_in(raw.input.lclick, locale),
+        rclick_text: format_count_in(raw.input.rclick, locale),
+        scroll_text: format_count_in(raw.input.scroll, locale),
+        peak_hour_text: peak_keys_hour_text,
+        hourly_keys: raw.keyboard.hourly_keys.to_vec(),
+        ansi_heat_levels: raw.keyboard.ansi_heat_levels.to_vec(),
+        top_shortcuts,
+    };
 
     let delta_text = match (raw.delta_secs, raw.yesterday_same_time_secs) {
         (Some(d), Some(y)) => {
@@ -3548,6 +3866,26 @@ fn handle_widget_summary_at(
         status_recording_short: lbl.status_recording_short.to_string(),
         status_paused_short: lbl.status_paused_short.to_string(),
         status_offline_short: lbl.status_offline_short.to_string(),
+        active_apps_label: lbl.active_apps_label.to_string(),
+        top_category_label: lbl.top_category_label.to_string(),
+        longest_app_label: lbl.longest_app_label.to_string(),
+        categories_heading: lbl.categories_heading.to_string(),
+        daily_avg_label: lbl.daily_avg_label.to_string(),
+        vs_last_week_label: lbl.vs_last_week_label.to_string(),
+        streak_label: lbl.streak_label.to_string(),
+        peak_hour_label: lbl.peak_hour_label.to_string(),
+        heatmap_28d_heading: lbl.heatmap_28d_heading.to_string(),
+        week_categories_heading: lbl.week_categories_heading.to_string(),
+        less_label: lbl.less_label.to_string(),
+        more_label: lbl.more_label.to_string(),
+        lclick_label: lbl.lclick_label.to_string(),
+        rclick_label: lbl.rclick_label.to_string(),
+        scroll_label: lbl.scroll_label.to_string(),
+        hourly_keys_heading: lbl.hourly_keys_heading.to_string(),
+        key_heatmap_heading: lbl.key_heatmap_heading.to_string(),
+        shortcuts_heading: lbl.shortcuts_heading.to_string(),
+        privacy_keys_note: lbl.privacy_keys_note.to_string(),
+        hour_ticks: lbl.hour_ticks.map(str::to_string),
     };
 
     Ok(WidgetSummaryDto {
@@ -3561,9 +3899,14 @@ fn handle_widget_summary_at(
         yesterday_same_time_secs: raw.yesterday_same_time_secs,
         delta_secs: raw.delta_secs,
         delta_text,
+        active_app_count: raw.active_app_count,
         input: to_input_dto(&raw.input, locale),
         top_apps,
+        categories,
+        hourly_bars,
         trend_7d,
+        trends,
+        keyboard,
         daemon,
         labels,
     })
@@ -3783,8 +4126,10 @@ mod appearance_tests {
     }
 
     #[test]
-    fn widget_summary_formats_all_six_locales_and_merges_db() {
-        use fluenttime_core::model::{FlushBatch, FocusSpan, InputCounts, InputMinute, NewApp};
+    fn widget_summary_formats_all_six_locales_and_merges_db_and_live_delta() {
+        use fluenttime_core::model::{
+            FlushBatch, FocusSpan, InputCounts, InputMinute, KeyHourCount, NewApp, ShortcutCount,
+        };
         use time::macros::datetime;
 
         let dir = std::env::temp_dir().join(format!(
@@ -3806,26 +4151,39 @@ mod appearance_tests {
         };
         let now = local(datetime!(2026-12-29 16:30));
 
-        // 1. 空库：7 日趋势完整，今日时长为 0
+        // 1. 空库：7 日趋势、24h 柱槽、28d 4x7 热力图与 61 键热力图骨架完整
         let empty = handle_widget_summary_at(&dir, Some(now), Some(Locale::ZhCn)).unwrap();
         assert_eq!(empty.day, "2026-12-29");
         assert_eq!(empty.screen_secs, 0);
+        assert_eq!(empty.active_app_count, 0);
         assert_eq!(empty.screen_duration_text, "0 分钟");
         assert_eq!(empty.trend_7d.len(), 7);
         assert!(empty.trend_7d[6].is_today);
         assert!(empty.top_apps.is_empty());
+        assert!(empty.categories.is_empty());
+        assert_eq!(empty.hourly_bars.len(), 24);
+        assert!(empty.hourly_bars.iter().all(|b| b.total_secs == 0 && b.segments.is_empty()));
+        assert_eq!(empty.trends.peak_hour_label, "—");
+        assert_eq!(empty.trends.week_delta_text, None);
+        assert_eq!(empty.trends.heatmap_28d.len(), 4);
+        assert_eq!(empty.keyboard.keys_delta_text, None);
+        assert_eq!(empty.keyboard.peak_hour_text, "—");
+        assert_eq!(empty.keyboard.hourly_keys.len(), 24);
+        assert_eq!(empty.keyboard.ansi_heat_levels.len(), 61);
         assert_eq!(empty.delta_text, None);
 
-        // 2. 写入 6 个应用 + 昨日记录，验证 Top 5 截断、占比、中性环比与 6 语格式化
+        // 2. 写入 7 个应用（覆盖 6 大分类：开发/浏览/沟通/效率/媒体/其他 -> Top 4 自动将第 4+ 归入 Other）
         let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+        let fake_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let mut ids = Vec::new();
-        for (exe, title) in [
-            ("Code.exe", "VS Code"),
-            ("msedge.exe", "Microsoft Edge"),
-            ("WindowsTerminal.exe", "Terminal"),
-            ("WeChat.exe", "WeChat"),
-            ("Notion.exe", "Notion"),
-            ("Notepad.exe", "Notepad"),
+        for (exe, title, has_icon) in [
+            ("Code.exe", "VS Code", true),             // 开发 (0)
+            ("msedge.exe", "Microsoft Edge", false),   // 浏览 (1)
+            ("WindowsTerminal.exe", "Terminal", true), // 开发 (0)
+            ("Notion.exe", "Notion", false),           // 效率 (2)
+            ("WeChat.exe", "WeChat", false),           // 沟通 (3)
+            ("Spotify.exe", "Spotify", false),         // 媒体 (4)
+            ("UnknownTool.exe", "UnknownTool", false), // 其他 (7)
         ] {
             let id = db
                 .ensure_app(
@@ -3833,7 +4191,7 @@ mod appearance_tests {
                         exe_path: format!("C:\\Apps\\{exe}"),
                         exe_name: exe.into(),
                         display_name: Some(title.into()),
-                        icon: None,
+                        icon: has_icon.then(|| fake_png.clone()),
                     },
                     0,
                 )
@@ -3848,54 +4206,274 @@ mod appearance_tests {
         };
         db.write_batch(&FlushBatch {
             focus: vec![
+                // 上周（12-21）：70m
+                span(ids[0], datetime!(2026-12-21 09:00), datetime!(2026-12-21 10:10)),
                 // 昨日同时刻：60m
                 span(ids[0], datetime!(2026-12-28 09:00), datetime!(2026-12-28 10:00)),
-                // 今日：6 个应用合计 150m（60+30+25+15+12+8）
-                span(ids[0], datetime!(2026-12-29 09:00), datetime!(2026-12-29 10:00)),
-                span(ids[1], datetime!(2026-12-29 10:00), datetime!(2026-12-29 10:30)),
-                span(ids[2], datetime!(2026-12-29 10:30), datetime!(2026-12-29 10:55)),
-                span(ids[3], datetime!(2026-12-29 11:00), datetime!(2026-12-29 11:15)),
-                span(ids[4], datetime!(2026-12-29 11:15), datetime!(2026-12-29 11:27)),
-                span(ids[5], datetime!(2026-12-29 11:30), datetime!(2026-12-29 11:38)),
+                // 今日 DB：7 个应用合计 140m（50+30+20+18+10+7+5）
+                span(ids[0], datetime!(2026-12-29 09:00), datetime!(2026-12-29 09:50)), // 50m (开发)
+                span(ids[1], datetime!(2026-12-29 10:00), datetime!(2026-12-29 10:30)), // 30m (浏览)
+                span(ids[2], datetime!(2026-12-29 10:30), datetime!(2026-12-29 10:50)), // 20m (开发)
+                span(ids[3], datetime!(2026-12-29 11:00), datetime!(2026-12-29 11:18)), // 18m (效率)
+                span(ids[4], datetime!(2026-12-29 11:18), datetime!(2026-12-29 11:28)), // 10m (沟通)
+                span(ids[5], datetime!(2026-12-29 11:30), datetime!(2026-12-29 11:37)), // 7m  (媒体)
+                span(ids[6], datetime!(2026-12-29 11:40), datetime!(2026-12-29 11:45)), // 5m  (其他)
             ],
-            input: vec![InputMinute {
-                minute_ts: local(datetime!(2026-12-29 09:30)),
-                app_id: ids[0],
-                counts: InputCounts {
-                    keys: 4_321,
-                    lclick: 500,
-                    rclick: 80,
-                    mclick: 10,
-                    scroll: 220,
-                    mouse_mm: 1_450_000,
+            input: vec![
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-28 09:30)),
+                    app_id: ids[0],
+                    counts: InputCounts {
+                        keys: 3_000,
+                        ..Default::default()
+                    },
                 },
-            }],
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-29 09:30)),
+                    app_id: ids[0],
+                    counts: InputCounts {
+                        keys: 4_000,
+                        lclick: 500,
+                        rclick: 80,
+                        mclick: 10,
+                        scroll: 220,
+                        mouse_mm: 1_450_000,
+                    },
+                },
+            ],
+            key_hours: vec![
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-29 10:00)),
+                    vk: 0x20,
+                    count: 1_180,
+                },
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-29 09:00)),
+                    vk: 0x10,
+                    count: 300,
+                },
+            ],
+            shortcuts: vec![
+                ShortcutCount {
+                    day: "2026-12-29".into(),
+                    combo: "Ctrl+C".into(),
+                    count: 42,
+                },
+                ShortcutCount {
+                    day: "2026-12-29".into(),
+                    combo: "Ctrl+V".into(),
+                    count: 38,
+                },
+            ],
             ..Default::default()
         })
         .unwrap();
         drop(db);
 
+        let live = LiveDelta {
+            now,
+            paused: false,
+            current_app: Some(ids[0]),
+            focus: vec![span(
+                ids[0],
+                datetime!(2026-12-29 16:20),
+                datetime!(2026-12-29 16:30),
+            )], // +10m -> VS Code 60m，开发分类 80m，今日总计 150m
+            input: vec![InputMinute {
+                minute_ts: local(datetime!(2026-12-29 16:25)),
+                app_id: ids[0],
+                counts: InputCounts {
+                    keys: 321,
+                    lclick: 20,
+                    ..Default::default()
+                },
+            }],
+            key_hours: vec![KeyHourCount {
+                hour_ts: local(datetime!(2026-12-29 16:00)),
+                vk: 0x45,
+                count: 321,
+            }],
+            shortcuts: vec![ShortcutCount {
+                day: "2026-12-29".into(),
+                combo: "Ctrl+S".into(),
+                count: 50,
+            }],
+        };
+
         for loc in Locale::ALL {
-            let dto = handle_widget_summary_at(&dir, Some(now), Some(loc)).unwrap();
+            let dto = handle_widget_summary_with_delta(
+                &dir,
+                Some(now),
+                Some(loc),
+                Some(live.clone()),
+            )
+            .unwrap();
             assert_eq!(dto.locale, loc.as_str());
             assert_eq!(dto.screen_secs, 150 * 60);
+            assert_eq!(dto.active_app_count, 7);
             assert_eq!(dto.yesterday_same_time_secs, Some(60 * 60));
             assert_eq!(dto.delta_secs, Some(90 * 60));
             assert!(dto.delta_text.as_deref().is_some_and(|s| !s.is_empty()));
             assert_eq!(dto.input.keys, 4_321);
-            assert_eq!(dto.input.clicks, 590);
-            assert_eq!(dto.top_apps.len(), 5);
+            assert_eq!(dto.input.clicks, 610);
+
+            // Top 6 应用（含缓存图标路径、分类名与分类色板序号）
+            assert_eq!(dto.top_apps.len(), 6);
             assert_eq!(dto.top_apps[0].name, "VS Code");
             assert_eq!(dto.top_apps[0].share_percent, 40);
+            assert!(dto.top_apps[0].icon_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()));
+            assert_eq!(dto.top_apps[0].category_color_index, 0);
+            assert!(!dto.top_apps[0].category_label.is_empty());
+            assert_eq!(dto.top_apps[1].category_color_index, 1);
+
+            // Top 4 分类聚合（开发 80m, 浏览 30m, 效率 18m, 其他=沟通10+媒体7+其他5=22m）
+            assert_eq!(dto.categories.len(), 4);
+            assert_eq!(dto.categories[0].key, "dev");
+            assert_eq!(dto.categories[0].color_index, 0);
+            assert_eq!(dto.categories[0].secs, 80 * 60);
+            assert_eq!(dto.categories[1].key, "browser");
+            assert_eq!(dto.categories[1].color_index, 1);
+            assert_eq!(dto.categories[1].secs, 30 * 60);
+            assert_eq!(dto.categories[2].key, "productivity");
+            assert_eq!(dto.categories[2].color_index, 2);
+            assert_eq!(dto.categories[2].secs, 18 * 60);
+            assert_eq!(dto.categories[3].key, "other");
+            assert_eq!(dto.categories[3].color_index, 7);
+            assert_eq!(dto.categories[3].secs, 22 * 60);
+
+            // 24h 分时柱（10 时为 30m 浏览 + 20m 开发 = 50m，且 segments 按 color_index 升序 0, 1）
+            assert_eq!(dto.hourly_bars.len(), 24);
+            assert_eq!(dto.hourly_bars[10].total_secs, 50 * 60);
+            assert_eq!(dto.hourly_bars[10].segments.len(), 2);
+            assert_eq!(dto.hourly_bars[10].segments[0].color_index, 0);
+            assert_eq!(dto.hourly_bars[10].segments[0].secs, 20 * 60);
+            assert_eq!(dto.hourly_bars[10].segments[1].color_index, 1);
+            assert_eq!(dto.hourly_bars[10].segments[1].secs, 30 * 60);
+
+            // 7 日趋势 + Trends 扩展 DTO
             assert_eq!(dto.trend_7d.len(), 7);
             assert_eq!(dto.trend_7d[6].secs, 150 * 60);
             assert!((dto.trend_7d[6].ratio - 1.0).abs() < 1e-6);
+            assert_eq!(dto.trends.peak_hour_label, "09:00"); // 09 时与 10 时均为 50m，取较早时段 09:00
+            assert!(dto.trends.week_delta_text.as_deref().is_some_and(|s| !s.is_empty()));
+            assert_eq!(dto.trends.streak_days, 2);
+            assert_eq!(dto.trends.heatmap_28d.len(), 4);
+            assert_eq!(dto.trends.heatmap_28d[3].today_col, 1);
+
+            // Keyboard 扩展 DTO
+            assert!(dto.keyboard.keys_delta_text.as_deref().is_some_and(|s| !s.is_empty()));
+            assert!(dto.keyboard.peak_hour_text.starts_with("10:00 · "));
+            assert_eq!(dto.keyboard.hourly_keys.len(), 24);
+            assert_eq!(dto.keyboard.hourly_keys[10], 1_180);
+            assert_eq!(dto.keyboard.hourly_keys[16], 321);
+            assert_eq!(dto.keyboard.ansi_heat_levels.len(), 61);
+            assert_eq!(dto.keyboard.ansi_heat_levels[58], 0); // Fn 恒为 0
+            assert_eq!(dto.keyboard.top_shortcuts.len(), 3);
+            assert_eq!(dto.keyboard.top_shortcuts[0].combo, "Ctrl+S");
+            assert_eq!(dto.keyboard.top_shortcuts[0].count, 50);
+
+            // 6 语言静态标签与坐标轴完整性校验
             assert!(!dto.updated_at_label.is_empty());
             assert!(!dto.labels.today_heading.is_empty());
-            assert!(!dto.labels.refresh_action.is_empty());
-            assert!(!dto.labels.pause_action.is_empty());
-            assert!(!dto.labels.resume_action.is_empty());
-            assert!(!dto.labels.start_daemon_action.is_empty());
+            assert!(!dto.labels.active_apps_label.is_empty());
+            assert!(!dto.labels.top_category_label.is_empty());
+            assert!(!dto.labels.longest_app_label.is_empty());
+            assert!(!dto.labels.categories_heading.is_empty());
+            assert!(!dto.labels.daily_avg_label.is_empty());
+            assert!(!dto.labels.vs_last_week_label.is_empty());
+            assert!(!dto.labels.streak_label.is_empty());
+            assert!(!dto.labels.peak_hour_label.is_empty());
+            assert!(!dto.labels.heatmap_28d_heading.is_empty());
+            assert!(!dto.labels.week_categories_heading.is_empty());
+            assert!(!dto.labels.less_label.is_empty());
+            assert!(!dto.labels.more_label.is_empty());
+            assert!(!dto.labels.lclick_label.is_empty());
+            assert!(!dto.labels.rclick_label.is_empty());
+            assert!(!dto.labels.scroll_label.is_empty());
+            assert!(!dto.labels.hourly_keys_heading.is_empty());
+            assert!(!dto.labels.key_heatmap_heading.is_empty());
+            assert!(!dto.labels.shortcuts_heading.is_empty());
+            assert!(!dto.labels.privacy_keys_note.is_empty());
+            assert!(dto.labels.hour_ticks.iter().all(|t| !t.is_empty()));
+        }
+
+        // 3. 严格校验 JSON snake_case 协议键与自定义分类回退映射（color_index = 7）
+        let en_dto = handle_widget_summary_with_delta(
+            &dir,
+            Some(now),
+            Some(Locale::EnUs),
+            Some(live),
+        )
+        .unwrap();
+        let json_val = serde_json::to_value(&en_dto).unwrap();
+        for top_key in [
+            "locale",
+            "day",
+            "date_label",
+            "updated_at_label",
+            "screen_secs",
+            "screen_duration_text",
+            "screen_short_duration_text",
+            "yesterday_same_time_secs",
+            "delta_secs",
+            "delta_text",
+            "active_app_count",
+            "input",
+            "top_apps",
+            "categories",
+            "hourly_bars",
+            "trend_7d",
+            "trends",
+            "keyboard",
+            "daemon",
+            "labels",
+        ] {
+            assert!(json_val.get(top_key).is_some(), "missing top key {top_key}");
+        }
+        for app_key in [
+            "icon_path",
+            "category_label",
+            "category_color_index",
+            "color_index",
+            "share_percent",
+        ] {
+            assert!(
+                json_val["top_apps"][0].get(app_key).is_some(),
+                "missing app key {app_key}"
+            );
+        }
+        for trend_key in [
+            "daily_avg_secs",
+            "daily_avg_text",
+            "daily_avg_short_text",
+            "avg_ratio",
+            "week_total_text",
+            "week_delta_text",
+            "peak_hour_label",
+            "streak_days",
+            "streak_text",
+            "total_days_text",
+            "heatmap_28d",
+        ] {
+            assert!(
+                json_val["trends"].get(trend_key).is_some(),
+                "missing trends key {trend_key}"
+            );
+        }
+        for kb_key in [
+            "keys_delta_text",
+            "lclick_text",
+            "rclick_text",
+            "scroll_text",
+            "peak_hour_text",
+            "hourly_keys",
+            "ansi_heat_levels",
+            "top_shortcuts",
+        ] {
+            assert!(
+                json_val["keyboard"].get(kb_key).is_some(),
+                "missing keyboard key {kb_key}"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);
