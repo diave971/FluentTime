@@ -2,9 +2,11 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap desktop rescap">
+  IgnorableNamespaces="uap uap3 desktop com rescap">
 
   <!--
     打包脚本 scripts/package-msix.ps1 会依据 packaging/store.config.json 与 Cargo.toml
@@ -72,6 +74,81 @@
             Enabled="true"
             DisplayName="ms-resource:StartupTaskDisplayName" />
         </desktop:Extension>
+        <!-- Windows 11 小组件 Out-of-Process COM Server（无窗口按需激活） -->
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer
+              Executable="FluentTime.exe"
+              Arguments="-RegisterProcessAsComServer"
+              DisplayName="FluentTime">
+              <com:Class
+                Id="8A3F5C1E-7B24-4D9A-B6E2-1F4C8A9D3E72"
+                DisplayName="FluentTimeWidgetProvider" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <!-- Windows 11 小组件扩展声明（FluentTimeToday：Small / Medium / Large） -->
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension
+            Name="com.microsoft.windows.widgets"
+            DisplayName="FluentTime"
+            Id="FluentTimeWidgets"
+            PublicFolder="Public">
+            <uap3:Properties>
+              <WidgetProvider>
+                <ProviderIcons>
+                  <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                </ProviderIcons>
+                <Activation>
+                  <CreateInstance ClassId="8A3F5C1E-7B24-4D9A-B6E2-1F4C8A9D3E72" />
+                </Activation>
+                <Definitions>
+                  <Definition
+                    Id="FluentTimeToday"
+                    DisplayName="ms-resource:WidgetTodayDisplayName"
+                    Description="ms-resource:WidgetTodayDescription"
+                    AllowMultiple="false">
+                    <Capabilities>
+                      <Capability>
+                        <Size Name="small" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="medium" />
+                      </Capability>
+                      <Capability>
+                        <Size Name="large" />
+                      </Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons>
+                        <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                      </Icons>
+                      <Screenshots>
+                        <Screenshot Path="Assets\Widgets\TodayPreview_Light.png" DisplayAltText="ms-resource:WidgetTodayPreviewAlt" />
+                      </Screenshots>
+                      <DarkMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\TodayPreview_Dark.png" DisplayAltText="ms-resource:WidgetTodayPreviewAlt" />
+                        </Screenshots>
+                      </DarkMode>
+                      <LightMode>
+                        <Icons>
+                          <Icon Path="Assets\Square44x44Logo.targetsize-256_altform-unplated.png" />
+                        </Icons>
+                        <Screenshots>
+                          <Screenshot Path="Assets\Widgets\TodayPreview_Light.png" DisplayAltText="ms-resource:WidgetTodayPreviewAlt" />
+                        </Screenshots>
+                      </LightMode>
+                    </ThemeResources>
+                  </Definition>
+                </Definitions>
+              </WidgetProvider>
+            </uap3:Properties>
+          </uap3:AppExtension>
+        </uap3:Extension>
       </Extensions>
     </Application>
   </Applications>

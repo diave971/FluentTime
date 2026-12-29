@@ -34,7 +34,7 @@ internal sealed record NotificationsPageProps(
     bool IsActive = true,
     int RefreshEpoch = 0);
 
-internal sealed class NotificationsPage : Component<NotificationsPageProps>
+internal sealed class NotificationsPage : ResponsiveComponent<NotificationsPageProps>
 {
     private (int DataVersion, bool IsDark, string? TargetSection, int HighlightNonce, int RefreshEpoch, bool? FallbackRunning, bool? FallbackPaused) _lastRendered;
     private bool _hasOpenConfirm;
@@ -693,9 +693,7 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
             pageItems,
             skipEntrance: !string.IsNullOrWhiteSpace(Props.TargetSection));
 
-        return ScrollViewer(contentColumn)
-            .Landmark(AutomationLandmarkType.Main)
-            .Set(PageChrome.ConfigureVerticalScroll);
+        return PageChrome.VerticalScroll(contentColumn);
     }
 
     private static Element BuildFallbackDaemonDndBadge(DaemonStatusDto daemon)
@@ -1157,14 +1155,17 @@ internal sealed class NotificationsPage : Component<NotificationsPageProps>
                     FluentSystemIcons.Glyph(FluentSystemIcons.Info, size: 14, foreground: Theme.SecondaryText),
                     Caption(L10n.T("收不到桌面提醒？"))
                         .Foreground(Theme.SecondaryText)
-                        .VAlign(VerticalAlignment.Center)),
+                        .VAlign(VerticalAlignment.Center))
+                    .Flex(shrink: 0, minWidth: 0),
                 Button(isTesting ? L10n.T("正在发送…") : L10n.T("测试系统通知"), onTest)
                     .SubtleButton()
                     .Padding(10, 4, 10, 4)
+                    .Flex(shrink: 0, minWidth: 0)
                     .IsEnabled(daemonRunning && !isBusy && !isTesting)
                     .ToolTip(daemonRunning ? L10n.T("发送一条原生 Windows 通知以检查系统通道") : L10n.T("请先启动后台记录服务"))
                     .AutomationName(L10n.T("发送测试系统通知")),
                 HyperlinkButton(L10n.T("打开 Windows 通知设置"), onClick: onOpenSystemSettings)
+                    .Flex(shrink: 0, minWidth: 0)
                     .AutomationName(L10n.T("打开 Windows 通知设置"))
             ) with
             {

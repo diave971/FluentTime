@@ -18,4 +18,13 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>FluentTime 背景記錄服務</value>
   </data>
+  <data name="WidgetTodayDisplayName" xml:space="preserve">
+    <value>今日螢幕使用</value>
+  </data>
+  <data name="WidgetTodayDescription" xml:space="preserve">
+    <value>檢視今日螢幕時長、鍵鼠計數、常用應用程式與近 7 日趨勢</value>
+  </data>
+  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
+    <value>FluentTime 今日螢幕使用小工具預覽</value>
+  </data>
 </root>

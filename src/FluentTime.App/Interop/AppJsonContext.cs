@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using FluentTime.App.Widgets;
 
 namespace FluentTime.App.Interop;
 
@@ -6,6 +7,7 @@ namespace FluentTime.App.Interop;
 [JsonSerializable(typeof(FfiEnvelope<InitCoreResultDto>))]
 [JsonSerializable(typeof(FfiEnvelope<DaemonStatusDto>))]
 [JsonSerializable(typeof(FfiEnvelope<HomeSummaryDto>))]
+[JsonSerializable(typeof(FfiEnvelope<WidgetSummaryDto>))]
 [JsonSerializable(typeof(FfiEnvelope<ScreenPeriodDto>))]
 [JsonSerializable(typeof(FfiEnvelope<AppDetailDto>))]
 [JsonSerializable(typeof(FfiEnvelope<KeyboardPeriodDto>))]
@@ -22,6 +24,8 @@ namespace FluentTime.App.Interop;
 [JsonSerializable(typeof(FfiEnvelope<ReportOverviewDto>))]
 [JsonSerializable(typeof(FfiEnvelope<bool>))]
 [JsonSerializable(typeof(HomeRequestDto))]
+[JsonSerializable(typeof(WidgetSummaryRequestDto))]
+[JsonSerializable(typeof(WidgetCardData))]
 [JsonSerializable(typeof(HomeIntroSetRequestDto))]
 [JsonSerializable(typeof(ScreenPeriodRequestDto))]
 [JsonSerializable(typeof(AppDetailRequestDto))]

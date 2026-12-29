@@ -18,4 +18,13 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>FluentTime バックグラウンド記録サービス</value>
   </data>
+  <data name="WidgetTodayDisplayName" xml:space="preserve">
+    <value>今日のスクリーンタイム</value>
+  </data>
+  <data name="WidgetTodayDescription" xml:space="preserve">
+    <value>今日の画面時間、入力回数、よく使うアプリ、直近 7 日間の推移を表示します</value>
+  </data>
+  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
+    <value>FluentTime 今日のスクリーンタイム ウィジェットのプレビュー</value>
+  </data>
 </root>

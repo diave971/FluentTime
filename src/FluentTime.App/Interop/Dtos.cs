@@ -646,3 +646,75 @@ public sealed class ReportRequestDto
     [JsonPropertyName("kind")] public string Kind { get; set; } = "week";
     [JsonPropertyName("anchor")] public string? Anchor { get; set; }
 }
+
+// ── Windows 11 Widgets ──
+
+public sealed class WidgetSummaryRequestDto
+{
+    [JsonPropertyName("locale")] public string? Locale { get; set; }
+}
+
+public sealed class WidgetAppRowDto
+{
+    [JsonPropertyName("app_id")] public long AppId { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("exe_name")] public string ExeName { get; set; } = string.Empty;
+    [JsonPropertyName("color_index")] public int ColorIndex { get; set; }
+    [JsonPropertyName("secs")] public long Secs { get; set; }
+    [JsonPropertyName("duration_text")] public string DurationText { get; set; } = string.Empty;
+    [JsonPropertyName("short_duration_text")] public string ShortDurationText { get; set; } = string.Empty;
+    [JsonPropertyName("share")] public double Share { get; set; }
+    [JsonPropertyName("share_percent")] public uint SharePercent { get; set; }
+}
+
+public sealed class WidgetTrendDayDto
+{
+    [JsonPropertyName("day")] public string Day { get; set; } = string.Empty;
+    [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+    [JsonPropertyName("secs")] public long Secs { get; set; }
+    [JsonPropertyName("duration_text")] public string DurationText { get; set; } = string.Empty;
+    [JsonPropertyName("short_duration_text")] public string ShortDurationText { get; set; } = string.Empty;
+    [JsonPropertyName("ratio")] public double Ratio { get; set; }
+    [JsonPropertyName("is_today")] public bool IsToday { get; set; }
+}
+
+public sealed class WidgetLabelsDto
+{
+    [JsonPropertyName("app_title")] public string AppTitle { get; set; } = "FluentTime";
+    [JsonPropertyName("today_heading")] public string TodayHeading { get; set; } = string.Empty;
+    [JsonPropertyName("today_short_heading")] public string TodayShortHeading { get; set; } = string.Empty;
+    [JsonPropertyName("keys_label")] public string KeysLabel { get; set; } = string.Empty;
+    [JsonPropertyName("clicks_label")] public string ClicksLabel { get; set; } = string.Empty;
+    [JsonPropertyName("mouse_label")] public string MouseLabel { get; set; } = string.Empty;
+    [JsonPropertyName("top_apps_heading")] public string TopAppsHeading { get; set; } = string.Empty;
+    [JsonPropertyName("trend_heading")] public string TrendHeading { get; set; } = string.Empty;
+    [JsonPropertyName("empty_today_text")] public string EmptyTodayText { get; set; } = string.Empty;
+    [JsonPropertyName("updated_prefix")] public string UpdatedPrefix { get; set; } = string.Empty;
+    [JsonPropertyName("refresh_action")] public string RefreshAction { get; set; } = string.Empty;
+    [JsonPropertyName("pause_action")] public string PauseAction { get; set; } = string.Empty;
+    [JsonPropertyName("resume_action")] public string ResumeAction { get; set; } = string.Empty;
+    [JsonPropertyName("start_daemon_action")] public string StartDaemonAction { get; set; } = string.Empty;
+    [JsonPropertyName("open_app_action")] public string OpenAppAction { get; set; } = string.Empty;
+    [JsonPropertyName("status_recording_short")] public string StatusRecordingShort { get; set; } = string.Empty;
+    [JsonPropertyName("status_paused_short")] public string StatusPausedShort { get; set; } = string.Empty;
+    [JsonPropertyName("status_offline_short")] public string StatusOfflineShort { get; set; } = string.Empty;
+}
+
+public sealed class WidgetSummaryDto
+{
+    [JsonPropertyName("locale")] public string Locale { get; set; } = "zh-CN";
+    [JsonPropertyName("day")] public string Day { get; set; } = string.Empty;
+    [JsonPropertyName("date_label")] public string DateLabel { get; set; } = string.Empty;
+    [JsonPropertyName("updated_at_label")] public string UpdatedAtLabel { get; set; } = string.Empty;
+    [JsonPropertyName("screen_secs")] public long ScreenSecs { get; set; }
+    [JsonPropertyName("screen_duration_text")] public string ScreenDurationText { get; set; } = string.Empty;
+    [JsonPropertyName("screen_short_duration_text")] public string ScreenShortDurationText { get; set; } = string.Empty;
+    [JsonPropertyName("yesterday_same_time_secs")] public long? YesterdaySameTimeSecs { get; set; }
+    [JsonPropertyName("delta_secs")] public long? DeltaSecs { get; set; }
+    [JsonPropertyName("delta_text")] public string? DeltaText { get; set; }
+    [JsonPropertyName("input")] public InputSummaryDto Input { get; set; } = new();
+    [JsonPropertyName("top_apps")] public List<WidgetAppRowDto> TopApps { get; set; } = [];
+    [JsonPropertyName("trend_7d")] public List<WidgetTrendDayDto> Trend7d { get; set; } = [];
+    [JsonPropertyName("daemon")] public DaemonStatusDto Daemon { get; set; } = new();
+    [JsonPropertyName("labels")] public WidgetLabelsDto Labels { get; set; } = new();
+}

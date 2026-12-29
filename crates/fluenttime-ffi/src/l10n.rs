@@ -799,6 +799,154 @@ pub fn longest_focus_at_label(d: Date, hhmm: &str, locale: Locale) -> String {
     }
 }
 
+/// 小组件 6 语言界面静态标签集（全部由 Rust 统一格式化输出，C# 侧零业务翻译逻辑）。
+#[derive(Debug, Clone, Copy)]
+pub struct WidgetStaticLabels {
+    pub app_title: &'static str,
+    pub today_heading: &'static str,
+    pub today_short_heading: &'static str,
+    pub keys_label: &'static str,
+    pub clicks_label: &'static str,
+    pub mouse_label: &'static str,
+    pub top_apps_heading: &'static str,
+    pub trend_heading: &'static str,
+    pub empty_today_text: &'static str,
+    pub updated_prefix: &'static str,
+    pub refresh_action: &'static str,
+    pub pause_action: &'static str,
+    pub resume_action: &'static str,
+    pub start_daemon_action: &'static str,
+    pub open_app_action: &'static str,
+    pub status_recording_short: &'static str,
+    pub status_paused_short: &'static str,
+    pub status_offline_short: &'static str,
+}
+
+pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
+    match locale {
+        Locale::ZhCn => WidgetStaticLabels {
+            app_title: "FluentTime",
+            today_heading: "今日屏幕使用",
+            today_short_heading: "今日使用",
+            keys_label: "按键",
+            clicks_label: "点击",
+            mouse_label: "鼠标",
+            top_apps_heading: "常用应用",
+            trend_heading: "近 7 日趋势",
+            empty_today_text: "今天还没有记录",
+            updated_prefix: "更新于",
+            refresh_action: "刷新",
+            pause_action: "暂停 30 分钟",
+            resume_action: "恢复记录",
+            start_daemon_action: "启动后台",
+            open_app_action: "打开主页",
+            status_recording_short: "记录中",
+            status_paused_short: "已暂停",
+            status_offline_short: "未运行",
+        },
+        Locale::ZhTw => WidgetStaticLabels {
+            app_title: "FluentTime",
+            today_heading: "今日螢幕使用",
+            today_short_heading: "今日使用",
+            keys_label: "按鍵",
+            clicks_label: "點擊",
+            mouse_label: "滑鼠",
+            top_apps_heading: "常用應用程式",
+            trend_heading: "近 7 日趨勢",
+            empty_today_text: "今天還沒有記錄",
+            updated_prefix: "更新於",
+            refresh_action: "重新整理",
+            pause_action: "暫停 30 分鐘",
+            resume_action: "恢復記錄",
+            start_daemon_action: "啟動背景",
+            open_app_action: "開啟首頁",
+            status_recording_short: "記錄中",
+            status_paused_short: "已暫停",
+            status_offline_short: "未執行",
+        },
+        Locale::EnUs => WidgetStaticLabels {
+            app_title: "FluentTime",
+            today_heading: "Today's screen time",
+            today_short_heading: "Today",
+            keys_label: "Keys",
+            clicks_label: "Clicks",
+            mouse_label: "Mouse",
+            top_apps_heading: "Top apps",
+            trend_heading: "7-day trend",
+            empty_today_text: "No activity recorded today",
+            updated_prefix: "Updated",
+            refresh_action: "Refresh",
+            pause_action: "Pause 30m",
+            resume_action: "Resume",
+            start_daemon_action: "Start service",
+            open_app_action: "Open app",
+            status_recording_short: "Active",
+            status_paused_short: "Paused",
+            status_offline_short: "Offline",
+        },
+        Locale::JaJp => WidgetStaticLabels {
+            app_title: "FluentTime",
+            today_heading: "今日のスクリーンタイム",
+            today_short_heading: "今日",
+            keys_label: "キー",
+            clicks_label: "クリック",
+            mouse_label: "マウス",
+            top_apps_heading: "よく使うアプリ",
+            trend_heading: "直近 7 日間の推移",
+            empty_today_text: "今日の記録はまだありません",
+            updated_prefix: "更新",
+            refresh_action: "更新",
+            pause_action: "30分一時停止",
+            resume_action: "再開",
+            start_daemon_action: "サービス開始",
+            open_app_action: "アプリを開く",
+            status_recording_short: "記録中",
+            status_paused_short: "一時停止",
+            status_offline_short: "停止中",
+        },
+        Locale::KoKr => WidgetStaticLabels {
+            app_title: "FluentTime",
+            today_heading: "오늘의 스크린 타임",
+            today_short_heading: "오늘",
+            keys_label: "키 입력",
+            clicks_label: "클릭",
+            mouse_label: "마우스",
+            top_apps_heading: "주요 앱",
+            trend_heading: "최근 7일 추이",
+            empty_today_text: "오늘 기록된 활동이 없습니다",
+            updated_prefix: "업데이트",
+            refresh_action: "새로고침",
+            pause_action: "30분 일시 중지",
+            resume_action: "재개",
+            start_daemon_action: "서비스 시작",
+            open_app_action: "앱 열기",
+            status_recording_short: "기록 중",
+            status_paused_short: "일시 중지",
+            status_offline_short: "중지됨",
+        },
+        Locale::RuRu => WidgetStaticLabels {
+            app_title: "FluentTime",
+            today_heading: "Экранное время сегодня",
+            today_short_heading: "Сегодня",
+            keys_label: "Клавиши",
+            clicks_label: "Клики",
+            mouse_label: "Мышь",
+            top_apps_heading: "Топ приложений",
+            trend_heading: "Тренд за 7 дней",
+            empty_today_text: "Сегодня записей пока нет",
+            updated_prefix: "Обновлено",
+            refresh_action: "Обновить",
+            pause_action: "Пауза 30 мин",
+            resume_action: "Возобновить",
+            start_daemon_action: "Запустить",
+            open_app_action: "Открыть",
+            status_recording_short: "Учёт",
+            status_paused_short: "Пауза",
+            status_offline_short: "Офлайн",
+        },
+    }
+}
+
 pub fn queued_snooze_detail(hhmm: &str, locale: Locale) -> String {
     match locale {
         Locale::ZhCn => format!("稍后提醒，预计 {hhmm} 再次推送"),
@@ -1729,6 +1877,24 @@ mod tests {
             assert!(!empty_report_title("year", (2026, 11), 2026, loc).is_empty());
             assert!(!test_notification_sent_msg(loc).is_empty());
             assert!(!text(Msg::UnknownCommand, loc).is_empty());
+            let wl = widget_labels(loc);
+            assert!(!wl.today_heading.is_empty());
+            assert!(!wl.today_short_heading.is_empty());
+            assert!(!wl.keys_label.is_empty());
+            assert!(!wl.clicks_label.is_empty());
+            assert!(!wl.mouse_label.is_empty());
+            assert!(!wl.top_apps_heading.is_empty());
+            assert!(!wl.trend_heading.is_empty());
+            assert!(!wl.empty_today_text.is_empty());
+            assert!(!wl.updated_prefix.is_empty());
+            assert!(!wl.refresh_action.is_empty());
+            assert!(!wl.pause_action.is_empty());
+            assert!(!wl.resume_action.is_empty());
+            assert!(!wl.start_daemon_action.is_empty());
+            assert!(!wl.open_app_action.is_empty());
+            assert!(!wl.status_recording_short.is_empty());
+            assert!(!wl.status_paused_short.is_empty());
+            assert!(!wl.status_offline_short.is_empty());
         }
     }
 }

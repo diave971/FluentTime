@@ -33,7 +33,7 @@ internal sealed record ScreenTimePageProps(
     int RouteNonce = 0,
     int RefreshEpoch = 0);
 
-internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
+internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
 {
     private (int DataVersion, bool IsDark, string Mode, string? Anchor, string? SearchQuery, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
 
@@ -281,7 +281,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     void ApplyScroll()
                     {
                         if (cancelled) return;
-                        if (scrollViewerRef.Current is { } sv)
+                        if (scrollViewerRef.Current is { } sv && Math.Abs(sv.VerticalOffset - targetOffset) > 1.0)
                         {
                             sv.UpdateLayout();
                             sv.ChangeView(null, targetOffset, null, disableAnimation: true);
@@ -489,7 +489,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 .WithKey("screen-app-ranking"));
         }
 
-        return ScrollViewer(
+        return PageChrome.VerticalScroll(
             PageChrome.PageLayout(
                 pageInset,
                 headerBar,
@@ -497,7 +497,6 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 bodyChildren,
                 skipEntrance: pendingRestoreOffsetRef.Current is > 0.5)
         )
-        .Landmark(AutomationLandmarkType.Main)
         .ViewChanged(_ =>
         {
             if (!dataLoadedRef.Current || pendingRestoreOffsetRef.Current is not null) return;
@@ -506,11 +505,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
             }
         })
-        .Set(sv =>
-        {
-            scrollViewerRef.Current = sv;
-            PageChrome.ConfigureVerticalScroll(sv);
-        });
+        .Set(sv => scrollViewerRef.Current = sv);
     }
 
     private static Element RenderPeriodSummaryCards(ScreenPeriodDto period, bool isMedium)
@@ -673,6 +668,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                         () => onSelectApp(capturedId))
                     .SubtleButton()
                     .Padding(6, 4, 6, 4)
+                    .Flex(shrink: 0, minWidth: 0)
                     .AutomationName(L10n.F("查看 {0} 详情", app.Name))
                     .WithKey($"wk-leg-{app.AppId}"));
             }
@@ -689,13 +685,16 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                         Caption(L10n.T("其他应用")).Foreground(Theme.SecondaryText)
                     )
                     .Padding(6, 4, 6, 4)
+                    .Flex(shrink: 0, minWidth: 0)
                     .WithKey("wk-leg-other"));
             }
 
             var wkItems = new List<Element> { header.Margin(0, 0, 0, 16), chart };
             if (legendNodes.Count > 0)
             {
-                wkItems.Add((FlexRow(legendNodes.ToArray()) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 4 }).Margin(0, 12, 0, 0));
+                wkItems.Add((FlexRow(legendNodes.ToArray()) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 4 })
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .Margin(0, 12, 0, 0));
             }
 
             return UsageCharts.SwissCard(VStack(0, wkItems.ToArray()));
@@ -766,6 +765,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     () => onSelectApp(app.AppId))
                 .SubtleButton()
                 .Padding(6, 4, 6, 4)
+                .Flex(shrink: 0, minWidth: 0)
                 .AutomationName(L10n.F("查看 {0} 详情", app.Name))
                 .WithKey($"day-leg-{app.AppId}"))
             .ToArray();
@@ -773,7 +773,9 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
         var dayItems = new List<Element> { dayHeader.Margin(0, 0, 0, 16), ribbon };
         if (dayLegendItems.Length > 0)
         {
-            dayItems.Add((FlexRow(dayLegendItems) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 4 }).Margin(0, 12, 0, 0));
+            dayItems.Add((FlexRow(dayLegendItems) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 4 })
+                .HAlign(HorizontalAlignment.Stretch)
+                .Margin(0, 12, 0, 0));
         }
 
         return UsageCharts.SwissCard(VStack(0, dayItems.ToArray()));
@@ -802,6 +804,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 .MinWidth(isMedium ? 220 : 160)
                 .MinHeight(32)
                 .VAlign(VerticalAlignment.Center)
+                .Flex(shrink: 0, minWidth: 0)
                 .AutomationName(L10n.T("筛选应用、进程或分类"))
         };
         if (!string.IsNullOrWhiteSpace(searchText))
@@ -814,6 +817,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     .SubtleButton()
                     .Size(32, 32)
                     .Padding(0)
+                    .Flex(shrink: 0, minWidth: 0)
                     .ToolTip(L10n.T("清除筛选"))
                     .AutomationName(L10n.T("清除应用筛选")));
         }
@@ -824,7 +828,8 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 groupByCategory ? 1 : 0,
                 idx => setGroupByCategory(idx == 1),
                 keyPrefix: "scr-grp")
-                .VAlign(VerticalAlignment.Center));
+                .VAlign(VerticalAlignment.Center)
+                .Flex(shrink: 0, minWidth: 0));
 
         var toolsRow = (FlexRow(searchItems.ToArray()) with
         {
@@ -891,6 +896,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                         () => onSelectApp(aid))
                         .SubtleButton()
                         .Padding(8, 4, 8, 4)
+                        .Flex(shrink: 0, minWidth: 0)
                         .AutomationName(L10n.F("查看 {0} 详情，{1}", a.Name, a.DurationText))
                         .WithKey($"cat-chip-{a.AppId}");
                 }).ToArray();
@@ -909,6 +915,7 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                                 BodyStrong(FormatDurationZh(g.Secs)).Set(PageChrome.SetTabularNumerals).Grid(column: 1)),
                             track,
                             (FlexRow(appChips) with { Wrap = FlexWrap.Wrap, ColumnGap = 6, RowGap = 4 })
+                                .HAlign(HorizontalAlignment.Stretch)
                         )
                     )
                     .Background(Theme.SubtleFill)
@@ -971,8 +978,8 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     ColumnSpacing = 12
                 });
 
-            tableChildren.Add(colHeader.Padding(0, 2, 0, 6).WithKey("scr-tbl-hdr"));
-            tableChildren.Add(Border(Empty()).Height(1).Background(UsageCharts.CardStroke).Margin(0, 0, 0, 4).WithKey("scr-tbl-sep"));
+            tableChildren.Add(colHeader.Padding(8, 2, 8, 6).WithKey("scr-tbl-hdr"));
+            tableChildren.Add(Border(Empty()).Height(1).Background(UsageCharts.CardStroke).Margin(8, 0, 8, 4).WithKey("scr-tbl-sep"));
         }
 
         for (var i = 0; i < filteredApps.Count; i++)
@@ -1115,7 +1122,6 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                 Button(rowGrid, () => onSelectApp(capturedId))
                     .SubtleButton()
                     .Padding(8, 8, 8, 8)
-                    .Margin(-8, 0, -8, 0)
                     .MinHeight(52)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
@@ -1124,7 +1130,9 @@ internal sealed class ScreenTimePage : Component<ScreenTimePageProps>
                     .WithKey($"app-row-{app.AppId}"));
         }
 
-        return UsageCharts.SwissCard(VStack(12, header, VStack(2, tableChildren.ToArray())));
+        return UsageCharts.SwissCard(
+            VStack(12, header.Margin(8, 0, 8, 0), VStack(2, tableChildren.ToArray())),
+            new Thickness(12, 20, 12, 20));
     }
 
     private static string NormalizeMode(string? raw) => raw switch

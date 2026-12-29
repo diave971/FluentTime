@@ -12,8 +12,8 @@ use fluenttime_core::convert;
 use fluenttime_core::daytime::{self, DayStart, TimeZone};
 use fluenttime_core::i18n::{
     Locale, format_count_in, format_date_range, format_date_with_weekday, format_distance_in,
-    format_duration_in, format_full_date, format_month_axis, format_month_day, format_year_month,
-    format_zero_duration_in, weekday_short,
+    format_duration_in, format_full_date, format_month_axis, format_month_day,
+    format_short_duration_in, format_year_month, format_zero_duration_in, weekday_short,
 };
 use fluenttime_core::ipc::{self, DaemonStatus, LiveDelta, PauseFor, Request, Response};
 use fluenttime_core::model::{AppId, AppInfo, DaySummary, FocusSpan, InputCounts, TimeRange};
@@ -97,6 +97,71 @@ pub struct InputSummaryDto {
     pub scroll: i64,
     pub mouse_mm: i64,
     pub mouse_distance_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetAppRowDto {
+    pub app_id: i64,
+    pub name: String,
+    pub exe_name: String,
+    pub color_index: i32,
+    pub secs: i64,
+    pub duration_text: String,
+    pub short_duration_text: String,
+    pub share: f64,
+    pub share_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTrendDayDto {
+    pub day: String,
+    pub label: String,
+    pub secs: i64,
+    pub duration_text: String,
+    pub short_duration_text: String,
+    pub ratio: f64,
+    pub is_today: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetLabelsDto {
+    pub app_title: String,
+    pub today_heading: String,
+    pub today_short_heading: String,
+    pub keys_label: String,
+    pub clicks_label: String,
+    pub mouse_label: String,
+    pub top_apps_heading: String,
+    pub trend_heading: String,
+    pub empty_today_text: String,
+    pub updated_prefix: String,
+    pub refresh_action: String,
+    pub pause_action: String,
+    pub resume_action: String,
+    pub start_daemon_action: String,
+    pub open_app_action: String,
+    pub status_recording_short: String,
+    pub status_paused_short: String,
+    pub status_offline_short: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetSummaryDto {
+    pub locale: String,
+    pub day: String,
+    pub date_label: String,
+    pub updated_at_label: String,
+    pub screen_secs: i64,
+    pub screen_duration_text: String,
+    pub screen_short_duration_text: String,
+    pub yesterday_same_time_secs: Option<i64>,
+    pub delta_secs: Option<i64>,
+    pub delta_text: Option<String>,
+    pub input: InputSummaryDto,
+    pub top_apps: Vec<WidgetAppRowDto>,
+    pub trend_7d: Vec<WidgetTrendDayDto>,
+    pub daemon: DaemonStatusDto,
+    pub labels: WidgetLabelsDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,6 +645,12 @@ struct ReportRequest {
 #[serde(default)]
 struct HomeRequest {
     day: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct WidgetSummaryRequest {
+    locale: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -3337,6 +3408,167 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
     })
 }
 
+fn format_widget_duration(secs: i64, locale: Locale) -> String {
+    if secs <= 0 {
+        format_zero_duration_in(locale).to_string()
+    } else {
+        format_duration_in(secs, locale)
+    }
+}
+
+fn format_widget_short_duration(secs: i64, locale: Locale) -> String {
+    if secs <= 0 {
+        format_zero_duration_in(locale).to_string()
+    } else if secs < 60 {
+        format_duration_in(secs, locale)
+    } else {
+        format_short_duration_in(secs, locale)
+    }
+}
+
+fn handle_widget_summary(data_dir: &Path, payload: &[u8]) -> Result<WidgetSummaryDto, String> {
+    let req: WidgetSummaryRequest = if payload.is_empty() {
+        WidgetSummaryRequest::default()
+    } else {
+        serde_json::from_slice(payload).unwrap_or_default()
+    };
+    let locale_override = req
+        .locale
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Locale::from_lang_tag);
+    handle_widget_summary_at(data_dir, None, locale_override)
+}
+
+fn handle_widget_summary_at(
+    data_dir: &Path,
+    now_override: Option<i64>,
+    locale_override: Option<Locale>,
+) -> Result<WidgetSummaryDto, String> {
+    let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
+    let locale = locale_override.unwrap_or_else(|| l10n::resolve_locale(&cfg));
+    let tz = cfg.record.time_zone();
+    let day_start = cfg.day_start();
+    let pipe = pipe_name_for(data_dir);
+
+    let db = open_db_readonly(data_dir);
+    let (snapshot, _running, delta) = if now_override.is_some() {
+        (None, false, None)
+    } else {
+        pipe_client::live_snapshot(db.as_ref(), &pipe)
+    };
+    let now = now_override.unwrap_or_else(|| {
+        delta
+            .as_ref()
+            .map_or_else(now_unix, |d| d.now.max(now_unix()))
+    });
+
+    let raw = stats::widget_summary(
+        db.as_ref().map(Db::conn),
+        now,
+        day_start,
+        &tz,
+        delta.as_ref(),
+    )
+    .map_err(|e| l10n::with_detail(Msg::QueryHomeFailed, locale, e))?;
+
+    drop(snapshot);
+
+    let app_map = load_app_map(db.as_ref());
+    let top_apps: Vec<WidgetAppRowDto> = raw
+        .top_apps
+        .iter()
+        .map(|a| WidgetAppRowDto {
+            app_id: a.app_id,
+            name: app_name_of(&app_map, a.app_id, locale),
+            exe_name: app_exe_of(&app_map, a.app_id),
+            color_index: color_index_for(a.app_id),
+            secs: a.secs,
+            duration_text: format_widget_duration(a.secs, locale),
+            short_duration_text: format_widget_short_duration(a.secs, locale),
+            share: a.share,
+            share_percent: (a.share * 100.0).round().clamp(0.0, 100.0) as u32,
+        })
+        .collect();
+
+    let trend_7d: Vec<WidgetTrendDayDto> = raw
+        .trend_7d
+        .iter()
+        .map(|d| WidgetTrendDayDto {
+            day: daytime::day_key(d.day),
+            label: weekday_short(d.day.weekday(), locale).to_string(),
+            secs: d.secs,
+            duration_text: format_widget_duration(d.secs, locale),
+            short_duration_text: format_widget_short_duration(d.secs, locale),
+            ratio: d.ratio,
+            is_today: d.is_today,
+        })
+        .collect();
+
+    let delta_text = match (raw.delta_secs, raw.yesterday_same_time_secs) {
+        (Some(d), Some(y)) => {
+            l10n::format_delta_text(d, y, l10n::basis_label("day", true, locale), locale)
+        }
+        _ => None,
+    };
+
+    let daemon = if now_override.is_some() {
+        DaemonStatusDto {
+            running: false,
+            pid: 0,
+            paused: false,
+            paused_until: None,
+            pause_status_text: l10n::daemon_offline_status(locale).to_string(),
+            last_flush: None,
+            last_flush_label: None,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    } else {
+        query_daemon_status(&pipe, &tz, locale)
+    };
+
+    let lbl = l10n::widget_labels(locale);
+    let labels = WidgetLabelsDto {
+        app_title: lbl.app_title.to_string(),
+        today_heading: lbl.today_heading.to_string(),
+        today_short_heading: lbl.today_short_heading.to_string(),
+        keys_label: lbl.keys_label.to_string(),
+        clicks_label: lbl.clicks_label.to_string(),
+        mouse_label: lbl.mouse_label.to_string(),
+        top_apps_heading: lbl.top_apps_heading.to_string(),
+        trend_heading: lbl.trend_heading.to_string(),
+        empty_today_text: lbl.empty_today_text.to_string(),
+        updated_prefix: lbl.updated_prefix.to_string(),
+        refresh_action: lbl.refresh_action.to_string(),
+        pause_action: lbl.pause_action.to_string(),
+        resume_action: lbl.resume_action.to_string(),
+        start_daemon_action: lbl.start_daemon_action.to_string(),
+        open_app_action: lbl.open_app_action.to_string(),
+        status_recording_short: lbl.status_recording_short.to_string(),
+        status_paused_short: lbl.status_paused_short.to_string(),
+        status_offline_short: lbl.status_offline_short.to_string(),
+    };
+
+    Ok(WidgetSummaryDto {
+        locale: locale.as_str().to_string(),
+        day: daytime::day_key(raw.day),
+        date_label: format_date_with_weekday(raw.day, locale),
+        updated_at_label: l10n::format_clock_hhmm(now, &tz),
+        screen_secs: raw.screen_secs,
+        screen_duration_text: format_widget_duration(raw.screen_secs, locale),
+        screen_short_duration_text: format_widget_short_duration(raw.screen_secs, locale),
+        yesterday_same_time_secs: raw.yesterday_same_time_secs,
+        delta_secs: raw.delta_secs,
+        delta_text,
+        input: to_input_dto(&raw.input, locale),
+        top_apps,
+        trend_7d,
+        daemon,
+        labels,
+    })
+}
+
 fn handle_protocol_snooze(data_dir: &Path, payload: &[u8]) -> Result<bool, String> {
     let locale = l10n::resolve_locale_for_dir(data_dir);
     let req: SnoozeUriRequest = serde_json::from_slice(payload)
@@ -3370,6 +3602,9 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
         "daemon.resume" => wrap_result(handle_daemon_resume(&data_dir), "daemon:resume"),
         "daemon.launch" => wrap_result(handle_daemon_launch(&data_dir), "daemon:launch"),
         "home.summary.get" => wrap_result(handle_home_summary(&data_dir, payload), "home:summary"),
+        "widget.summary.get" => {
+            wrap_result(handle_widget_summary(&data_dir, payload), "widget:summary")
+        }
         "home.intro.get" => wrap_result(handle_home_intro_get(&data_dir), "home:intro_get"),
         "home.intro.set" => {
             wrap_result(handle_home_intro_set(&data_dir, payload), "home:intro_set")
@@ -3543,6 +3778,125 @@ mod appearance_tests {
             "allowed_apps": []
         });
         assert!(handle_settings_save(&dir, &serde_json::to_vec(&bad_payload).unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn widget_summary_formats_all_six_locales_and_merges_db() {
+        use fluenttime_core::model::{FlushBatch, FocusSpan, InputCounts, InputMinute, NewApp};
+        use time::macros::datetime;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fluenttime-ffi-widget-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.record.utc_offset_minutes = Some(8 * 60);
+        cfg.record.day_start_hour = 4;
+        cfg.record.day_start_minute = 0;
+        cfg.save(&dir.join(paths::CONFIG_FILE)).unwrap();
+
+        let local = |dt: time::PrimitiveDateTime| {
+            dt.assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
+                .unix_timestamp()
+        };
+        let now = local(datetime!(2026-12-29 16:30));
+
+        // 1. 空库：7 日趋势完整，今日时长为 0
+        let empty = handle_widget_summary_at(&dir, Some(now), Some(Locale::ZhCn)).unwrap();
+        assert_eq!(empty.day, "2026-12-29");
+        assert_eq!(empty.screen_secs, 0);
+        assert_eq!(empty.screen_duration_text, "0 分钟");
+        assert_eq!(empty.trend_7d.len(), 7);
+        assert!(empty.trend_7d[6].is_today);
+        assert!(empty.top_apps.is_empty());
+        assert_eq!(empty.delta_text, None);
+
+        // 2. 写入 6 个应用 + 昨日记录，验证 Top 5 截断、占比、中性环比与 6 语格式化
+        let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+        let mut ids = Vec::new();
+        for (exe, title) in [
+            ("Code.exe", "VS Code"),
+            ("msedge.exe", "Microsoft Edge"),
+            ("WindowsTerminal.exe", "Terminal"),
+            ("WeChat.exe", "WeChat"),
+            ("Notion.exe", "Notion"),
+            ("Notepad.exe", "Notepad"),
+        ] {
+            let id = db
+                .ensure_app(
+                    &NewApp {
+                        exe_path: format!("C:\\Apps\\{exe}"),
+                        exe_name: exe.into(),
+                        display_name: Some(title.into()),
+                        icon: None,
+                    },
+                    0,
+                )
+                .unwrap();
+            ids.push(id);
+        }
+
+        let span = |app_id, s, e| FocusSpan {
+            app_id,
+            start_ts: local(s),
+            end_ts: local(e),
+        };
+        db.write_batch(&FlushBatch {
+            focus: vec![
+                // 昨日同时刻：60m
+                span(ids[0], datetime!(2026-12-28 09:00), datetime!(2026-12-28 10:00)),
+                // 今日：6 个应用合计 150m（60+30+25+15+12+8）
+                span(ids[0], datetime!(2026-12-29 09:00), datetime!(2026-12-29 10:00)),
+                span(ids[1], datetime!(2026-12-29 10:00), datetime!(2026-12-29 10:30)),
+                span(ids[2], datetime!(2026-12-29 10:30), datetime!(2026-12-29 10:55)),
+                span(ids[3], datetime!(2026-12-29 11:00), datetime!(2026-12-29 11:15)),
+                span(ids[4], datetime!(2026-12-29 11:15), datetime!(2026-12-29 11:27)),
+                span(ids[5], datetime!(2026-12-29 11:30), datetime!(2026-12-29 11:38)),
+            ],
+            input: vec![InputMinute {
+                minute_ts: local(datetime!(2026-12-29 09:30)),
+                app_id: ids[0],
+                counts: InputCounts {
+                    keys: 4_321,
+                    lclick: 500,
+                    rclick: 80,
+                    mclick: 10,
+                    scroll: 220,
+                    mouse_mm: 1_450_000,
+                },
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        drop(db);
+
+        for loc in Locale::ALL {
+            let dto = handle_widget_summary_at(&dir, Some(now), Some(loc)).unwrap();
+            assert_eq!(dto.locale, loc.as_str());
+            assert_eq!(dto.screen_secs, 150 * 60);
+            assert_eq!(dto.yesterday_same_time_secs, Some(60 * 60));
+            assert_eq!(dto.delta_secs, Some(90 * 60));
+            assert!(dto.delta_text.as_deref().is_some_and(|s| !s.is_empty()));
+            assert_eq!(dto.input.keys, 4_321);
+            assert_eq!(dto.input.clicks, 590);
+            assert_eq!(dto.top_apps.len(), 5);
+            assert_eq!(dto.top_apps[0].name, "VS Code");
+            assert_eq!(dto.top_apps[0].share_percent, 40);
+            assert_eq!(dto.trend_7d.len(), 7);
+            assert_eq!(dto.trend_7d[6].secs, 150 * 60);
+            assert!((dto.trend_7d[6].ratio - 1.0).abs() < 1e-6);
+            assert!(!dto.updated_at_label.is_empty());
+            assert!(!dto.labels.today_heading.is_empty());
+            assert!(!dto.labels.refresh_action.is_empty());
+            assert!(!dto.labels.pause_action.is_empty());
+            assert!(!dto.labels.resume_action.is_empty());
+            assert!(!dto.labels.start_daemon_action.is_empty());
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

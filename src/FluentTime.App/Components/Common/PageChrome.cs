@@ -54,15 +54,34 @@ internal static class PageChrome
         isWide ? 32.0 : (isMedium ? 24.0 : 16.0);
 
     /// <summary>
-    /// 统一配置经典原生 ScrollViewer 的纵向滚动策略，防止水平滚动与内容收缩。
+    /// 统一配置经典原生 ScrollViewer 的纵向滚动策略与布局取整，防止水平滚动、内容收缩与高 DPI 亚像素震荡。
     /// </summary>
     public static void ConfigureVerticalScroll(ScrollViewer sv)
     {
-        sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        sv.HorizontalScrollMode = ScrollMode.Disabled;
-        sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        if (sv.HorizontalContentAlignment != HorizontalAlignment.Stretch)
+        {
+            sv.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        }
+        if (!sv.UseLayoutRounding)
+        {
+            sv.UseLayoutRounding = true;
+        }
     }
+
+    /// <summary>
+    /// 构造全站统一纵向原生 <c>ScrollViewer</c>：首帧直接声明禁用水平滚动与自动纵向滚动，
+    /// 避免挂载期先写默认 Auto 再由 Setter 翻回 Disabled，并统一开启布局取整。
+    /// </summary>
+    public static ScrollViewerElement VerticalScroll(Element child) =>
+        (ScrollViewer(child) with
+        {
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        })
+        .Landmark(AutomationLandmarkType.Main)
+        .Set(ConfigureVerticalScroll);
 
     /// <summary>
     /// 纯净主内容列容器（已移除 StackPanel.ChildrenTransitions，杜绝异步增删与横幅显隐引发二次弹跳）。
@@ -723,7 +742,9 @@ internal static class PageChrome
         var rightFixedGroup = HStack(8, modeSwitch, refreshBtn)
             .VAlign(VerticalAlignment.Center);
 
-        return (FlexRow(dateStepper, rightFixedGroup) with
+        return (FlexRow(
+            dateStepper.Flex(shrink: 0, minWidth: 0),
+            rightFixedGroup.Flex(shrink: 0, minWidth: 0)) with
         {
             Wrap = FlexWrap.Wrap,
             ColumnGap = 12,

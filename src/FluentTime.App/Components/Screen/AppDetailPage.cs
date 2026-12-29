@@ -31,7 +31,7 @@ internal sealed record AppDetailPageProps(
     Action<string> OnJumpToDay,
     Action OnDataMutated);
 
-internal sealed class AppDetailPage : Component<AppDetailPageProps>
+internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
 {
     private readonly record struct DetailRouteKey(long AppId, string Mode, string Anchor);
     private readonly record struct SavedDetailState(string Mode, string? Anchor);
@@ -563,15 +563,13 @@ internal sealed class AppDetailPage : Component<AppDetailPageProps>
             children.Add(RenderInPlaceManagementCard(detail, actionBusy, RunManageAction, Props.OnDataMutated).WithKey("detail-manage"));
         }
 
-        return ScrollViewer(
+        return PageChrome.VerticalScroll(
             PageChrome.PageLayout(
                 pageInset,
                 navRow,
                 isReady: detail is not null || !string.IsNullOrWhiteSpace(errorText),
                 children)
-        )
-        .Landmark(AutomationLandmarkType.Main)
-        .Set(PageChrome.ConfigureVerticalScroll);
+        );
     }
 
     private static AppDetailDto CloneDetail(AppDetailDto src) => new()

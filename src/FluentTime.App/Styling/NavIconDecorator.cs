@@ -149,7 +149,10 @@ internal static class NavIconDecorator
             nvi.InfoBadge = badge;
         }
 
-        badge.Value = count;
+        if (badge.Value != count)
+        {
+            badge.Value = count;
+        }
 
         var styleKey = isCaution ? "CautionValueInfoBadgeStyle" : "AttentionValueInfoBadgeStyle";
         if (Application.Current?.Resources.TryGetValue(styleKey, out var rawStyle) == true

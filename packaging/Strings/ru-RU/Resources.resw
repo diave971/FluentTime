@@ -18,4 +18,13 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>Фоновая служба записи FluentTime</value>
   </data>
+  <data name="WidgetTodayDisplayName" xml:space="preserve">
+    <value>Экранное время сегодня</value>
+  </data>
+  <data name="WidgetTodayDescription" xml:space="preserve">
+    <value>Экранное время за сегодня, счётчики ввода, топ приложений и тренд за 7 дней</value>
+  </data>
+  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
+    <value>Предпросмотр виджета FluentTime «Экранное время сегодня»</value>
+  </data>
 </root>

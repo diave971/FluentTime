@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentTime.App.Localization;
 using FluentTime.App.Platform;
+using FluentTime.App.Widgets;
 
 namespace FluentTime.App.Interop;
 
@@ -277,6 +278,14 @@ public static class CoreBridge
             static c => c.FfiEnvelopeHomeSummaryDto,
             ct);
 
+    public static Task<CoreResult<WidgetSummaryDto>> GetWidgetSummaryAsync(string? locale = null, CancellationToken ct = default) =>
+        InvokeAsync(
+            "widget.summary.get",
+            new WidgetSummaryRequestDto { Locale = locale },
+            static c => c.WidgetSummaryRequestDto,
+            static c => c.FfiEnvelopeWidgetSummaryDto,
+            ct);
+
     public static Task<CoreResult<bool>> GetHomeIntroDismissedAsync(CancellationToken ct = default) =>
         InvokeAsync("home.intro.get", static c => c.FfiEnvelopeBoolean, ct);
 
@@ -335,13 +344,17 @@ public static class CoreBridge
     public static Task<CoreResult<SettingsDto>> GetSettingsAsync(CancellationToken ct = default) =>
         InvokeAsync("settings.get", static c => c.FfiEnvelopeSettingsDto, ct);
 
-    public static Task<CoreResult<SettingsSaveResultDto>> SaveSettingsAsync(SettingsSaveRequestDto req, CancellationToken ct = default) =>
-        InvokeAsync(
+    public static async Task<CoreResult<SettingsSaveResultDto>> SaveSettingsAsync(SettingsSaveRequestDto req, CancellationToken ct = default)
+    {
+        var res = await InvokeAsync(
             "settings.save",
             req,
             static c => c.SettingsSaveRequestDto,
             static c => c.FfiEnvelopeSettingsSaveResultDto,
-            ct);
+            ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
     public static Task<CoreResult<NotificationsOverviewDto>> GetNotificationsAsync(CancellationToken ct = default) =>
         InvokeAsync("notifications.get", static c => c.FfiEnvelopeNotificationsOverviewDto, ct);
@@ -417,19 +430,31 @@ public static class CoreBridge
     public static Task<CoreResult<DaemonStatusDto>> GetDaemonStatusAsync(CancellationToken ct = default) =>
         InvokeAsync("daemon.status", static c => c.FfiEnvelopeDaemonStatusDto, ct);
 
-    public static Task<CoreResult<DaemonStatusDto>> PauseDaemonAsync(uint? minutes, bool untilTomorrow = false, CancellationToken ct = default) =>
-        InvokeAsync(
+    public static async Task<CoreResult<DaemonStatusDto>> PauseDaemonAsync(uint? minutes, bool untilTomorrow = false, CancellationToken ct = default)
+    {
+        var res = await InvokeAsync(
             "daemon.pause",
             new PauseRequestDto { Minutes = minutes, UntilTomorrow = untilTomorrow },
             static c => c.PauseRequestDto,
             static c => c.FfiEnvelopeDaemonStatusDto,
-            ct);
+            ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
-    public static Task<CoreResult<DaemonStatusDto>> ResumeDaemonAsync(CancellationToken ct = default) =>
-        InvokeAsync("daemon.resume", static c => c.FfiEnvelopeDaemonStatusDto, ct);
+    public static async Task<CoreResult<DaemonStatusDto>> ResumeDaemonAsync(CancellationToken ct = default)
+    {
+        var res = await InvokeAsync("daemon.resume", static c => c.FfiEnvelopeDaemonStatusDto, ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
-    public static Task<CoreResult<DaemonStatusDto>> LaunchDaemonAsync(CancellationToken ct = default) =>
-        InvokeAsync("daemon.launch", static c => c.FfiEnvelopeDaemonStatusDto, ct);
+    public static async Task<CoreResult<DaemonStatusDto>> LaunchDaemonAsync(CancellationToken ct = default)
+    {
+        var res = await InvokeAsync("daemon.launch", static c => c.FfiEnvelopeDaemonStatusDto, ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
     public static Task<CoreResult<ExportResultDto>> ExportDataAsync(string format, string targetDir, CancellationToken ct = default) =>
         InvokeAsync(
@@ -439,8 +464,12 @@ public static class CoreBridge
             static c => c.FfiEnvelopeExportResultDto,
             ct);
 
-    public static Task<CoreResult<ClearAllResultDto>> ClearAllDataAsync(CancellationToken ct = default) =>
-        InvokeAsync("data.clear_all", static c => c.FfiEnvelopeClearAllResultDto, ct);
+    public static async Task<CoreResult<ClearAllResultDto>> ClearAllDataAsync(CancellationToken ct = default)
+    {
+        var res = await InvokeAsync("data.clear_all", static c => c.FfiEnvelopeClearAllResultDto, ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
     public static Task<CoreResult<bool>> OpenFolderAsync(string kind, string? path = null, CancellationToken ct = default) =>
         InvokeAsync(

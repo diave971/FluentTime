@@ -27,7 +27,7 @@ internal sealed record AchievementsPageProps(
     int PendingCelebrationCount = 0,
     int RefreshEpoch = 0);
 
-internal sealed class AchievementsPage : Component<AchievementsPageProps>
+internal sealed class AchievementsPage : ResponsiveComponent<AchievementsPageProps>
 {
     private (int DataVersion, bool IsDark, int PendingCelebrationCount, int RefreshEpoch) _lastRendered;
 
@@ -228,7 +228,9 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
                 {
                     ColumnSpacing = 12
                 })
-                : (FlexRow(categorySwitch, statusSwitch) with
+                : (FlexRow(
+                    categorySwitch.Flex(shrink: 0, minWidth: 0),
+                    statusSwitch.Flex(shrink: 0, minWidth: 0)) with
                 {
                     Wrap = FlexWrap.Wrap,
                     ColumnGap = 12,
@@ -288,9 +290,7 @@ internal sealed class AchievementsPage : Component<AchievementsPageProps>
             isReady: overview is not null || !string.IsNullOrWhiteSpace(loadError),
             pageItems);
 
-        return ScrollViewer(contentColumn)
-            .Landmark(AutomationLandmarkType.Main)
-            .Set(PageChrome.ConfigureVerticalScroll);
+        return PageChrome.VerticalScroll(contentColumn);
     }
 
     private static bool IsLockedHidden(AchievementItemDto item) =>

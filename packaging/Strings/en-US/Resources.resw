@@ -18,4 +18,13 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>FluentTime Background Tracker</value>
   </data>
+  <data name="WidgetTodayDisplayName" xml:space="preserve">
+    <value>Today's Screen Time</value>
+  </data>
+  <data name="WidgetTodayDescription" xml:space="preserve">
+    <value>View today's screen time, input counts, top apps, and 7-day trend</value>
+  </data>
+  <data name="WidgetTodayPreviewAlt" xml:space="preserve">
+    <value>Preview of the FluentTime Today's Screen Time widget</value>
+  </data>
 </root>
