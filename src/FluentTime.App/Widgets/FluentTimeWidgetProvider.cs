@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Windows.Widgets;
 using Microsoft.Windows.Widgets.Providers;
 using FluentTime.App.Interop;
@@ -8,18 +9,29 @@ using FluentTime.App.Interop;
 namespace FluentTime.App.Widgets;
 
 /// <summary>
-/// FluentTime Windows 11 小组件提供程序（IWidgetProvider + IWidgetProviderErrors）。
-/// 数据 100% 来自 Rust FFI `widget.summary.get`；仅在存在处于活跃态的小组件时按 60 秒周期轻量化刷新。
+/// FluentTime Windows 11 4 款正交小组件统一提供程序（IWidgetProvider + IWidgetProviderErrors）：
+/// 托管 FluentTimeRing、FluentTimeBars、FluentTimeTrends、FluentTimeInput 四套定义；
+/// 内置 2 秒 TTL 线程安全单飞内存缓存，确保 4 组件并发 Activate 时仅查询一次 Rust/SQLite。
 /// </summary>
 public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetProviderErrors, IDisposable
 {
     public const string ClsidString = "8A3F5C1E-7B24-4D9A-B6E2-1F4C8A9D3E72";
     public static readonly Guid Clsid = new(ClsidString);
 
+    public const string RingDefinitionId = "FluentTimeRing";
+    public const string BarsDefinitionId = "FluentTimeBars";
+    public const string TrendsDefinitionId = "FluentTimeTrends";
+    public const string InputDefinitionId = "FluentTimeInput";
     public const string TodayDefinitionId = "FluentTimeToday";
 
     private const uint DefaultPauseMinutes = 30;
+    private const long SummaryCacheTtlMs = 2000;
     private static readonly TimeSpan ActiveRefreshInterval = TimeSpan.FromSeconds(60);
+
+    private static readonly Lock SummaryCacheGate = new();
+    private static Task<CoreResult<WidgetSummaryDto>>? _cachedSummaryTask;
+    private static long _cachedSummaryTickMs;
+    private static long _cacheGeneration;
 
     private sealed record TrackedWidget(string Id, string DefinitionId, WidgetSize Size, bool IsActive);
 
@@ -33,6 +45,93 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
     public FluentTimeWidgetProvider()
     {
         _refreshTimer = new Timer(OnRefreshTimerTick, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    public static string NormalizeDefinitionId(string? definitionId) => definitionId switch
+    {
+        RingDefinitionId => RingDefinitionId,
+        BarsDefinitionId => BarsDefinitionId,
+        TrendsDefinitionId => TrendsDefinitionId,
+        InputDefinitionId => InputDefinitionId,
+        _ => BarsDefinitionId,
+    };
+
+    internal static void InvalidateSummaryCache()
+    {
+        lock (SummaryCacheGate)
+        {
+            _cacheGeneration++;
+            _cachedSummaryTask = null;
+            _cachedSummaryTickMs = 0;
+        }
+    }
+
+    internal static Task<CoreResult<WidgetSummaryDto>> GetSummaryCachedAsync()
+    {
+        var now = Environment.TickCount64;
+        lock (SummaryCacheGate)
+        {
+            if (_cachedSummaryTask is not null &&
+                !_cachedSummaryTask.IsFaulted &&
+                !_cachedSummaryTask.IsCanceled &&
+                now - _cachedSummaryTickMs < SummaryCacheTtlMs)
+            {
+                return _cachedSummaryTask;
+            }
+
+            var gen = _cacheGeneration;
+            var task = FetchAndValidateCacheAsync(gen);
+            _cachedSummaryTask = task;
+            _cachedSummaryTickMs = now;
+            return task;
+        }
+    }
+
+    private static async Task<CoreResult<WidgetSummaryDto>> FetchAndValidateCacheAsync(long generation)
+    {
+        var res = await CoreBridge.GetWidgetSummaryAsync().ConfigureAwait(false);
+        if (!res.IsOk || res.Data is null)
+        {
+            lock (SummaryCacheGate)
+            {
+                if (_cacheGeneration == generation)
+                {
+                    _cachedSummaryTask = null;
+                    _cachedSummaryTickMs = 0;
+                }
+            }
+        }
+        return res;
+    }
+
+    internal static void PushWidgetUpdate(
+        string widgetId,
+        string? definitionId,
+        WidgetSize size,
+        WidgetSummaryDto? summaryOrNull,
+        string? fallbackMessage = null)
+    {
+        if (string.IsNullOrEmpty(widgetId))
+        {
+            return;
+        }
+
+        try
+        {
+            var normDef = NormalizeDefinitionId(definitionId);
+            var options = new WidgetUpdateRequestOptions(widgetId)
+            {
+                Template = WidgetCardBuilder.GetTemplate(normDef, size),
+                Data = summaryOrNull is not null
+                    ? WidgetCardBuilder.BuildDataJson(summaryOrNull, normDef, size)
+                    : WidgetCardBuilder.BuildFallbackDataJson(normDef, size, fallbackMessage),
+            };
+            WidgetManager.GetDefault().UpdateWidget(options);
+        }
+        catch (Exception ex)
+        {
+            WidgetComServer.Log($"PushWidgetUpdate failed for {widgetId} (def={definitionId}, size={size}): {ex}");
+        }
     }
 
     public void RecoverExistingWidgets()
@@ -53,11 +152,7 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
                     continue;
                 }
 
-                _widgets[ctx.Id] = new TrackedWidget(
-                    ctx.Id,
-                    ctx.DefinitionId ?? TodayDefinitionId,
-                    ctx.Size,
-                    ctx.IsActive);
+                _ = UpsertWidget(ctx);
             }
 
             SyncRefreshTimer();
@@ -76,15 +171,11 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
 
     public void CreateWidget(WidgetContext widgetContext)
     {
-        var tracked = new TrackedWidget(
-            widgetContext.Id,
-            widgetContext.DefinitionId ?? TodayDefinitionId,
-            widgetContext.Size,
-            widgetContext.IsActive);
-        _widgets[tracked.Id] = tracked;
+        var tracked = UpsertWidget(widgetContext);
         WidgetComServer.Log($"CreateWidget: id={tracked.Id}, def={tracked.DefinitionId}, size={tracked.Size}");
         SyncRefreshTimer();
-        PushSingleUpdate(tracked, FetchSummaryDataJson());
+        var (summary, err) = FetchSummaryOrError();
+        PushWidgetUpdate(tracked.Id, tracked.DefinitionId, tracked.Size, summary, err);
     }
 
     public void DeleteWidget(string widgetId, string customState)
@@ -108,12 +199,8 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
         }
 
         var verb = (actionInvokedArgs.Verb ?? string.Empty).Trim().ToLowerInvariant();
-        WidgetComServer.Log($"OnActionInvoked: id={ctx.Id}, verb={verb}");
-
-        _widgets.AddOrUpdate(
-            ctx.Id,
-            _ => new TrackedWidget(ctx.Id, ctx.DefinitionId ?? TodayDefinitionId, ctx.Size, ctx.IsActive),
-            (_, old) => old with { Size = ctx.Size, IsActive = ctx.IsActive });
+        var tracked = UpsertWidget(ctx);
+        WidgetComServer.Log($"OnActionInvoked: id={tracked.Id}, def={tracked.DefinitionId}, verb={verb}");
 
         try
         {
@@ -138,6 +225,7 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
             WidgetComServer.Log($"OnActionInvoked({verb}) failed: {ex}");
         }
 
+        InvalidateSummaryCache();
         RefreshAllTrackedWidgets();
     }
 
@@ -149,24 +237,20 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
             return;
         }
 
-        var tracked = _widgets.AddOrUpdate(
-            ctx.Id,
-            _ => new TrackedWidget(ctx.Id, ctx.DefinitionId ?? TodayDefinitionId, ctx.Size, ctx.IsActive),
-            (_, old) => old with { Size = ctx.Size, IsActive = ctx.IsActive });
-        WidgetComServer.Log($"OnWidgetContextChanged: id={tracked.Id}, size={tracked.Size}, active={tracked.IsActive}");
+        var tracked = UpsertWidget(ctx);
+        WidgetComServer.Log($"OnWidgetContextChanged: id={tracked.Id}, def={tracked.DefinitionId}, size={tracked.Size}, active={tracked.IsActive}");
         SyncRefreshTimer();
-        PushSingleUpdate(tracked, FetchSummaryDataJson());
+        var (summary, err) = FetchSummaryOrError();
+        PushWidgetUpdate(tracked.Id, tracked.DefinitionId, tracked.Size, summary, err);
     }
 
     public void Activate(WidgetContext widgetContext)
     {
-        var tracked = _widgets.AddOrUpdate(
-            widgetContext.Id,
-            _ => new TrackedWidget(widgetContext.Id, widgetContext.DefinitionId ?? TodayDefinitionId, widgetContext.Size, true),
-            (_, old) => old with { Size = widgetContext.Size, IsActive = true });
-        WidgetComServer.Log($"Activate: id={tracked.Id}, size={tracked.Size}");
+        var tracked = UpsertWidget(widgetContext, forceActive: true);
+        WidgetComServer.Log($"Activate: id={tracked.Id}, def={tracked.DefinitionId}, size={tracked.Size}");
         SyncRefreshTimer();
-        PushSingleUpdate(tracked, FetchSummaryDataJson());
+        var (summary, err) = FetchSummaryOrError();
+        PushWidgetUpdate(tracked.Id, tracked.DefinitionId, tracked.Size, summary, err);
     }
 
     public void Deactivate(string widgetId)
@@ -181,7 +265,22 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
 
     public void OnErrorInfoReported(WidgetErrorInfoReportedArgs args)
     {
-        WidgetComServer.Log($"Host error reported for widget {args.WidgetContext?.Id}: {args.ErrorJson}");
+        WidgetComServer.Log($"Host error reported for widget {args.WidgetContext?.Id} ({args.WidgetContext?.DefinitionId}): {args.ErrorJson}");
+    }
+
+    private TrackedWidget UpsertWidget(WidgetContext ctx, bool? forceActive = null)
+    {
+        var defId = NormalizeDefinitionId(ctx.DefinitionId);
+        var active = forceActive ?? ctx.IsActive;
+        return _widgets.AddOrUpdate(
+            ctx.Id,
+            _ => new TrackedWidget(ctx.Id, defId, ctx.Size, active),
+            (_, old) => old with
+            {
+                DefinitionId = string.IsNullOrEmpty(ctx.DefinitionId) ? old.DefinitionId : defId,
+                Size = ctx.Size,
+                IsActive = active,
+            });
     }
 
     private void SyncRefreshTimer()
@@ -228,7 +327,7 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
 
         try
         {
-            var dataJson = FetchSummaryDataJson();
+            var (summary, err) = FetchSummaryOrError();
             foreach (var kv in _widgets)
             {
                 var widget = kv.Value;
@@ -236,7 +335,7 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
                 {
                     continue;
                 }
-                PushSingleUpdate(widget, dataJson);
+                PushWidgetUpdate(widget.Id, widget.DefinitionId, widget.Size, summary, err);
             }
         }
         finally
@@ -245,39 +344,22 @@ public sealed partial class FluentTimeWidgetProvider : IWidgetProvider, IWidgetP
         }
     }
 
-    private static string FetchSummaryDataJson()
+    private static (WidgetSummaryDto? Summary, string? ErrorMessage) FetchSummaryOrError()
     {
         try
         {
-            var res = CoreBridge.GetWidgetSummaryAsync().GetAwaiter().GetResult();
+            var res = GetSummaryCachedAsync().GetAwaiter().GetResult();
             if (res.IsOk && res.Data is not null)
             {
-                return WidgetCardBuilder.BuildDataJson(res.Data);
+                return (res.Data, null);
             }
             WidgetComServer.Log($"widget.summary.get returned error: {res.ErrorCode} - {res.ErrorMessage}");
-            return WidgetCardBuilder.BuildFallbackDataJson(res.ErrorMessage ?? "FluentTime");
+            return (null, res.ErrorMessage ?? "FluentTime");
         }
         catch (Exception ex)
         {
-            WidgetComServer.Log($"FetchSummaryDataJson failed: {ex}");
-            return WidgetCardBuilder.BuildFallbackDataJson("FluentTime");
-        }
-    }
-
-    private static void PushSingleUpdate(TrackedWidget widget, string dataJson)
-    {
-        try
-        {
-            var options = new WidgetUpdateRequestOptions(widget.Id)
-            {
-                Template = WidgetCardBuilder.GetTemplate(widget.Size),
-                Data = dataJson,
-            };
-            WidgetManager.GetDefault().UpdateWidget(options);
-        }
-        catch (Exception ex)
-        {
-            WidgetComServer.Log($"PushSingleUpdate failed for {widget.Id}: {ex}");
+            WidgetComServer.Log($"FetchSummaryOrError failed: {ex}");
+            return (null, "FluentTime");
         }
     }
 

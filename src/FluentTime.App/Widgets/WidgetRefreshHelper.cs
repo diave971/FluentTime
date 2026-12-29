@@ -1,16 +1,13 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Windows.Widgets;
 using Microsoft.Windows.Widgets.Providers;
-using FluentTime.App.Interop;
 using FluentTime.App.Platform;
 
 namespace FluentTime.App.Widgets;
 
 /// <summary>
 /// 主界面发生状态变更（暂停/恢复、启动后台、修改设置、清空数据）时，
-/// 在 MSIX 打包模式下顺手把最新数据推送给已固定的 Windows 11 小组件。
+/// 立即失效 2s 摘要缓存，并在 MSIX 打包模式下按各固定小组件自身的 (DefinitionId, Size) 推送最新卡片。
 /// </summary>
 internal static class WidgetRefreshHelper
 {
@@ -18,6 +15,8 @@ internal static class WidgetRefreshHelper
 
     internal static void NotifyDataChangedInBackground()
     {
+        FluentTimeWidgetProvider.InvalidateSummaryCache();
+
         if (!PackageIdentity.IsPackaged || WidgetComServer.IsRunningAsComServer)
         {
             return;
@@ -38,14 +37,13 @@ internal static class WidgetRefreshHelper
                     return;
                 }
 
-                var summary = await CoreBridge.GetWidgetSummaryAsync().ConfigureAwait(false);
+                FluentTimeWidgetProvider.InvalidateSummaryCache();
+                var summary = await FluentTimeWidgetProvider.GetSummaryCachedAsync().ConfigureAwait(false);
                 if (!summary.IsOk || summary.Data is null)
                 {
                     return;
                 }
 
-                var dataJson = WidgetCardBuilder.BuildDataJson(summary.Data);
-                var mgr = WidgetManager.GetDefault();
                 foreach (var info in infos)
                 {
                     var ctx = info.WidgetContext;
@@ -54,12 +52,11 @@ internal static class WidgetRefreshHelper
                         continue;
                     }
 
-                    var opts = new WidgetUpdateRequestOptions(ctx.Id)
-                    {
-                        Template = WidgetCardBuilder.GetTemplate(ctx.Size),
-                        Data = dataJson,
-                    };
-                    mgr.UpdateWidget(opts);
+                    FluentTimeWidgetProvider.PushWidgetUpdate(
+                        ctx.Id,
+                        ctx.DefinitionId,
+                        ctx.Size,
+                        summary.Data);
                 }
             }
             catch

@@ -659,12 +659,40 @@ public sealed class WidgetAppRowDto
     [JsonPropertyName("app_id")] public long AppId { get; set; }
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("exe_name")] public string ExeName { get; set; } = string.Empty;
+    [JsonPropertyName("icon_path")] public string? IconPath { get; set; }
+    [JsonPropertyName("category_label")] public string CategoryLabel { get; set; } = string.Empty;
+    [JsonPropertyName("category_color_index")] public int CategoryColorIndex { get; set; }
     [JsonPropertyName("color_index")] public int ColorIndex { get; set; }
     [JsonPropertyName("secs")] public long Secs { get; set; }
     [JsonPropertyName("duration_text")] public string DurationText { get; set; } = string.Empty;
     [JsonPropertyName("short_duration_text")] public string ShortDurationText { get; set; } = string.Empty;
     [JsonPropertyName("share")] public double Share { get; set; }
     [JsonPropertyName("share_percent")] public uint SharePercent { get; set; }
+}
+
+public sealed class WidgetCategoryRowDto
+{
+    [JsonPropertyName("key")] public string Key { get; set; } = string.Empty;
+    [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+    [JsonPropertyName("color_index")] public int ColorIndex { get; set; }
+    [JsonPropertyName("secs")] public long Secs { get; set; }
+    [JsonPropertyName("duration_text")] public string DurationText { get; set; } = string.Empty;
+    [JsonPropertyName("short_duration_text")] public string ShortDurationText { get; set; } = string.Empty;
+    [JsonPropertyName("share")] public double Share { get; set; }
+    [JsonPropertyName("share_percent")] public uint SharePercent { get; set; }
+}
+
+public sealed class WidgetHourlySegDto
+{
+    [JsonPropertyName("color_index")] public int ColorIndex { get; set; }
+    [JsonPropertyName("secs")] public long Secs { get; set; }
+}
+
+public sealed class WidgetHourlySlotDto
+{
+    [JsonPropertyName("hour")] public int Hour { get; set; }
+    [JsonPropertyName("total_secs")] public long TotalSecs { get; set; }
+    [JsonPropertyName("segments")] public List<WidgetHourlySegDto> Segments { get; set; } = [];
 }
 
 public sealed class WidgetTrendDayDto
@@ -676,6 +704,47 @@ public sealed class WidgetTrendDayDto
     [JsonPropertyName("short_duration_text")] public string ShortDurationText { get; set; } = string.Empty;
     [JsonPropertyName("ratio")] public double Ratio { get; set; }
     [JsonPropertyName("is_today")] public bool IsToday { get; set; }
+}
+
+public sealed class WidgetHeatRowDto
+{
+    [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+    [JsonPropertyName("today_col")] public int TodayCol { get; set; } = -1;
+    [JsonPropertyName("levels")] public List<int> Levels { get; set; } = [];
+}
+
+public sealed class WidgetTrendsDto
+{
+    [JsonPropertyName("daily_avg_secs")] public long DailyAvgSecs { get; set; }
+    [JsonPropertyName("daily_avg_text")] public string DailyAvgText { get; set; } = string.Empty;
+    [JsonPropertyName("daily_avg_short_text")] public string DailyAvgShortText { get; set; } = string.Empty;
+    [JsonPropertyName("avg_ratio")] public double AvgRatio { get; set; }
+    [JsonPropertyName("week_total_text")] public string WeekTotalText { get; set; } = string.Empty;
+    [JsonPropertyName("week_delta_text")] public string? WeekDeltaText { get; set; }
+    [JsonPropertyName("peak_hour_label")] public string PeakHourLabel { get; set; } = string.Empty;
+    [JsonPropertyName("streak_days")] public long StreakDays { get; set; }
+    [JsonPropertyName("streak_text")] public string StreakText { get; set; } = string.Empty;
+    [JsonPropertyName("total_days_text")] public string TotalDaysText { get; set; } = string.Empty;
+    [JsonPropertyName("heatmap_28d")] public List<WidgetHeatRowDto> Heatmap28d { get; set; } = [];
+}
+
+public sealed class WidgetShortcutDto
+{
+    [JsonPropertyName("combo")] public string Combo { get; set; } = string.Empty;
+    [JsonPropertyName("count")] public long Count { get; set; }
+    [JsonPropertyName("count_text")] public string CountText { get; set; } = string.Empty;
+}
+
+public sealed class WidgetKeyboardDto
+{
+    [JsonPropertyName("keys_delta_text")] public string? KeysDeltaText { get; set; }
+    [JsonPropertyName("lclick_text")] public string LclickText { get; set; } = "0";
+    [JsonPropertyName("rclick_text")] public string RclickText { get; set; } = "0";
+    [JsonPropertyName("scroll_text")] public string ScrollText { get; set; } = "0";
+    [JsonPropertyName("peak_hour_text")] public string PeakHourText { get; set; } = "—";
+    [JsonPropertyName("hourly_keys")] public List<long> HourlyKeys { get; set; } = [];
+    [JsonPropertyName("ansi_heat_levels")] public List<int> AnsiHeatLevels { get; set; } = [];
+    [JsonPropertyName("top_shortcuts")] public List<WidgetShortcutDto> TopShortcuts { get; set; } = [];
 }
 
 public sealed class WidgetLabelsDto
@@ -698,6 +767,26 @@ public sealed class WidgetLabelsDto
     [JsonPropertyName("status_recording_short")] public string StatusRecordingShort { get; set; } = string.Empty;
     [JsonPropertyName("status_paused_short")] public string StatusPausedShort { get; set; } = string.Empty;
     [JsonPropertyName("status_offline_short")] public string StatusOfflineShort { get; set; } = string.Empty;
+    [JsonPropertyName("active_apps_label")] public string ActiveAppsLabel { get; set; } = string.Empty;
+    [JsonPropertyName("top_category_label")] public string TopCategoryLabel { get; set; } = string.Empty;
+    [JsonPropertyName("longest_app_label")] public string LongestAppLabel { get; set; } = string.Empty;
+    [JsonPropertyName("categories_heading")] public string CategoriesHeading { get; set; } = string.Empty;
+    [JsonPropertyName("daily_avg_label")] public string DailyAvgLabel { get; set; } = string.Empty;
+    [JsonPropertyName("vs_last_week_label")] public string VsLastWeekLabel { get; set; } = string.Empty;
+    [JsonPropertyName("streak_label")] public string StreakLabel { get; set; } = string.Empty;
+    [JsonPropertyName("peak_hour_label")] public string PeakHourLabel { get; set; } = string.Empty;
+    [JsonPropertyName("heatmap_28d_heading")] public string Heatmap28dHeading { get; set; } = string.Empty;
+    [JsonPropertyName("week_categories_heading")] public string WeekCategoriesHeading { get; set; } = string.Empty;
+    [JsonPropertyName("less_label")] public string LessLabel { get; set; } = string.Empty;
+    [JsonPropertyName("more_label")] public string MoreLabel { get; set; } = string.Empty;
+    [JsonPropertyName("lclick_label")] public string LclickLabel { get; set; } = string.Empty;
+    [JsonPropertyName("rclick_label")] public string RclickLabel { get; set; } = string.Empty;
+    [JsonPropertyName("scroll_label")] public string ScrollLabel { get; set; } = string.Empty;
+    [JsonPropertyName("hourly_keys_heading")] public string HourlyKeysHeading { get; set; } = string.Empty;
+    [JsonPropertyName("key_heatmap_heading")] public string KeyHeatmapHeading { get; set; } = string.Empty;
+    [JsonPropertyName("shortcuts_heading")] public string ShortcutsHeading { get; set; } = string.Empty;
+    [JsonPropertyName("privacy_keys_note")] public string PrivacyKeysNote { get; set; } = string.Empty;
+    [JsonPropertyName("hour_ticks")] public List<string> HourTicks { get; set; } = [];
 }
 
 public sealed class WidgetSummaryDto
@@ -712,9 +801,14 @@ public sealed class WidgetSummaryDto
     [JsonPropertyName("yesterday_same_time_secs")] public long? YesterdaySameTimeSecs { get; set; }
     [JsonPropertyName("delta_secs")] public long? DeltaSecs { get; set; }
     [JsonPropertyName("delta_text")] public string? DeltaText { get; set; }
+    [JsonPropertyName("active_app_count")] public int ActiveAppCount { get; set; }
     [JsonPropertyName("input")] public InputSummaryDto Input { get; set; } = new();
     [JsonPropertyName("top_apps")] public List<WidgetAppRowDto> TopApps { get; set; } = [];
+    [JsonPropertyName("categories")] public List<WidgetCategoryRowDto> Categories { get; set; } = [];
+    [JsonPropertyName("hourly_bars")] public List<WidgetHourlySlotDto> HourlyBars { get; set; } = [];
     [JsonPropertyName("trend_7d")] public List<WidgetTrendDayDto> Trend7d { get; set; } = [];
+    [JsonPropertyName("trends")] public WidgetTrendsDto Trends { get; set; } = new();
+    [JsonPropertyName("keyboard")] public WidgetKeyboardDto Keyboard { get; set; } = new();
     [JsonPropertyName("daemon")] public DaemonStatusDto Daemon { get; set; } = new();
     [JsonPropertyName("labels")] public WidgetLabelsDto Labels { get; set; } = new();
 }
