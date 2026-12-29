@@ -17,7 +17,7 @@ use time::{Date, Duration};
 use crate::daytime::{self, DayStart, TimeZone};
 use crate::db::Result;
 use crate::ipc::LiveDelta;
-use crate::model::{AppId, AppUsage, DaySummary, FocusSpan, InputCounts, TimeRange};
+use crate::model::{AppId, AppInfo, AppUsage, DaySummary, FocusSpan, InputCounts, TimeRange};
 use crate::stats;
 
 /// 小组件 Top 应用上限（支持 2x3 大号卡片展示）。
@@ -118,10 +118,123 @@ pub struct WidgetRawSummary {
     pub keyboard: WidgetRawKeyboard,
 }
 
-fn load_excluded_app_ids(conn: &Connection) -> Result<HashSet<AppId>> {
-    let mut stmt = conn.prepare_cached("SELECT id FROM app WHERE excluded != 0")?;
-    let rows = stmt.query_map([], |r| r.get::<_, AppId>(0))?;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum AppMergeKey {
+    Exe(String),
+    Label(String),
+    Id(AppId),
+}
+
+fn app_merge_key(app_id: AppId, info: Option<&AppInfo>) -> AppMergeKey {
+    let Some(info) = info else {
+        return AppMergeKey::Id(app_id);
+    };
+    let exe = info.exe_name.trim();
+    if !exe.is_empty() {
+        return AppMergeKey::Exe(exe.to_lowercase());
+    }
+    let label = info.label().trim();
+    if !label.is_empty() {
+        return AppMergeKey::Label(label.to_lowercase());
+    }
+    AppMergeKey::Id(app_id)
+}
+
+fn load_app_infos_with_icon_flag(conn: &Connection) -> Result<HashMap<AppId, (AppInfo, bool)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, exe_path, exe_name, display_name, excluded, first_seen,
+                CASE WHEN icon IS NOT NULL AND LENGTH(icon) > 0 THEN 1 ELSE 0 END
+         FROM app",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let info = AppInfo {
+            id: r.get(0)?,
+            exe_path: r.get(1)?,
+            exe_name: r.get(2)?,
+            display_name: r.get(3)?,
+            excluded: r.get(4)?,
+            first_seen: r.get(5)?,
+        };
+        let has_icon = r.get::<_, i64>(6)? != 0;
+        Ok((info.id, (info, has_icon)))
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 归并今日未排除应用的多路径实例（例如 dev / release / MSIX 同名 `.exe`）：
+/// - `exe_name` 非空时按大小写不敏感 `exe_name` 归并；否则回退至大小写不敏感 trimmed 显示名；
+/// - 累加同组 `secs`；
+/// - 代表 `app_id` 优先选择拥有图标（DB 存储或外部缓存）的实例，平局取单实例 `secs` 最大者，再取最小 `app_id`；
+/// - 归并后按总 `secs` 降序（`app_id` 升序兜底）重排。
+fn merge_today_widget_apps<F>(
+    raw_apps: &[AppUsage],
+    app_infos: &HashMap<AppId, (AppInfo, bool)>,
+    extra_has_icon: &F,
+) -> Vec<AppUsage>
+where
+    F: Fn(AppId) -> bool,
+{
+    let mut per_id_secs: HashMap<AppId, i64> = HashMap::new();
+    for item in raw_apps {
+        if item.secs <= 0 {
+            continue;
+        }
+        if app_infos
+            .get(&item.app_id)
+            .is_some_and(|(info, _)| info.excluded)
+        {
+            continue;
+        }
+        *per_id_secs.entry(item.app_id).or_insert(0) += item.secs;
+    }
+
+    struct MergedGroup {
+        total_secs: i64,
+        rep_id: AppId,
+        rep_has_icon: bool,
+        rep_secs: i64,
+    }
+
+    let mut groups: HashMap<AppMergeKey, MergedGroup> = HashMap::new();
+    for (app_id, secs) in per_id_secs {
+        if secs <= 0 {
+            continue;
+        }
+        let info_entry = app_infos.get(&app_id);
+        let info = info_entry.map(|(i, _)| i);
+        let has_icon = info_entry.is_some_and(|(_, db_icon)| *db_icon) || extra_has_icon(app_id);
+        let key = app_merge_key(app_id, info);
+        let cand_rank = (has_icon, secs, std::cmp::Reverse(app_id));
+
+        groups
+            .entry(key)
+            .and_modify(|g| {
+                g.total_secs += secs;
+                let cur_rank = (g.rep_has_icon, g.rep_secs, std::cmp::Reverse(g.rep_id));
+                if cand_rank > cur_rank {
+                    g.rep_id = app_id;
+                    g.rep_has_icon = has_icon;
+                    g.rep_secs = secs;
+                }
+            })
+            .or_insert(MergedGroup {
+                total_secs: secs,
+                rep_id: app_id,
+                rep_has_icon: has_icon,
+                rep_secs: secs,
+            });
+    }
+
+    let mut merged: Vec<AppUsage> = groups
+        .into_values()
+        .filter(|g| g.total_secs > 0)
+        .map(|g| AppUsage {
+            app_id: g.rep_id,
+            secs: g.total_secs,
+        })
+        .collect();
+    stats::sort_usage(&mut merged);
+    merged
 }
 
 fn sanitize_live_delta<'a>(
@@ -300,10 +413,30 @@ pub fn widget_summary(
     tz: &dyn TimeZone,
     delta: Option<&LiveDelta>,
 ) -> Result<WidgetRawSummary> {
-    let excluded_ids = match conn {
-        Some(c) => load_excluded_app_ids(c)?,
-        None => HashSet::new(),
+    widget_summary_with_icon_probe(conn, now, start, tz, delta, |_| false)
+}
+
+/// 生成小组件所需的原始统计数据，并允许上层提供额外的磁盘图标缓存探测回调（用于在同名多路径实例间优选有图标的代表 `app_id`）。
+pub fn widget_summary_with_icon_probe<F>(
+    conn: Option<&Connection>,
+    now: i64,
+    start: DayStart,
+    tz: &dyn TimeZone,
+    delta: Option<&LiveDelta>,
+    extra_has_icon: F,
+) -> Result<WidgetRawSummary>
+where
+    F: Fn(AppId) -> bool,
+{
+    let app_infos = match conn {
+        Some(c) => load_app_infos_with_icon_flag(c)?,
+        None => HashMap::new(),
     };
+    let excluded_ids: HashSet<AppId> = app_infos
+        .values()
+        .filter(|(info, _)| info.excluded)
+        .map(|(info, _)| info.id)
+        .collect();
     let clean_delta = sanitize_live_delta(delta, &excluded_ids);
     let delta_ref = clean_delta.as_deref();
 
@@ -386,12 +519,7 @@ pub fn widget_summary(
     let day_secs_map: HashMap<Date, i64> = series_28d.iter().map(|d| (d.day, d.secs)).collect();
     let secs_on = |d: Date| day_secs_map.get(&d).copied().unwrap_or(0);
 
-    let apps: Vec<AppUsage> = summary
-        .apps
-        .iter()
-        .copied()
-        .filter(|a| a.secs > 0)
-        .collect();
+    let apps = merge_today_widget_apps(&summary.apps, &app_infos, &extra_has_icon);
     let active_app_count = apps.len();
     let total_app_secs: i64 = apps.iter().map(|a| a.secs).sum();
     let top_apps: Vec<WidgetAppUsage> = apps
@@ -972,5 +1100,131 @@ mod tests {
         assert_eq!(res.screen_secs, 0);
         assert_eq!(res.trends.streak_days, 9);
         assert_eq!(res.trends.total_active_days, 9);
+    }
+
+    #[test]
+    fn merges_multi_path_same_exe_and_empty_exe_display_fallback_with_icon_priority() {
+        let mut db = Db::open_in_memory().unwrap();
+        let fake_png = vec![0x89, b'P', b'N', b'G'];
+
+        // 3 个不同路径的 FluentTime.exe（大小写混合），仅第 3 个带 DB 图标
+        let ft_dev = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\dev\\FluentTime.exe".into(),
+                    exe_name: "FluentTime.exe".into(),
+                    display_name: Some("FluentTime".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let ft_rel = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\rel\\FluentTime.exe".into(),
+                    exe_name: "fluenttime.EXE".into(),
+                    display_name: None,
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let ft_msix = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\WindowsApps\\FluentTime.exe".into(),
+                    exe_name: "FluentTime.exe".into(),
+                    display_name: Some("FluentTime".into()),
+                    icon: Some(fake_png),
+                },
+                0,
+            )
+            .unwrap();
+
+        // 2 个 exe_name 为空但 trimmed 显示名大小写不敏感相同的特例应用
+        let empty_a = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\CustomA\\host".into(),
+                    exe_name: "   ".into(),
+                    display_name: Some(" Custom Widget ".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let empty_b = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\CustomB\\host".into(),
+                    exe_name: String::new(),
+                    display_name: Some("custom widget".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+
+        let span = |app_id, s, e| FocusSpan {
+            app_id,
+            start_ts: local(s),
+            end_ts: local(e),
+        };
+        db.write_batch(&FlushBatch {
+            focus: vec![
+                span(
+                    ft_dev,
+                    datetime!(2026-12-29 09:00),
+                    datetime!(2026-12-29 09:03),
+                ), // 180s
+                span(
+                    ft_rel,
+                    datetime!(2026-12-29 09:05),
+                    datetime!(2026-12-29 09:06),
+                ), // 60s
+                span(
+                    empty_a,
+                    datetime!(2026-12-29 09:10),
+                    datetime!(2026-12-29 09:11),
+                ), // 60s
+                span(
+                    empty_b,
+                    datetime!(2026-12-29 09:12),
+                    datetime!(2026-12-29 09:14),
+                ), // 120s -> 更高 secs 胜出
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let now = local(datetime!(2026-12-29 10:00));
+        let delta = LiveDelta {
+            now,
+            paused: false,
+            current_app: Some(ft_msix),
+            focus: vec![span(
+                ft_msix,
+                datetime!(2026-12-29 09:59),
+                datetime!(2026-12-29 10:00),
+            )], // +60s -> FluentTime 合计 300s
+            ..Default::default()
+        };
+
+        let res =
+            widget_summary(Some(db.conn()), now, DayStart::default(), &TZ, Some(&delta)).unwrap();
+        assert_eq!(res.active_app_count, 2);
+        assert_eq!(res.apps.len(), 2);
+        assert_eq!(res.top_apps.len(), 2);
+
+        // FluentTime 合并为 300s，代表 app_id 选中带图标的 ft_msix（尽管 ft_dev 单实例 180s 更高）
+        assert_eq!(res.top_apps[0].app_id, ft_msix);
+        assert_eq!(res.top_apps[0].secs, 300);
+        assert!((res.top_apps[0].share - (300.0 / 480.0)).abs() < 1e-6);
+
+        // 空 exe_name 回退按显示名归并为 180s，无图标时取单实例 secs 更高的 empty_b
+        assert_eq!(res.top_apps[1].app_id, empty_b);
+        assert_eq!(res.top_apps[1].secs, 180);
+        assert!((res.top_apps[1].share - (180.0 / 480.0)).abs() < 1e-6);
     }
 }

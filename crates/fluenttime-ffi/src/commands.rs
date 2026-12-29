@@ -966,6 +966,13 @@ fn query_daemon_status(pipe: &str, tz: &dyn TimeZone, locale: Locale) -> DaemonS
     }
 }
 
+fn has_cached_icon_file(data_dir: &Path, app_id: AppId) -> bool {
+    data_dir
+        .join("icon-cache")
+        .join(format!("app_{app_id}.png"))
+        .is_file()
+}
+
 fn ensure_icon_cached(data_dir: &Path, db: Option<&Db>, app_id: AppId) -> Option<String> {
     let cache_dir = data_dir.join("icon-cache");
     let target = cache_dir.join(format!("app_{app_id}.png"));
@@ -3645,6 +3652,80 @@ fn build_widget_hourly_bars(
         .collect()
 }
 
+fn resolve_widget_app_name(
+    apps: &HashMap<AppId, AppInfo>,
+    id: AppId,
+    locale: Locale,
+) -> String {
+    let Some(info) = apps.get(&id) else {
+        return l10n::app_fallback_name(id, locale);
+    };
+    if let Some(dn) = info
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return dn.to_string();
+    }
+    let exe = info.exe_name.trim();
+    if !exe.is_empty() {
+        let mut best: Option<(AppId, &str)> = None;
+        for cand in apps.values() {
+            if !cand.excluded
+                && cand.exe_name.trim().eq_ignore_ascii_case(exe)
+                && let Some(dn) = cand
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && best.is_none_or(|(bid, _)| cand.id < bid)
+            {
+                best = Some((cand.id, dn));
+            }
+        }
+        if let Some((_, dn)) = best {
+            return dn.to_string();
+        }
+    }
+    info.label().to_string()
+}
+
+fn resolve_widget_icon_path(
+    data_dir: &Path,
+    db: Option<&Db>,
+    apps: &HashMap<AppId, AppInfo>,
+    id: AppId,
+) -> Option<String> {
+    if let Some(path) = ensure_icon_cached(data_dir, db, id) {
+        return Some(path);
+    }
+    let info = apps.get(&id)?;
+    let exe = info.exe_name.trim();
+    let mut candidates: Vec<&AppInfo> = if !exe.is_empty() {
+        apps.values()
+            .filter(|c| c.id != id && !c.excluded && c.exe_name.trim().eq_ignore_ascii_case(exe))
+            .collect()
+    } else {
+        let label = info.label().trim();
+        if label.is_empty() {
+            return None;
+        }
+        apps.values()
+            .filter(|c| {
+                c.id != id
+                    && !c.excluded
+                    && c.exe_name.trim().is_empty()
+                    && c.label().trim().eq_ignore_ascii_case(label)
+            })
+            .collect()
+    };
+    candidates.sort_by_key(|c| c.id);
+    candidates
+        .into_iter()
+        .find_map(|c| ensure_icon_cached(data_dir, db, c.id))
+}
+
 fn handle_widget_summary(data_dir: &Path, payload: &[u8]) -> Result<WidgetSummaryDto, String> {
     let req: WidgetSummaryRequest = if payload.is_empty() {
         WidgetSummaryRequest::default()
@@ -3693,12 +3774,13 @@ fn handle_widget_summary_with_delta(
             .map_or_else(now_unix, |d| d.now.max(now_unix()))
     });
 
-    let raw = stats::widget_summary(
+    let raw = stats::widget_summary_with_icon_probe(
         db.as_ref().map(Db::conn),
         now,
         day_start,
         &tz,
         delta.as_ref(),
+        |app_id| has_cached_icon_file(data_dir, app_id),
     )
     .map_err(|e| l10n::with_detail(Msg::QueryHomeFailed, locale, e))?;
 
@@ -3714,9 +3796,9 @@ fn handle_widget_summary_with_delta(
             let cat_meta = l10n::widget_category_meta(&raw_cat, locale);
             WidgetAppRowDto {
                 app_id: a.app_id,
-                name: app_name_of(&app_map, a.app_id, locale),
+                name: resolve_widget_app_name(&app_map, a.app_id, locale),
                 exe_name,
-                icon_path: ensure_icon_cached(data_dir, db.as_ref(), a.app_id),
+                icon_path: resolve_widget_icon_path(data_dir, db.as_ref(), &app_map, a.app_id),
                 category_label: cat_meta.label,
                 category_color_index: cat_meta.color_index,
                 color_index: color_index_for(a.app_id),
@@ -4477,5 +4559,138 @@ mod appearance_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn widget_summary_deduplicates_multi_path_exe_and_preserves_icon_on_any_instance() {
+        use fluenttime_core::model::{FlushBatch, FocusSpan, NewApp};
+        use time::macros::datetime;
+
+        let local = |dt: time::PrimitiveDateTime| {
+            dt.assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
+                .unix_timestamp()
+        };
+        let now = local(datetime!(2026-12-29 12:00));
+        let fake_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+        // 逐一验证图标存储在 3 个不同路径 app_id 中任意一个（含非最高 secs / 非最小 app_id）时，
+        // 均能合并为单行 "FluentTime"（secs == 300）、active_app_count 仅计 1 次，且 icon_path 指向有效图标文件。
+        for icon_holder in 0..3usize {
+            let dir = std::env::temp_dir().join(format!(
+                "fluenttime-ffi-widget-dedup-{}-{icon_holder}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let mut cfg = Config::default();
+            cfg.record.utc_offset_minutes = Some(8 * 60);
+            cfg.record.day_start_hour = 4;
+            cfg.record.day_start_minute = 0;
+            cfg.save(&dir.join(paths::CONFIG_FILE)).unwrap();
+
+            let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+            let paths_and_exes = [
+                ("C:\\dev\\FluentTime.exe", "FluentTime.exe", Some("FluentTime")),
+                ("C:\\rel\\FluentTime.exe", "fluenttime.EXE", None),
+                (
+                    "C:\\WindowsApps\\FluentTime.exe",
+                    "FluentTime.exe",
+                    Some("FluentTime"),
+                ),
+            ];
+            let mut fluent_ids = Vec::with_capacity(3);
+            for (idx, (exe_path, exe_name, display_name)) in paths_and_exes.into_iter().enumerate()
+            {
+                let id = db
+                    .ensure_app(
+                        &NewApp {
+                            exe_path: exe_path.into(),
+                            exe_name: exe_name.into(),
+                            display_name: display_name.map(str::to_string),
+                            icon: (idx == icon_holder).then(|| fake_png.clone()),
+                        },
+                        0,
+                    )
+                    .unwrap();
+                fluent_ids.push(id);
+            }
+
+            let code_id = db
+                .ensure_app(
+                    &NewApp {
+                        exe_path: "C:\\Apps\\Code.exe".into(),
+                        exe_name: "Code.exe".into(),
+                        display_name: Some("VS Code".into()),
+                        icon: None,
+                    },
+                    0,
+                )
+                .unwrap();
+
+            let span = |app_id, s, e| FocusSpan {
+                app_id,
+                start_ts: local(s),
+                end_ts: local(e),
+            };
+            db.write_batch(&FlushBatch {
+                focus: vec![
+                    span(
+                        fluent_ids[0],
+                        datetime!(2026-12-29 09:00),
+                        datetime!(2026-12-29 09:03),
+                    ), // 180s
+                    span(
+                        fluent_ids[1],
+                        datetime!(2026-12-29 09:05),
+                        datetime!(2026-12-29 09:06),
+                    ), // 60s
+                    span(
+                        fluent_ids[2],
+                        datetime!(2026-12-29 09:10),
+                        datetime!(2026-12-29 09:11),
+                    ), // 60s
+                    span(
+                        code_id,
+                        datetime!(2026-12-29 09:20),
+                        datetime!(2026-12-29 09:22),
+                    ), // 120s
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+            drop(db);
+
+            let dto = handle_widget_summary_at(&dir, Some(now), Some(Locale::ZhCn)).unwrap();
+            assert_eq!(dto.screen_secs, 420);
+            assert_eq!(dto.active_app_count, 2);
+            assert_eq!(dto.top_apps.len(), 2);
+
+            let ft_rows: Vec<&WidgetAppRowDto> = dto
+                .top_apps
+                .iter()
+                .filter(|r| r.name == "FluentTime")
+                .collect();
+            assert_eq!(ft_rows.len(), 1);
+
+            let ft = &dto.top_apps[0];
+            assert_eq!(ft.name, "FluentTime");
+            assert_eq!(ft.secs, 300);
+            assert_eq!(ft.app_id, fluent_ids[icon_holder]);
+            assert!((ft.share - (300.0 / 420.0)).abs() < 1e-6);
+            assert_eq!(ft.share_percent, 71);
+            let icon_path = ft
+                .icon_path
+                .as_deref()
+                .expect("merged FluentTime row should preserve icon_path");
+            assert!(std::path::Path::new(icon_path).is_file());
+            assert_eq!(std::fs::read(icon_path).unwrap(), fake_png);
+
+            assert_eq!(dto.top_apps[1].name, "VS Code");
+            assert_eq!(dto.top_apps[1].secs, 120);
+            assert_eq!(dto.top_apps[1].share_percent, 29);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
