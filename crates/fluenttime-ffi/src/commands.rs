@@ -197,6 +197,15 @@ pub struct WidgetLabelsDto {
     pub app_title: String,
     pub today_heading: String,
     pub today_short_heading: String,
+    pub yesterday_heading: String,
+    pub yesterday_short_heading: String,
+    pub toggle_day_tooltip: String,
+    pub toggle_view_tooltip: String,
+    pub avg_short_tab: String,
+    pub total_short_tab: String,
+    pub heatmap_short_tab: String,
+    pub hourly_short_tab: String,
+    pub view_all_label: String,
     pub keys_label: String,
     pub clicks_label: String,
     pub mouse_label: String,
@@ -238,6 +247,8 @@ pub struct WidgetLabelsDto {
 pub struct WidgetSummaryDto {
     pub locale: String,
     pub day: String,
+    pub day_offset: i32,
+    pub is_today: bool,
     pub date_label: String,
     pub updated_at_label: String,
     pub screen_secs: i64,
@@ -745,6 +756,8 @@ struct HomeRequest {
 #[serde(default)]
 struct WidgetSummaryRequest {
     locale: Option<String>,
+    #[serde(default)]
+    day_offset: Option<i32>,
 }
 
 fn default_true() -> bool {
@@ -3738,7 +3751,8 @@ fn handle_widget_summary(data_dir: &Path, payload: &[u8]) -> Result<WidgetSummar
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(Locale::from_lang_tag);
-    handle_widget_summary_with_delta(data_dir, None, locale_override, None)
+    let day_offset = req.day_offset.unwrap_or(0).clamp(-7, 0);
+    handle_widget_summary_for_offset_with_delta(data_dir, day_offset, None, locale_override, None)
 }
 
 #[cfg(test)]
@@ -3747,11 +3761,28 @@ fn handle_widget_summary_at(
     now_override: Option<i64>,
     locale_override: Option<Locale>,
 ) -> Result<WidgetSummaryDto, String> {
-    handle_widget_summary_with_delta(data_dir, now_override, locale_override, None)
+    handle_widget_summary_for_offset_with_delta(data_dir, 0, now_override, locale_override, None)
 }
 
+#[cfg(test)]
 fn handle_widget_summary_with_delta(
     data_dir: &Path,
+    now_override: Option<i64>,
+    locale_override: Option<Locale>,
+    delta_override: Option<LiveDelta>,
+) -> Result<WidgetSummaryDto, String> {
+    handle_widget_summary_for_offset_with_delta(
+        data_dir,
+        0,
+        now_override,
+        locale_override,
+        delta_override,
+    )
+}
+
+fn handle_widget_summary_for_offset_with_delta(
+    data_dir: &Path,
+    day_offset: i32,
     now_override: Option<i64>,
     locale_override: Option<Locale>,
     delta_override: Option<LiveDelta>,
@@ -3774,9 +3805,10 @@ fn handle_widget_summary_with_delta(
             .map_or_else(now_unix, |d| d.now.max(now_unix()))
     });
 
-    let raw = stats::widget_summary_with_icon_probe(
+    let raw = stats::widget_summary_for_offset_with_icon_probe(
         db.as_ref().map(Db::conn),
         now,
+        day_offset,
         day_start,
         &tz,
         delta.as_ref(),
@@ -3891,10 +3923,12 @@ fn handle_widget_summary_with_delta(
         })
         .collect();
 
+    let is_today = raw.is_today;
     let keyboard = WidgetKeyboardDto {
-        keys_delta_text: l10n::format_widget_keys_delta_text(
+        keys_delta_text: l10n::format_widget_keys_delta_text_for_day(
             raw.input.keys,
             raw.keyboard.yesterday_keys,
+            is_today,
             locale,
         ),
         lclick_text: format_count_in(raw.input.lclick, locale),
@@ -3908,7 +3942,7 @@ fn handle_widget_summary_with_delta(
 
     let delta_text = match (raw.delta_secs, raw.yesterday_same_time_secs) {
         (Some(d), Some(y)) => {
-            l10n::format_delta_text(d, y, l10n::basis_label("day", true, locale), locale)
+            l10n::format_delta_text(d, y, l10n::basis_label("day", is_today, locale), locale)
         }
         _ => None,
     };
@@ -3933,6 +3967,15 @@ fn handle_widget_summary_with_delta(
         app_title: lbl.app_title.to_string(),
         today_heading: lbl.today_heading.to_string(),
         today_short_heading: lbl.today_short_heading.to_string(),
+        yesterday_heading: lbl.yesterday_heading.to_string(),
+        yesterday_short_heading: lbl.yesterday_short_heading.to_string(),
+        toggle_day_tooltip: lbl.toggle_day_tooltip.to_string(),
+        toggle_view_tooltip: lbl.toggle_view_tooltip.to_string(),
+        avg_short_tab: lbl.avg_short_tab.to_string(),
+        total_short_tab: lbl.total_short_tab.to_string(),
+        heatmap_short_tab: lbl.heatmap_short_tab.to_string(),
+        hourly_short_tab: lbl.hourly_short_tab.to_string(),
+        view_all_label: lbl.view_all_label.to_string(),
         keys_label: lbl.keys_label.to_string(),
         clicks_label: lbl.clicks_label.to_string(),
         mouse_label: lbl.mouse_label.to_string(),
@@ -3973,6 +4016,8 @@ fn handle_widget_summary_with_delta(
     Ok(WidgetSummaryDto {
         locale: locale.as_str().to_string(),
         day: daytime::day_key(raw.day),
+        day_offset: raw.day_offset,
+        is_today,
         date_label: format_date_with_weekday(raw.day, locale),
         updated_at_label: l10n::format_clock_hhmm(now, &tz),
         screen_secs: raw.screen_secs,
@@ -4455,8 +4500,19 @@ mod appearance_tests {
             assert_eq!(dto.keyboard.top_shortcuts[0].count, 50);
 
             // 6 语言静态标签与坐标轴完整性校验
+            assert_eq!(dto.day_offset, 0);
+            assert!(dto.is_today);
             assert!(!dto.updated_at_label.is_empty());
             assert!(!dto.labels.today_heading.is_empty());
+            assert!(!dto.labels.yesterday_heading.is_empty());
+            assert!(!dto.labels.yesterday_short_heading.is_empty());
+            assert!(!dto.labels.toggle_day_tooltip.is_empty());
+            assert!(!dto.labels.toggle_view_tooltip.is_empty());
+            assert!(!dto.labels.avg_short_tab.is_empty());
+            assert!(!dto.labels.total_short_tab.is_empty());
+            assert!(!dto.labels.heatmap_short_tab.is_empty());
+            assert!(!dto.labels.hourly_short_tab.is_empty());
+            assert!(!dto.labels.view_all_label.is_empty());
             assert!(!dto.labels.active_apps_label.is_empty());
             assert!(!dto.labels.top_category_label.is_empty());
             assert!(!dto.labels.longest_app_label.is_empty());
@@ -4491,6 +4547,8 @@ mod appearance_tests {
         for top_key in [
             "locale",
             "day",
+            "day_offset",
+            "is_today",
             "date_label",
             "updated_at_label",
             "screen_secs",
@@ -4511,6 +4569,25 @@ mod appearance_tests {
             "labels",
         ] {
             assert!(json_val.get(top_key).is_some(), "missing top key {top_key}");
+        }
+        for label_key in [
+            "yesterday_heading",
+            "yesterday_short_heading",
+            "toggle_day_tooltip",
+            "toggle_view_tooltip",
+            "avg_short_tab",
+            "total_short_tab",
+            "heatmap_short_tab",
+            "hourly_short_tab",
+            "view_all_label",
+        ] {
+            assert!(
+                json_val["labels"]
+                    .get(label_key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty()),
+                "missing or empty label key {label_key}"
+            );
         }
         for app_key in [
             "icon_path",
@@ -4692,5 +4769,254 @@ mod appearance_tests {
 
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn widget_summary_day_offset_yesterday_formats_full_day_delta_and_all_six_locale_labels() {
+        use fluenttime_core::model::{
+            FlushBatch, FocusSpan, InputCounts, InputMinute, KeyHourCount, NewApp, ShortcutCount,
+        };
+        use time::macros::datetime;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fluenttime-ffi-widget-yday-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.record.utc_offset_minutes = Some(8 * 60);
+        cfg.record.day_start_hour = 4;
+        cfg.record.day_start_minute = 0;
+        cfg.save(&dir.join(paths::CONFIG_FILE)).unwrap();
+
+        let local = |dt: time::PrimitiveDateTime| {
+            dt.assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
+                .unix_timestamp()
+        };
+        let now = local(datetime!(2026-12-29 14:00));
+
+        let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+        let code_id = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\Apps\\Code.exe".into(),
+                    exe_name: "Code.exe".into(),
+                    display_name: Some("VS Code".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let edge_id = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\Apps\\msedge.exe".into(),
+                    exe_name: "msedge.exe".into(),
+                    display_name: Some("Microsoft Edge".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+
+        let span = |app_id, s, e| FocusSpan {
+            app_id,
+            start_ts: local(s),
+            end_ts: local(e),
+        };
+        db.write_batch(&FlushBatch {
+            focus: vec![
+                // 前日 12-27 全天 60m（含晚间 20:00）
+                span(
+                    code_id,
+                    datetime!(2026-12-27 10:00),
+                    datetime!(2026-12-27 10:30),
+                ),
+                span(
+                    edge_id,
+                    datetime!(2026-12-27 20:00),
+                    datetime!(2026-12-27 20:30),
+                ),
+                // 昨日 12-28 全天 75m（开发 45m + 浏览 30m，较前一日多 15m）
+                span(
+                    code_id,
+                    datetime!(2026-12-28 09:00),
+                    datetime!(2026-12-28 09:45),
+                ),
+                span(
+                    edge_id,
+                    datetime!(2026-12-28 21:00),
+                    datetime!(2026-12-28 21:30),
+                ),
+                // 今日 12-29 20m
+                span(
+                    code_id,
+                    datetime!(2026-12-29 10:00),
+                    datetime!(2026-12-29 10:20),
+                ),
+            ],
+            input: vec![
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-27 20:10)),
+                    app_id: code_id,
+                    counts: InputCounts {
+                        keys: 800,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-28 09:10)),
+                    app_id: code_id,
+                    counts: InputCounts {
+                        keys: 700,
+                        lclick: 90,
+                        rclick: 15,
+                        scroll: 50,
+                        mouse_mm: 40_000,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-28 21:10)),
+                    app_id: edge_id,
+                    counts: InputCounts {
+                        keys: 500,
+                        lclick: 30,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-29 10:05)),
+                    app_id: code_id,
+                    counts: InputCounts {
+                        keys: 120,
+                        ..Default::default()
+                    },
+                },
+            ],
+            key_hours: vec![
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-28 09:00)),
+                    vk: 0x43,
+                    count: 700,
+                },
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-28 21:00)),
+                    vk: 0x20,
+                    count: 500,
+                },
+            ],
+            shortcuts: vec![ShortcutCount {
+                day: "2026-12-28".into(),
+                combo: "Ctrl+S".into(),
+                count: 24,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        drop(db);
+
+        let today_zh = handle_widget_summary_for_offset_with_delta(
+            &dir,
+            0,
+            Some(now),
+            Some(Locale::ZhCn),
+            None,
+        )
+        .unwrap();
+        assert_eq!(today_zh.day_offset, 0);
+        assert!(today_zh.is_today);
+        assert_eq!(today_zh.day, "2026-12-29");
+        assert_eq!(today_zh.delta_text.as_deref(), Some("较昨日同期少 25 分钟"));
+
+        for loc in Locale::ALL {
+            let yday = handle_widget_summary_for_offset_with_delta(
+                &dir,
+                -1,
+                Some(now),
+                Some(loc),
+                None,
+            )
+            .unwrap();
+            assert_eq!(yday.locale, loc.as_str());
+            assert_eq!(yday.day, "2026-12-28");
+            assert_eq!(yday.day_offset, -1);
+            assert!(!yday.is_today);
+            assert_eq!(yday.screen_secs, 75 * 60);
+            assert_eq!(yday.yesterday_same_time_secs, Some(60 * 60));
+            assert_eq!(yday.delta_secs, Some(15 * 60));
+            assert!(
+                yday.delta_text
+                    .as_deref()
+                    .is_some_and(|t| t.contains(l10n::basis_label("day", false, loc)))
+            );
+
+            assert_eq!(yday.active_app_count, 2);
+            assert_eq!(yday.top_apps.len(), 2);
+            assert_eq!(yday.top_apps[0].name, "VS Code");
+            assert_eq!(yday.top_apps[0].secs, 45 * 60);
+            assert_eq!(yday.top_apps[1].name, "Microsoft Edge");
+            assert_eq!(yday.top_apps[1].secs, 30 * 60);
+
+            assert_eq!(yday.categories.len(), 2);
+            assert_eq!(yday.categories[0].key, "dev");
+            assert_eq!(yday.categories[0].secs, 45 * 60);
+            assert_eq!(yday.categories[1].key, "browser");
+            assert_eq!(yday.categories[1].secs, 30 * 60);
+
+            assert_eq!(yday.hourly_bars.len(), 24);
+            assert_eq!(yday.hourly_bars[9].total_secs, 45 * 60);
+            assert_eq!(yday.hourly_bars[21].total_secs, 30 * 60);
+
+            assert_eq!(yday.input.keys, 1_200);
+            assert_eq!(yday.input.clicks, 135);
+            assert_eq!(yday.keyboard.hourly_keys[9], 700);
+            assert_eq!(yday.keyboard.hourly_keys[21], 500);
+            assert_eq!(yday.keyboard.top_shortcuts.len(), 1);
+            assert_eq!(yday.keyboard.top_shortcuts[0].combo, "Ctrl+S");
+            assert!(yday.keyboard.keys_delta_text.is_some());
+
+            // 9 个新增本地化标签在全 6 语言下均非空
+            assert!(!yday.labels.yesterday_heading.is_empty());
+            assert!(!yday.labels.yesterday_short_heading.is_empty());
+            assert!(!yday.labels.toggle_day_tooltip.is_empty());
+            assert!(!yday.labels.toggle_view_tooltip.is_empty());
+            assert!(!yday.labels.avg_short_tab.is_empty());
+            assert!(!yday.labels.total_short_tab.is_empty());
+            assert!(!yday.labels.heatmap_short_tab.is_empty());
+            assert!(!yday.labels.hourly_short_tab.is_empty());
+            assert!(!yday.labels.view_all_label.is_empty());
+        }
+
+        let yday_zh = handle_widget_summary_for_offset_with_delta(
+            &dir,
+            -1,
+            Some(now),
+            Some(Locale::ZhCn),
+            None,
+        )
+        .unwrap();
+        assert_eq!(yday_zh.delta_text.as_deref(), Some("较前一日多 15 分钟"));
+        assert_eq!(yday_zh.keyboard.keys_delta_text.as_deref(), Some("较前一日 +400"));
+        assert_eq!(
+            serde_json::to_value(&yday_zh.trend_7d).unwrap(),
+            serde_json::to_value(&today_zh.trend_7d).unwrap()
+        );
+        assert_eq!(yday_zh.trends.daily_avg_secs, today_zh.trends.daily_avg_secs);
+        assert_eq!(yday_zh.trends.streak_days, today_zh.trends.streak_days);
+
+        // 验证请求 JSON 解析与 day_offset 裁剪
+        let req_yday = handle_widget_summary(&dir, br#"{"locale":"en-US","day_offset":-1}"#).unwrap();
+        assert_eq!(req_yday.day_offset, -1);
+        assert!(!req_yday.is_today);
+        assert_eq!(req_yday.labels.yesterday_short_heading, "Yday");
+
+        let req_clamped = handle_widget_summary(&dir, br#"{"day_offset":-99}"#).unwrap();
+        assert_eq!(req_clamped.day_offset, -7);
+        assert!(!req_clamped.is_today);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

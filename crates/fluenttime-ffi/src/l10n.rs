@@ -967,32 +967,54 @@ pub fn format_widget_keys_delta_text(
     yesterday_keys: i64,
     locale: Locale,
 ) -> Option<String> {
-    if yesterday_keys <= 0 {
+    format_widget_keys_delta_text_for_day(today_keys, yesterday_keys, true, locale)
+}
+
+/// 小组件目标逻辑日按键较前一日（今日为昨日同期，历史日为前一日全天）的中性紧凑差值。
+pub fn format_widget_keys_delta_text_for_day(
+    keys: i64,
+    prev_keys: i64,
+    is_today: bool,
+    locale: Locale,
+) -> Option<String> {
+    if prev_keys <= 0 {
         return None;
     }
-    let delta = today_keys - yesterday_keys;
+    let delta = keys - prev_keys;
     if delta == 0 {
         return Some(
-            match locale {
-                Locale::ZhCn => "较昨日同期 ±0",
-                Locale::ZhTw => "較昨日同期 ±0",
-                Locale::EnUs => "±0 vs yesterday",
-                Locale::JaJp => "昨日同時刻比 ±0",
-                Locale::KoKr => "어제 대비 ±0",
-                Locale::RuRu => "±0 к вчера",
+            match (is_today, locale) {
+                (true, Locale::ZhCn) => "较昨日同期 ±0",
+                (false, Locale::ZhCn) => "较前一日 ±0",
+                (true, Locale::ZhTw) => "較昨日同期 ±0",
+                (false, Locale::ZhTw) => "較前一日 ±0",
+                (true, Locale::EnUs) => "±0 vs yesterday",
+                (false, Locale::EnUs) => "±0 vs prev day",
+                (true, Locale::JaJp) => "昨日同時刻比 ±0",
+                (false, Locale::JaJp) => "前日比 ±0",
+                (true, Locale::KoKr) => "어제 대비 ±0",
+                (false, Locale::KoKr) => "전날 대비 ±0",
+                (true, Locale::RuRu) => "±0 к вчера",
+                (false, Locale::RuRu) => "±0 к пред. дню",
             }
             .to_string(),
         );
     }
     let sign = if delta > 0 { "+" } else { "-" };
     let cnt = format_count_in(delta.abs(), locale);
-    Some(match locale {
-        Locale::ZhCn => format!("较昨日同期 {sign}{cnt}"),
-        Locale::ZhTw => format!("較昨日同期 {sign}{cnt}"),
-        Locale::EnUs => format!("{sign}{cnt} vs yesterday"),
-        Locale::JaJp => format!("昨日同時刻比 {sign}{cnt}"),
-        Locale::KoKr => format!("어제 대비 {sign}{cnt}"),
-        Locale::RuRu => format!("{sign}{cnt} к вчера"),
+    Some(match (is_today, locale) {
+        (true, Locale::ZhCn) => format!("较昨日同期 {sign}{cnt}"),
+        (false, Locale::ZhCn) => format!("较前一日 {sign}{cnt}"),
+        (true, Locale::ZhTw) => format!("較昨日同期 {sign}{cnt}"),
+        (false, Locale::ZhTw) => format!("較前一日 {sign}{cnt}"),
+        (true, Locale::EnUs) => format!("{sign}{cnt} vs yesterday"),
+        (false, Locale::EnUs) => format!("{sign}{cnt} vs prev day"),
+        (true, Locale::JaJp) => format!("昨日同時刻比 {sign}{cnt}"),
+        (false, Locale::JaJp) => format!("前日比 {sign}{cnt}"),
+        (true, Locale::KoKr) => format!("어제 대비 {sign}{cnt}"),
+        (false, Locale::KoKr) => format!("전날 대비 {sign}{cnt}"),
+        (true, Locale::RuRu) => format!("{sign}{cnt} к вчера"),
+        (false, Locale::RuRu) => format!("{sign}{cnt} к пред. дню"),
     })
 }
 
@@ -1042,6 +1064,15 @@ pub struct WidgetStaticLabels {
     pub app_title: &'static str,
     pub today_heading: &'static str,
     pub today_short_heading: &'static str,
+    pub yesterday_heading: &'static str,
+    pub yesterday_short_heading: &'static str,
+    pub toggle_day_tooltip: &'static str,
+    pub toggle_view_tooltip: &'static str,
+    pub avg_short_tab: &'static str,
+    pub total_short_tab: &'static str,
+    pub heatmap_short_tab: &'static str,
+    pub hourly_short_tab: &'static str,
+    pub view_all_label: &'static str,
     pub keys_label: &'static str,
     pub clicks_label: &'static str,
     pub mouse_label: &'static str,
@@ -1079,12 +1110,23 @@ pub struct WidgetStaticLabels {
     pub hour_ticks: [&'static str; 4],
 }
 
+pub type WidgetLabels = WidgetStaticLabels;
+
 pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
     match locale {
         Locale::ZhCn => WidgetStaticLabels {
             app_title: "FluentTime",
             today_heading: "今日屏幕使用",
             today_short_heading: "今日使用",
+            yesterday_heading: "昨日屏幕使用",
+            yesterday_short_heading: "昨日",
+            toggle_day_tooltip: "切换今日 / 昨日数据",
+            toggle_view_tooltip: "切换图表视图",
+            avg_short_tab: "日均",
+            total_short_tab: "总计",
+            heatmap_short_tab: "热力",
+            hourly_short_tab: "分时",
+            view_all_label: "全部",
             keys_label: "按键",
             clicks_label: "点击",
             mouse_label: "鼠标",
@@ -1125,6 +1167,15 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             app_title: "FluentTime",
             today_heading: "今日螢幕使用",
             today_short_heading: "今日使用",
+            yesterday_heading: "昨日螢幕使用",
+            yesterday_short_heading: "昨日",
+            toggle_day_tooltip: "切換今日 / 昨日資料",
+            toggle_view_tooltip: "切換圖表檢視",
+            avg_short_tab: "日均",
+            total_short_tab: "總計",
+            heatmap_short_tab: "熱力",
+            hourly_short_tab: "分時",
+            view_all_label: "全部",
             keys_label: "按鍵",
             clicks_label: "點擊",
             mouse_label: "滑鼠",
@@ -1165,6 +1216,15 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             app_title: "FluentTime",
             today_heading: "Today's screen time",
             today_short_heading: "Today",
+            yesterday_heading: "Yesterday's screen time",
+            yesterday_short_heading: "Yday",
+            toggle_day_tooltip: "Switch Today / Yesterday",
+            toggle_view_tooltip: "Switch chart view",
+            avg_short_tab: "Avg",
+            total_short_tab: "Total",
+            heatmap_short_tab: "Keys",
+            hourly_short_tab: "24h",
+            view_all_label: "All",
             keys_label: "Keys",
             clicks_label: "Clicks",
             mouse_label: "Mouse",
@@ -1205,6 +1265,15 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             app_title: "FluentTime",
             today_heading: "今日のスクリーンタイム",
             today_short_heading: "今日",
+            yesterday_heading: "昨日のスクリーンタイム",
+            yesterday_short_heading: "昨日",
+            toggle_day_tooltip: "今日 / 昨日のデータを切替",
+            toggle_view_tooltip: "グラフ表示を切替",
+            avg_short_tab: "日平均",
+            total_short_tab: "合計",
+            heatmap_short_tab: "ヒート",
+            hourly_short_tab: "時間別",
+            view_all_label: "すべて",
             keys_label: "キー",
             clicks_label: "クリック",
             mouse_label: "マウス",
@@ -1245,6 +1314,15 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             app_title: "FluentTime",
             today_heading: "오늘의 스크린 타임",
             today_short_heading: "오늘",
+            yesterday_heading: "어제 스크린 타임",
+            yesterday_short_heading: "어제",
+            toggle_day_tooltip: "오늘 / 어제 데이터 전환",
+            toggle_view_tooltip: "차트 보기 전환",
+            avg_short_tab: "일평균",
+            total_short_tab: "합계",
+            heatmap_short_tab: "히트맵",
+            hourly_short_tab: "시간별",
+            view_all_label: "전체",
             keys_label: "키 입력",
             clicks_label: "클릭",
             mouse_label: "마우스",
@@ -1285,6 +1363,15 @@ pub fn widget_labels(locale: Locale) -> WidgetStaticLabels {
             app_title: "FluentTime",
             today_heading: "Экранное время сегодня",
             today_short_heading: "Сегодня",
+            yesterday_heading: "Экранное время вчера",
+            yesterday_short_heading: "Вчера",
+            toggle_day_tooltip: "Переключить Сегодня / Вчера",
+            toggle_view_tooltip: "Переключить вид графика",
+            avg_short_tab: "Сред.",
+            total_short_tab: "Всего",
+            heatmap_short_tab: "Карта",
+            hourly_short_tab: "24ч",
+            view_all_label: "Все",
             keys_label: "Клавиши",
             clicks_label: "Клики",
             mouse_label: "Мышь",
@@ -2254,9 +2341,18 @@ mod tests {
             assert!(!empty_report_title("year", (2026, 11), 2026, loc).is_empty());
             assert!(!test_notification_sent_msg(loc).is_empty());
             assert!(!text(Msg::UnknownCommand, loc).is_empty());
-            let wl = widget_labels(loc);
+            let wl: WidgetLabels = widget_labels(loc);
             assert!(!wl.today_heading.is_empty());
             assert!(!wl.today_short_heading.is_empty());
+            assert!(!wl.yesterday_heading.is_empty());
+            assert!(!wl.yesterday_short_heading.is_empty());
+            assert!(!wl.toggle_day_tooltip.is_empty());
+            assert!(!wl.toggle_view_tooltip.is_empty());
+            assert!(!wl.avg_short_tab.is_empty());
+            assert!(!wl.total_short_tab.is_empty());
+            assert!(!wl.heatmap_short_tab.is_empty());
+            assert!(!wl.hourly_short_tab.is_empty());
+            assert!(!wl.view_all_label.is_empty());
             assert!(!wl.keys_label.is_empty());
             assert!(!wl.clicks_label.is_empty());
             assert!(!wl.mouse_label.is_empty());
@@ -2310,6 +2406,9 @@ mod tests {
             assert_eq!(format_widget_keys_delta_text(500, 0, loc), None);
             assert!(format_widget_keys_delta_text(500, 300, loc).is_some());
             assert!(format_widget_keys_delta_text(300, 300, loc).is_some());
+            assert_eq!(format_widget_keys_delta_text_for_day(500, 0, false, loc), None);
+            assert!(format_widget_keys_delta_text_for_day(500, 300, false, loc).is_some());
+            assert!(format_widget_keys_delta_text_for_day(300, 300, false, loc).is_some());
         }
         assert_eq!(
             format_widget_week_delta_text(30 * 60, Some(12 * 60), Locale::EnUs).as_deref(),

@@ -103,6 +103,8 @@ pub struct WidgetRawKeyboard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidgetRawSummary {
     pub day: Date,
+    pub day_offset: i32,
+    pub is_today: bool,
     pub range: TimeRange,
     pub screen_secs: i64,
     pub yesterday_same_time_secs: Option<i64>,
@@ -404,7 +406,7 @@ fn build_ansi_61_heat_levels(vk_map: &HashMap<u16, i64>) -> [u8; 61] {
     })
 }
 
-/// 生成小组件所需的原始统计数据。
+/// 生成小组件所需的原始统计数据（默认 `day_offset = 0` 即今日）。
 /// `conn` 为 `None`（例如首次安装尚未产生数据库）时返回全 0 且完整的 7 日 / 24h / 28d / 61 键骨架。
 pub fn widget_summary(
     conn: Option<&Connection>,
@@ -413,10 +415,10 @@ pub fn widget_summary(
     tz: &dyn TimeZone,
     delta: Option<&LiveDelta>,
 ) -> Result<WidgetRawSummary> {
-    widget_summary_with_icon_probe(conn, now, start, tz, delta, |_| false)
+    widget_summary_for_offset_with_icon_probe(conn, now, 0, start, tz, delta, |_| false)
 }
 
-/// 生成小组件所需的原始统计数据，并允许上层提供额外的磁盘图标缓存探测回调（用于在同名多路径实例间优选有图标的代表 `app_id`）。
+/// 生成小组件所需的原始统计数据（默认 `day_offset = 0` 即今日），并允许上层提供额外的磁盘图标缓存探测回调（用于在同名多路径实例间优选有图标的代表 `app_id`）。
 pub fn widget_summary_with_icon_probe<F>(
     conn: Option<&Connection>,
     now: i64,
@@ -428,6 +430,26 @@ pub fn widget_summary_with_icon_probe<F>(
 where
     F: Fn(AppId) -> bool,
 {
+    widget_summary_for_offset_with_icon_probe(conn, now, 0, start, tz, delta, extra_has_icon)
+}
+
+/// 按逻辑日偏移 `day_offset`（自动裁剪至 `-7..=0`，`0` 为今日，`-1` 为昨日）生成小组件原始统计数据：
+/// - 单日明细（屏幕时长、应用排行、24h 分时、键鼠计数、24h 按键、61 键热力与快捷键）聚焦于 `target_day`；
+/// - 环比对比（`yesterday_same_time_secs`、`delta_secs`、`keyboard.yesterday_keys`）在 `is_today` 时对比前一日同时刻，历史日则对比前一日全天；
+/// - 多日趋势（`trend_7d`、`trends` 的 7d 日均/上周日均/`heatmap_28d`、`streak_days`、`total_active_days`）始终锚定 `today`，保证小组件内切换今日/昨日时趋势稳定。
+pub fn widget_summary_for_offset_with_icon_probe<F>(
+    conn: Option<&Connection>,
+    now: i64,
+    day_offset: i32,
+    start: DayStart,
+    tz: &dyn TimeZone,
+    delta: Option<&LiveDelta>,
+    extra_has_icon: F,
+) -> Result<WidgetRawSummary>
+where
+    F: Fn(AppId) -> bool,
+{
+    let clamped_offset = day_offset.clamp(-7, 0);
     let app_infos = match conn {
         Some(c) => load_app_infos_with_icon_flag(c)?,
         None => HashMap::new(),
@@ -444,16 +466,26 @@ where
     let today = daytime::logical_day(effective_now, start, tz);
     let today_range = TimeRange::from(daytime::day_range(today, start, tz));
 
+    let target_day = today + Duration::days(i64::from(clamped_offset));
+    let is_today = target_day == today;
+    let target_range = TimeRange::from(daytime::day_range(target_day, start, tz));
+
     let this_monday = daytime::week_monday(today);
     let first_28d = this_monday - Duration::days(((WIDGET_HEATMAP_WEEKS - 1) * 7) as i64);
 
-    let yday = TimeRange::from(daytime::day_range(daytime::prev_day(today), start, tz));
-    let elapsed = (effective_now - today_range.start).clamp(0, yday.len());
-    let yday_same = TimeRange::new(yday.start, yday.start + elapsed);
+    let prev_day = daytime::prev_day(target_day);
+    let prev_full = TimeRange::from(daytime::day_range(prev_day, start, tz));
+    let compare_range = if is_today {
+        let elapsed = (effective_now - target_range.start).clamp(0, prev_full.len());
+        TimeRange::new(prev_full.start, prev_full.start + elapsed)
+    } else {
+        prev_full
+    };
+    let unflushed = |r: TimeRange| delta_ref.map_or(0, |d| d.focus_secs_in(r));
 
     let (
         mut summary,
-        today_db_spans,
+        target_db_spans,
         yesterday_same_time_secs,
         mut series_28d,
         mut yesterday_keys,
@@ -461,33 +493,38 @@ where
         mut hourly_keys,
         raw_shortcuts,
     ) = if let Some(c) = conn {
-        let s = stats::day_summary(c, today, start, tz)?;
-        let spans = stats::focus_spans(c, today_range)?;
+        let s = stats::day_summary(c, target_day, start, tz)?;
+        let spans = stats::focus_spans(c, target_range)?;
 
-        let unflushed = |r: TimeRange| delta_ref.map_or(0, |d| d.focus_secs_in(r));
-        let yfull = stats::screen_secs(c, yday)? + unflushed(yday);
-        let y_same = if yfull > 0 {
-            Some(stats::screen_secs(c, yday_same)? + unflushed(yday_same))
+        let prev_full_secs = stats::screen_secs(c, prev_full)? + unflushed(prev_full);
+        let y_same = if prev_full_secs > 0 {
+            if is_today {
+                Some(stats::screen_secs(c, compare_range)? + unflushed(compare_range))
+            } else {
+                Some(prev_full_secs)
+            }
         } else {
             None
         };
 
         let daily = stats::daily_series(c, first_28d, today, start, tz)?;
-        let y_keys = stats::input_totals(c, yday_same)?.keys;
-        let ks = stats::key_counts(c, today_range)?;
-        let hr = stats::keys_by_local_hour(c, today_range, tz)?;
-        let sc = stats::shortcut_counts(c, today, today)?;
+        let y_keys = stats::input_totals(c, compare_range)?.keys;
+        let ks = stats::key_counts(c, target_range)?;
+        let hr = stats::keys_by_local_hour(c, target_range, tz)?;
+        let sc = stats::shortcut_counts(c, target_day, target_day)?;
         (s, spans, y_same, daily, y_keys, ks, hr, sc)
     } else {
         let empty = DaySummary {
-            day: today,
-            range: today_range,
+            day: target_day,
+            range: target_range,
             screen_secs: 0,
             timeline: Vec::new(),
             apps: Vec::new(),
             input: InputCounts::default(),
             week: Vec::new(),
         };
+        let prev_full_secs = unflushed(prev_full);
+        let y_same = (prev_full_secs > 0).then(|| unflushed(compare_range));
         let daily = daytime::days_between(first_28d, today)
             .into_iter()
             .map(|d| crate::model::DayTotal {
@@ -499,7 +536,7 @@ where
         (
             empty,
             Vec::new(),
-            None,
+            y_same,
             daily,
             0,
             Vec::new(),
@@ -513,7 +550,7 @@ where
         for item in &mut series_28d {
             item.secs += d.focus_secs_in(item.range);
         }
-        yesterday_keys += d.input_in(yday_same).keys;
+        yesterday_keys += d.input_in(compare_range).keys;
     }
 
     let day_secs_map: HashMap<Date, i64> = series_28d.iter().map(|d| (d.day, d.secs)).collect();
@@ -536,7 +573,7 @@ where
         })
         .collect();
 
-    let hourly_app_secs = compute_hourly_app_secs(&today_db_spans, delta_ref, today_range, tz);
+    let hourly_app_secs = compute_hourly_app_secs(&target_db_spans, delta_ref, target_range, tz);
 
     let rolling_days: Vec<(Date, i64)> = (0..WIDGET_TREND_DAYS)
         .rev()
@@ -617,16 +654,16 @@ where
             *shortcut_map.entry(combo).or_insert(0) += count;
         }
     }
-    let today_key = daytime::day_key(today);
+    let target_day_key = daytime::day_key(target_day);
     if let Some(d) = delta_ref {
         for k in &d.key_hours {
-            if k.count > 0 && today_range.contains(k.hour_ts) {
+            if k.count > 0 && target_range.contains(k.hour_ts) {
                 *vk_map.entry(normalize_ansi_vk(k.vk)).or_insert(0) += k.count;
                 hourly_keys[usize::from(daytime::local_hour(k.hour_ts, tz))] += k.count;
             }
         }
         for s in &d.shortcuts {
-            if s.count > 0 && s.day == today_key {
+            if s.count > 0 && s.day == target_day_key {
                 *shortcut_map.entry(s.combo.clone()).or_insert(0) += s.count;
             }
         }
@@ -640,7 +677,9 @@ where
     let delta_secs = yesterday_same_time_secs.map(|y| summary.screen_secs - y);
 
     Ok(WidgetRawSummary {
-        day: today,
+        day: target_day,
+        day_offset: clamped_offset,
+        is_today,
         range: summary.range,
         screen_secs: summary.screen_secs,
         yesterday_same_time_secs,
@@ -1226,5 +1265,231 @@ mod tests {
         assert_eq!(res.top_apps[1].app_id, empty_b);
         assert_eq!(res.top_apps[1].secs, 180);
         assert!((res.top_apps[1].share - (180.0 / 480.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn day_offset_yesterday_returns_full_day_stats_and_keeps_multiday_trends_anchored_on_today() {
+        let mut db = Db::open_in_memory().unwrap();
+        let code = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\Apps\\Code.exe".into(),
+                    exe_name: "Code.exe".into(),
+                    display_name: Some("VS Code".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let edge = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "C:\\Apps\\msedge.exe".into(),
+                    exe_name: "msedge.exe".into(),
+                    display_name: Some("Edge".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+
+        let span = |app_id, s, e| FocusSpan {
+            app_id,
+            start_ts: local(s),
+            end_ts: local(e),
+        };
+
+        // 今日为 2026-12-29 14:00（仅过半天）：
+        // - 前日 2026-12-27：上午 30m + 晚上 30m = 全天 60m，按键 900（其中晚上 20:00 有 500）
+        // - 昨日 2026-12-28：上午 45m (Code) + 晚上 30m (Edge) = 全天 75m（较前一日全天 +15m）
+        // - 今日 2026-12-29：上午 20m (Code)
+        db.write_batch(&FlushBatch {
+            focus: vec![
+                span(
+                    code,
+                    datetime!(2026-12-27 10:00),
+                    datetime!(2026-12-27 10:30),
+                ),
+                span(
+                    edge,
+                    datetime!(2026-12-27 20:00),
+                    datetime!(2026-12-27 20:30),
+                ),
+                span(
+                    code,
+                    datetime!(2026-12-28 09:00),
+                    datetime!(2026-12-28 09:45),
+                ),
+                span(
+                    edge,
+                    datetime!(2026-12-28 21:00),
+                    datetime!(2026-12-28 21:30),
+                ),
+                span(
+                    code,
+                    datetime!(2026-12-29 10:00),
+                    datetime!(2026-12-29 10:20),
+                ),
+            ],
+            input: vec![
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-27 10:10)),
+                    app_id: code,
+                    counts: InputCounts {
+                        keys: 400,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-27 20:10)),
+                    app_id: edge,
+                    counts: InputCounts {
+                        keys: 500,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-28 09:15)),
+                    app_id: code,
+                    counts: InputCounts {
+                        keys: 700,
+                        lclick: 60,
+                        rclick: 12,
+                        scroll: 40,
+                        mouse_mm: 25_000,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-28 21:15)),
+                    app_id: edge,
+                    counts: InputCounts {
+                        keys: 500,
+                        lclick: 40,
+                        ..Default::default()
+                    },
+                },
+                InputMinute {
+                    minute_ts: local(datetime!(2026-12-29 10:05)),
+                    app_id: code,
+                    counts: InputCounts {
+                        keys: 150,
+                        ..Default::default()
+                    },
+                },
+            ],
+            key_hours: vec![
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-28 09:00)),
+                    vk: 0x43, // 'C'
+                    count: 700,
+                },
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-28 21:00)),
+                    vk: 0x20, // Space
+                    count: 500,
+                },
+                KeyHourCount {
+                    hour_ts: local(datetime!(2026-12-29 10:00)),
+                    vk: 0x41, // 'A' (仅今日，昨日不应混入)
+                    count: 150,
+                },
+            ],
+            shortcuts: vec![
+                ShortcutCount {
+                    day: "2026-12-28".into(),
+                    combo: "Ctrl+S".into(),
+                    count: 18,
+                },
+                ShortcutCount {
+                    day: "2026-12-29".into(),
+                    combo: "Ctrl+C".into(),
+                    count: 99,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let now = local(datetime!(2026-12-29 14:00));
+        let today_res = widget_summary_for_offset_with_icon_probe(
+            Some(db.conn()),
+            now,
+            5, // > 0 自动 clamp 为 0
+            DayStart::default(),
+            &TZ,
+            None,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(today_res.day_offset, 0);
+        assert!(today_res.is_today);
+        assert_eq!(today_res.day, date!(2026 - 12 - 29));
+        assert_eq!(today_res.screen_secs, 20 * 60);
+        // 今日 14:00 对比昨日同时刻（仅含 09:00-09:45 的 45m，不含 21:00 的 30m）
+        assert_eq!(today_res.yesterday_same_time_secs, Some(45 * 60));
+
+        let yday_res = widget_summary_for_offset_with_icon_probe(
+            Some(db.conn()),
+            now,
+            -1,
+            DayStart::default(),
+            &TZ,
+            None,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(yday_res.day_offset, -1);
+        assert!(!yday_res.is_today);
+        assert_eq!(yday_res.day, date!(2026 - 12 - 28));
+        // 昨日包含全天 45m + 30m = 75m，且对比前日全天 60m（含 20:00 的 30m）
+        assert_eq!(yday_res.screen_secs, 75 * 60);
+        assert_eq!(yday_res.yesterday_same_time_secs, Some(60 * 60));
+        assert_eq!(yday_res.delta_secs, Some(15 * 60));
+        assert_eq!(yday_res.active_app_count, 2);
+        assert_eq!(yday_res.top_apps.len(), 2);
+        assert_eq!(yday_res.top_apps[0].app_id, code);
+        assert_eq!(yday_res.top_apps[0].secs, 45 * 60);
+        assert_eq!(yday_res.top_apps[1].app_id, edge);
+        assert_eq!(yday_res.top_apps[1].secs, 30 * 60);
+
+        let h9: i64 = yday_res.hourly_app_secs[9].iter().map(|(_, s)| *s).sum();
+        let h21: i64 = yday_res.hourly_app_secs[21].iter().map(|(_, s)| *s).sum();
+        assert_eq!((h9, h21), (45 * 60, 30 * 60));
+        assert_eq!(yday_res.hourly_app_secs[10].len(), 0);
+
+        // 昨日键鼠与全天前日按键对比（700+500=1200 vs 400+500=900）
+        assert_eq!(yday_res.input.keys, 1_200);
+        assert_eq!(yday_res.input.clicks(), 112);
+        assert_eq!(yday_res.keyboard.yesterday_keys, 900);
+        assert_eq!(yday_res.keyboard.hourly_keys[9], 700);
+        assert_eq!(yday_res.keyboard.hourly_keys[21], 500);
+        assert_eq!(yday_res.keyboard.hourly_keys[10], 0);
+        let idx_of = |vk: u16| WIDGET_ANSI_61_VKS.iter().position(|&k| k == vk).unwrap();
+        assert_eq!(yday_res.keyboard.ansi_heat_levels[idx_of(0x43)], 4);
+        assert_eq!(yday_res.keyboard.ansi_heat_levels[idx_of(0x41)], 0);
+        assert_eq!(
+            yday_res.keyboard.top_shortcuts,
+            vec![("Ctrl+S".to_string(), 18)]
+        );
+
+        // 多日趋势与活跃天数保持锚定在今日，切换今日/昨日绝不跳变
+        assert_eq!(yday_res.trend_7d, today_res.trend_7d);
+        assert_eq!(yday_res.trends, today_res.trends);
+
+        // 小于 -7 的偏移自动 clamp 至 -7
+        let clamped_res = widget_summary_for_offset_with_icon_probe(
+            None,
+            now,
+            -42,
+            DayStart::default(),
+            &TZ,
+            None,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(clamped_res.day_offset, -7);
+        assert!(!clamped_res.is_today);
+        assert_eq!(clamped_res.day, date!(2026 - 12 - 22));
     }
 }
