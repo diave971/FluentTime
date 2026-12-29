@@ -96,6 +96,42 @@ internal sealed class MainShell : Component
     {
         public int Token;
         public Action? CancelPending;
+        public CompositionScopedBatch? ActiveBatch;
+        public Windows.Foundation.TypedEventHandler<object, CompositionBatchCompletedEventArgs>? BatchHandler;
+        public Microsoft.UI.Dispatching.DispatcherQueueTimer? CleanupTimer;
+        public Windows.Foundation.TypedEventHandler<Microsoft.UI.Dispatching.DispatcherQueueTimer, object>? CleanupTimerHandler;
+
+        public void CancelAll()
+        {
+            CancelPending?.Invoke();
+            CancelPending = null;
+
+            var timer = CleanupTimer;
+            var timerHandler = CleanupTimerHandler;
+            CleanupTimer = null;
+            CleanupTimerHandler = null;
+            if (timer is not null)
+            {
+                if (timerHandler is not null)
+                {
+                    timer.Tick -= timerHandler;
+                }
+                try { timer.Stop(); } catch { }
+            }
+
+            var batch = ActiveBatch;
+            var batchHandler = BatchHandler;
+            ActiveBatch = null;
+            BatchHandler = null;
+            if (batch is not null)
+            {
+                if (batchHandler is not null)
+                {
+                    batch.Completed -= batchHandler;
+                }
+                try { batch.Dispose(); } catch { }
+            }
+        }
     }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, TransitionTokenHolder> TransitionTokens = new();
 
@@ -148,6 +184,7 @@ internal sealed class MainShell : Component
         var (shellMounted, setShellMounted) = UseState(!initialShowSplash, threadSafe: true);
         var (shellRevealing, setShellRevealing) = UseState(!initialShowSplash, threadSafe: true);
         var shellRevealAnimatedRef = UseRef(!initialShowSplash);
+        var shellRevealSettledRef = UseRef(!initialShowSplash);
         var (staleRefreshEpochs, setStaleRefreshEpochs) = UseState(EmptyRefreshEpochs, threadSafe: true);
         var staleRefreshEpochsRef = UseRef(EmptyRefreshEpochs);
         staleRefreshEpochsRef.Current = staleRefreshEpochs;
@@ -817,14 +854,12 @@ internal sealed class MainShell : Component
                 RightHeader = daemonBadge
             })
             .Tall()
-            .AutoRefreshDragRegions(true)
             .PreferredTheme(titleBarTheme)
             .BackButtonVisible(nav.CanGoBack)
             .BackButtonEnabled(nav.CanGoBack)
             .BackRequested(() => nav.GoBack())
             .PaneToggleButtonVisible(true)
-            .PaneToggleRequested(() => setPaneOpen(!paneOpen))
-            .Flex(shrink: 0);
+            .PaneToggleRequested(() => setPaneOpen(!paneOpen));
 
             if (!string.IsNullOrEmpty(TitleBarLogoUri))
             {
@@ -1029,8 +1064,7 @@ internal sealed class MainShell : Component
                     rows: [GridSize.Star()],
                     slotElements.ToArray())
                 .HAlign(HorizontalAlignment.Stretch)
-                .VAlign(VerticalAlignment.Stretch)
-                .Flex(grow: 1, basis: 0);
+                .VAlign(VerticalAlignment.Stretch);
 
             Element celebrationBanner = Empty();
             if (pendingCelebrations.Count > 0 && currentRoute is not AppRoute.Achievements)
@@ -1061,11 +1095,16 @@ internal sealed class MainShell : Component
                     }
                 })
                 .Margin(24, 12, 24, 0)
-                .Flex(shrink: 0)
                 .WithKey("shell-celebration-banner");
             }
 
-            var contentInner = FlexColumn(celebrationBanner, pageHost.WithKey("shell-page-host"));
+            var contentInner = Grid(
+                    columns: [GridSize.Star()],
+                    rows: [GridSize.Auto, GridSize.Star()],
+                    celebrationBanner.Grid(row: 0),
+                    pageHost.Grid(row: 1).WithKey("shell-page-host"))
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch);
 
             var contentSurface = Border(contentInner)
                 .HAlign(HorizontalAlignment.Stretch)
@@ -1123,10 +1162,16 @@ internal sealed class MainShell : Component
                 isDark,
                 isHighContrast,
                 approachingLimitCount,
-                pendingCelebrations.Count))
-            .Flex(grow: 1, basis: 0);
+                pendingCelebrations.Count));
 
-            shellContent = FlexColumn(titleBar, navView).WithKey("main-shell-content");
+            shellContent = Grid(
+                    columns: [GridSize.Star()],
+                    rows: [GridSize.Auto, GridSize.Star()],
+                    titleBar.Grid(row: 0),
+                    navView.Grid(row: 1))
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch)
+                .WithKey("main-shell-content");
         }
 
         Element toastOverlay = Empty();
@@ -1235,24 +1280,36 @@ internal sealed class MainShell : Component
             .IsHitTestVisible(revealShellNow)
             .Set(b =>
             {
+                if (shellRevealSettledRef.Current)
+                {
+                    return;
+                }
+
                 try
                 {
-                    Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(b, true);
-                    var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(b);
+                    var holder = TransitionTokens.GetOrCreateValue(b);
                     if (!revealShellNow)
                     {
+                        holder.CancelAll();
+                        ElementCompositionPreview.SetIsTranslationEnabled(b, true);
+                        var visual = ElementCompositionPreview.GetElementVisual(b);
                         visual.StopAnimation("Opacity");
                         visual.StopAnimation("Translation");
                         visual.Opacity = 0f;
-                        visual.Properties.InsertVector3("Translation", new System.Numerics.Vector3(0f, 8f, 0f));
+                        visual.Properties.InsertVector3("Translation", new Vector3(0f, 8f, 0f));
                     }
                     else if (!shellRevealAnimatedRef.Current)
                     {
                         shellRevealAnimatedRef.Current = true;
+                        holder.CancelAll();
+                        var token = ++holder.Token;
+
+                        ElementCompositionPreview.SetIsTranslationEnabled(b, true);
+                        var visual = ElementCompositionPreview.GetElementVisual(b);
                         var compositor = visual.Compositor;
                         var easing = compositor.CreateCubicBezierEasingFunction(
-                            new System.Numerics.Vector2(0.10f, 0.90f),
-                            new System.Numerics.Vector2(0.20f, 1.00f));
+                            new Vector2(0.10f, 0.90f),
+                            new Vector2(0.20f, 1.00f));
                         var dur = TimeSpan.FromMilliseconds(240);
 
                         var opAnim = compositor.CreateScalarKeyFrameAnimation();
@@ -1261,16 +1318,31 @@ internal sealed class MainShell : Component
                         opAnim.Duration = dur;
 
                         var trAnim = compositor.CreateVector3KeyFrameAnimation();
-                        trAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, 8f, 0f));
-                        trAnim.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, easing);
+                        trAnim.InsertKeyFrame(0f, new Vector3(0f, 8f, 0f));
+                        trAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
                         trAnim.Duration = dur;
 
-                        visual.StartAnimation("Opacity", opAnim);
-                        visual.StartAnimation("Translation", trAnim);
+                        RunWithTransitionCleanup(
+                            b,
+                            holder,
+                            token,
+                            compositor,
+                            dur,
+                            () =>
+                            {
+                                visual.StartAnimation("Opacity", opAnim);
+                                visual.StartAnimation("Translation", trAnim);
+                            },
+                            onSettled: () => shellRevealSettledRef.Current = true);
                     }
                 }
-                catch { }
+                catch
+                {
+                    shellRevealSettledRef.Current = true;
+                    ResetTransitionVisual(b);
+                }
             })
+            .OnUnmount(ResetTransitionVisual)
             .WithKey("main-shell-host");
 
         _ = appearanceVersion;
@@ -1298,8 +1370,7 @@ internal sealed class MainShell : Component
         try
         {
             var holder = TransitionTokens.GetOrCreateValue(element);
-            holder.CancelPending?.Invoke();
-            holder.CancelPending = null;
+            holder.CancelAll();
             var token = ++holder.Token;
 
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
@@ -1314,7 +1385,8 @@ internal sealed class MainShell : Component
             // Reactor ApplySetters 早于 ApplyModifiers.IsVisible：
             // 先在 Opacity=0（DWM 直接裁剪，零离屏 RenderTarget）下停驻起点，
             // 等 Visibility=Visible 生效且首次 LayoutUpdated 完成后再一步置 Opacity=1 并播纯 GPU 位移，
-            // 彻底消除布局与动效初段撞车，也不产生全页半透明离屏合成。
+            // 播完后由 CompositionScopedBatch 立即停动画并关闭 SetIsTranslationEnabled，
+            // 防止父级容器长期残留 Composition 接管层干扰 ScrollViewer 滚屏合成。
             visual.Opacity = 0f;
             visual.Properties.InsertVector3("Translation", new Vector3(0f, EntranceOffsetY, 0f));
 
@@ -1354,7 +1426,13 @@ internal sealed class MainShell : Component
                     translateAnim.InsertKeyFrame(1f, Vector3.Zero, decelerate);
                     translateAnim.Duration = EntranceSlideDuration;
 
-                    v.StartAnimation("Translation", translateAnim);
+                    RunWithTransitionCleanup(
+                        element,
+                        holder,
+                        token,
+                        compositor,
+                        EntranceSlideDuration,
+                        () => v.StartAnimation("Translation", translateAnim));
                 }
                 catch
                 {
@@ -1404,6 +1482,10 @@ internal sealed class MainShell : Component
     {
         try
         {
+            var holder = TransitionTokens.GetOrCreateValue(element);
+            holder.CancelAll();
+            var token = ++holder.Token;
+
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
             var visual = ElementCompositionPreview.GetElementVisual(element);
             var compositor = visual.Compositor;
@@ -1439,12 +1521,113 @@ internal sealed class MainShell : Component
             opacityAnim.InsertKeyFrame(1f, 1f, opacityEasing);
             opacityAnim.Duration = DrillInOpacityDuration;
 
-            visual.StartAnimation("Scale", scaleAnim);
-            visual.StartAnimation("Opacity", opacityAnim);
+            RunWithTransitionCleanup(
+                element,
+                holder,
+                token,
+                compositor,
+                DrillInScaleDuration,
+                () =>
+                {
+                    visual.StartAnimation("Scale", scaleAnim);
+                    visual.StartAnimation("Opacity", opacityAnim);
+                });
         }
         catch
         {
             ResetTransitionVisual(element);
+        }
+    }
+
+    private static void RunWithTransitionCleanup(
+        UIElement element,
+        TransitionTokenHolder holder,
+        int token,
+        Compositor compositor,
+        TimeSpan duration,
+        Action startAnimations,
+        Action? onSettled = null)
+    {
+        var dispatcher = element.DispatcherQueue;
+        var elementRef = new WeakReference<UIElement>(element);
+
+        void FinishOnUiThread()
+        {
+            if (holder.Token != token) return;
+            holder.CancelAll();
+            if (elementRef.TryGetTarget(out var live))
+            {
+                CommitSteadyTransitionVisual(live);
+            }
+            onSettled?.Invoke();
+        }
+
+        void DispatchFinish()
+        {
+            if (dispatcher is { HasThreadAccess: false })
+            {
+                dispatcher.TryEnqueue(FinishOnUiThread);
+            }
+            else
+            {
+                FinishOnUiThread();
+            }
+        }
+
+        CompositionScopedBatch? batch = null;
+        var batchEnded = false;
+        try
+        {
+            batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+            Windows.Foundation.TypedEventHandler<object, CompositionBatchCompletedEventArgs> completedHandler =
+                (_, _) => DispatchFinish();
+            holder.ActiveBatch = batch;
+            holder.BatchHandler = completedHandler;
+            batch.Completed += completedHandler;
+
+            if (dispatcher is not null)
+            {
+                var watchdog = dispatcher.CreateTimer();
+                watchdog.IsRepeating = false;
+                watchdog.Interval = duration + TimeSpan.FromMilliseconds(180);
+                Windows.Foundation.TypedEventHandler<Microsoft.UI.Dispatching.DispatcherQueueTimer, object> watchdogHandler =
+                    (_, _) => FinishOnUiThread();
+                holder.CleanupTimer = watchdog;
+                holder.CleanupTimerHandler = watchdogHandler;
+                watchdog.Tick += watchdogHandler;
+                watchdog.Start();
+            }
+
+            startAnimations();
+            batch.End();
+            batchEnded = true;
+        }
+        catch
+        {
+            if (batch is not null && !batchEnded)
+            {
+                try { batch.End(); } catch { }
+            }
+            FinishOnUiThread();
+        }
+    }
+
+    private static void CommitSteadyTransitionVisual(UIElement element)
+    {
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            visual.StopAnimation("Opacity");
+            visual.StopAnimation("Translation");
+            visual.StopAnimation("Scale");
+            visual.StopAnimation("CenterPoint");
+            visual.Opacity = 1f;
+            visual.Scale = Vector3.One;
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+            ElementCompositionPreview.SetIsTranslationEnabled(element, false);
+        }
+        catch
+        {
         }
     }
 
@@ -1455,18 +1638,9 @@ internal sealed class MainShell : Component
             if (TransitionTokens.TryGetValue(element, out var holder))
             {
                 holder.Token++;
-                holder.CancelPending?.Invoke();
-                holder.CancelPending = null;
+                holder.CancelAll();
             }
-            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
-            var visual = ElementCompositionPreview.GetElementVisual(element);
-            visual.StopAnimation("Opacity");
-            visual.StopAnimation("Translation");
-            visual.StopAnimation("Scale");
-            visual.StopAnimation("CenterPoint");
-            visual.Opacity = 1f;
-            visual.Scale = Vector3.One;
-            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+            CommitSteadyTransitionVisual(element);
         }
         catch
         {

@@ -664,7 +664,7 @@ internal sealed class HomePage : Component<HomePageProps>
                 Wrap = FlexWrap.Wrap,
                 ColumnGap = 8,
                 RowGap = 4
-            }).Margin(-6, 8, -6, 0));
+            }).Margin(0, 8, 0, 0));
         }
 
         return UsageCharts.SwissCard(VStack(0, items.ToArray()));

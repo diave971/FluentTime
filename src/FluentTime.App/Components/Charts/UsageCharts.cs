@@ -1195,23 +1195,49 @@ internal sealed record TimelineRibbonProps(
 
 /// <summary>
 /// 独立隔离的可悬停/可点击 24h 时间轴组件：
-/// 游标与高亮直接存放在 Win2D <see cref="RibbonState"/> 并经 <c>CanvasControl.Invalidate()</c> GPU 局部重绘，
-/// 仅在跨段或空白时段分钟变化时才更新底部读数条状态，避免指针每像素移动触发整页重渲染。
+/// 游标、高亮与底部 22px 固定高度读数条全部在原生层就地更新（Win2D <c>CanvasControl.Invalidate()</c> +
+/// 持久读数控件文本/显隐切换），指针移动全程 0 次 Reactor 重渲染、0 次样式重置、0 次触发布局高度波动。
 /// 内部所有垂直刻度线与色块边界均按实时 DPI 对齐物理像素网格，保证 100%~250% 缩放下锐利无虚边。
 /// </summary>
 internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
 {
+    private sealed class ReadoutHost
+    {
+        public StackPanel? SegmentRow;
+        public Border? SegmentDot;
+        public TextBlock? SegmentAppText;
+        public TextBlock? SegmentRangeText;
+        public TextBlock? SegmentDurationText;
+        public TextBlock? PlainText;
+        public SolidColorBrush? DotBrush;
+
+        public void AttachSegmentRow(StackPanel sp)
+        {
+            var firstMount = SegmentRow is null;
+            SegmentRow = sp;
+            if (firstMount)
+            {
+                sp.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
     private sealed class RibbonState
     {
         public TimelineRibbonProps Props = null!;
+        public ReadoutHost Readout = null!;
         public int HoveredIdx = -1;
         public double HoverRatio = -1.0;
         public int LastCursorBucket = -1;
-        public Action<int, int> OnReadoutChanged = null!;
+        public int LastReadoutIdx = int.MinValue;
+        public int LastBlankMinute = int.MinValue;
         public bool Bound;
     }
 
     private static readonly ConditionalWeakTable<CanvasControl, RibbonState> BoundCanvases = new();
+
+    private static void SetTabularNumerals(TextBlock tb) =>
+        Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
 
     private static float SnapEdge(float dip, float dpiScale) =>
         MathF.Round(dip * dpiScale) / dpiScale;
@@ -1219,10 +1245,18 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
     private static float SnapStrokeCenter(float dip, float dpiScale) =>
         (MathF.Floor(dip * dpiScale) + 0.5f) / dpiScale;
 
+    private static string ResolveIdleHint(TimelineRibbonProps props) =>
+        props.Segments.Count > 0
+            ? (props.OnSelectApp is not null
+                ? L10n.T("悬停时间轴查看任意时段，点击色块直达应用详情")
+                : L10n.T("悬停时间轴查看任意时段分布"))
+            : L10n.T("当日暂无时间轴记录");
+
     public override Element Render()
     {
-        // (HoveredIdx, BlankMinute): -1 = 未悬停, -2 = 悬停空白时段（附带分钟数）, >= 0 = 段索引（BlankMinute = -1）
-        var (readout, setReadout) = UseState((-1, -1));
+        var canvasRef = UseRef<CanvasControl?>(null);
+        var readoutHostRef = UseRef(new ReadoutHost());
+        var readoutHost = readoutHostRef.Current;
 
         var segments = Props.Segments;
         var isDark = Props.IsDark;
@@ -1241,10 +1275,6 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             ? ColorHelper.FromArgb(185, 255, 255, 255)
             : ColorHelper.FromArgb(145, 0, 0, 0);
 
-        var (hoveredIdx, blankMinute) = readout;
-        var safeHovered = hoveredIdx >= 0 && hoveredIdx < segments.Count ? hoveredIdx : -1;
-        var hoveredSeg = safeHovered >= 0 ? segments[safeHovered] : null;
-
         var redrawKey = (
             segments.Count,
             Props.DayStartHour,
@@ -1254,11 +1284,10 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             segments.Count > 0 ? segments[^1].EndLabel : "",
             segments.Count > 0 ? segments[^1].Secs : 0L);
 
-        CanvasControl? host = null;
-
         var ribbon = (Win2DCanvas(
             (session, _) =>
             {
+                var host = canvasRef.Current;
                 var w = (float)(host?.ActualWidth ?? 0);
                 var h = (float)(host?.ActualHeight > 0 ? host.ActualHeight : barHeight);
                 if (w <= 2f || h <= 2f) return;
@@ -1323,8 +1352,8 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                         }
                     }
 
-                    // 指针纵向定位游标（1 物理像素锐利细线）
-                    if (liveRatio >= 0 && liveRatio <= 1 && (liveSafeHovered >= 0 || liveRawIdx == -2))
+                    // 指针纵向定位游标（1 物理像素锐利细线，仅当日有记录时显示）
+                    if (segments.Count > 0 && liveRatio >= 0 && liveRatio <= 1 && (liveSafeHovered >= 0 || liveRawIdx == -2))
                     {
                         var cx = SnapStrokeCenter((float)(liveRatio * w), dpiScale);
                         session.DrawLine(new Vector2(cx, 0f), new Vector2(cx, h), cursorColor, px);
@@ -1350,11 +1379,18 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             [
                 ctrl =>
                 {
-                    host = ctrl;
+                    canvasRef.Current = ctrl;
                     ctrl.UseLayoutRounding = true;
                     var state = BoundCanvases.GetOrCreateValue(ctrl);
                     state.Props = Props;
-                    state.OnReadoutChanged = (idx, minute) => setReadout((idx, minute));
+                    state.Readout = readoutHost;
+
+                    if (Props.Segments.Count == 0 && (state.HoveredIdx != -1 || state.LastCursorBucket != -1))
+                    {
+                        state.HoveredIdx = -1;
+                        state.HoverRatio = -1.0;
+                        state.LastCursorBucket = -1;
+                    }
 
                     if (!state.Bound)
                     {
@@ -1364,6 +1400,8 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                         ctrl.PointerPressed += OnCanvasPointerPressed;
                         ctrl.Invalidate();
                     }
+
+                    SyncReadoutVisual(state, force: true);
                 }
             ]
         })
@@ -1385,7 +1423,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             ticks[i] = Caption(label)
                 .FontSize(12)
                 .Foreground(Theme.TertiaryText)
-                .Set(tb => Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular))
+                .Set(SetTabularNumerals)
                 .HAlign(align)
                 .Grid(column: col, columnSpan: 2)
                 .WithKey($"tick-{i}");
@@ -1402,74 +1440,83 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             ticks
         ).Margin(0, 6, 0, 0);
 
-        // 严格定高实时悬停读数条（恒定 22px，杜绝指针移动引起的任何页面跳动）
-        Element readoutRow;
-        if (hoveredSeg is not null)
-        {
-            var dotColor = DataVizPalette.ColorAt(hoveredSeg.ColorIndex);
-            var mins = Math.Max(0, hoveredSeg.Secs / 60);
-            var durText = UsageCharts.FormatMinsShort(mins);
-            var items = new List<Element>
-            {
+        // 严格定高 22px 持久读数槽：常态与悬停态共用同一组原生元素，仅就地更新 Text / Visibility，绝不触发子树重建或高度抖动
+        var segmentRow = HStack(6,
                 Border(Empty())
                     .Size(8, 8)
                     .CornerRadius(4)
-                    .Background(new SolidColorBrush(dotColor))
-                    .VAlign(VerticalAlignment.Center),
-                Caption(hoveredSeg.AppName)
+                    .VAlign(VerticalAlignment.Center)
+                    .Set(b =>
+                    {
+                        readoutHost.SegmentDot = b;
+                        readoutHost.DotBrush ??= new SolidColorBrush(Colors.Transparent);
+                        if (!ReferenceEquals(b.Background, readoutHost.DotBrush))
+                        {
+                            b.Background = readoutHost.DotBrush;
+                        }
+                    }),
+                Caption(string.Empty)
+                    .FontSize(12)
                     .Foreground(Theme.PrimaryText)
                     .SemiBold()
                     .MaxLines(1)
                     .TextTrimming(TextTrimming.CharacterEllipsis)
                     .MaxWidth(200)
-                    .VAlign(VerticalAlignment.Center),
-                Caption($"{hoveredSeg.StartLabel} – {hoveredSeg.EndLabel}")
-                    .Foreground(Theme.SecondaryText)
-                    .MaxLines(1)
-                    .Set(tb => Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular))
-                    .VAlign(VerticalAlignment.Center),
-                Caption($"· {durText}")
-                    .Foreground(Theme.SecondaryText)
-                    .MaxLines(1)
-                    .Set(tb => Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular))
                     .VAlign(VerticalAlignment.Center)
-            };
-            if (Props.OnSelectApp is not null)
-            {
-                items.Add(Caption(L10n.T("· 点击查看详情"))
+                    .Set(tb => readoutHost.SegmentAppText = tb),
+                Caption(string.Empty)
+                    .FontSize(12)
+                    .Foreground(Theme.SecondaryText)
+                    .MaxLines(1)
+                    .VAlign(VerticalAlignment.Center)
+                    .Set(tb =>
+                    {
+                        SetTabularNumerals(tb);
+                        readoutHost.SegmentRangeText = tb;
+                    }),
+                Caption(string.Empty)
+                    .FontSize(12)
+                    .Foreground(Theme.SecondaryText)
+                    .MaxLines(1)
+                    .VAlign(VerticalAlignment.Center)
+                    .Set(tb =>
+                    {
+                        SetTabularNumerals(tb);
+                        readoutHost.SegmentDurationText = tb;
+                    }),
+                Caption(L10n.T("· 点击查看详情"))
+                    .FontSize(12)
                     .Foreground(Theme.AccentText)
                     .MaxLines(1)
-                    .VAlign(VerticalAlignment.Center));
-            }
-            readoutRow = HStack(6, items.ToArray()).VAlign(VerticalAlignment.Center);
-        }
-        else if (hoveredIdx == -2 && blankMinute >= 0)
-        {
-            var startTotal = Props.DayStartHour * 60 + Props.DayStartMinute + blankMinute;
-            var hh = ((startTotal / 60) % 24 + 24) % 24;
-            var mm = ((startTotal % 60) + 60) % 60;
-            readoutRow = Caption(L10n.F("{0:D2}:{1:D2} · 该时段无前台活跃记录", hh, mm))
-                .Foreground(Theme.TertiaryText)
-                .MaxLines(1)
-                .Set(tb => Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular))
-                .VAlign(VerticalAlignment.Center);
-        }
-        else
-        {
-            var hint = segments.Count > 0
-                ? (Props.OnSelectApp is not null
-                    ? L10n.T("悬停时间轴查看任意时段，点击色块直达应用详情")
-                    : L10n.T("悬停时间轴查看任意时段分布"))
-                : L10n.T("当日暂无时间轴记录");
-            readoutRow = Caption(hint)
-                .Foreground(Theme.TertiaryText)
-                .MaxLines(1)
-                .TextTrimming(TextTrimming.CharacterEllipsis)
-                .VAlign(VerticalAlignment.Center);
-        }
+                    .VAlign(VerticalAlignment.Center)
+                    .IsVisible(Props.OnSelectApp is not null))
+            .VAlign(VerticalAlignment.Center)
+            .Set(readoutHost.AttachSegmentRow);
 
-        var readoutSlot = Border(readoutRow)
-            .MinHeight(22)
+        var idleHint = ResolveIdleHint(Props);
+        var plainText = Caption(idleHint)
+            .FontSize(12)
+            .Foreground(Theme.TertiaryText)
+            .MaxLines(1)
+            .TextTrimming(TextTrimming.CharacterEllipsis)
+            .VAlign(VerticalAlignment.Center)
+            .Set(tb =>
+            {
+                SetTabularNumerals(tb);
+                readoutHost.PlainText = tb;
+                if (canvasRef.Current is { } c && BoundCanvases.TryGetValue(c, out var st))
+                {
+                    SyncReadoutVisual(st, force: true);
+                }
+            });
+
+        var readoutSlot = Border(
+                Grid(
+                    columns: [GridSize.Star()],
+                    rows: [GridSize.Star()],
+                    segmentRow,
+                    plainText))
+            .Height(22)
             .Margin(0, 6, 0, 0)
             .HAlign(HorizontalAlignment.Stretch);
 
@@ -1481,9 +1528,101 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             .AutomationName(timelineA11y);
     }
 
+    private static void SyncReadoutVisual(RibbonState state, bool force)
+    {
+        var host = state.Readout;
+        if (host is null || host.PlainText is null || host.SegmentRow is null) return;
+
+        var props = state.Props;
+        var segments = props.Segments;
+        var rawIdx = segments.Count == 0 ? -1 : state.HoveredIdx;
+        var safeIdx = rawIdx >= 0 && rawIdx < segments.Count ? rawIdx : (rawIdx == -2 && segments.Count > 0 ? -2 : -1);
+        var blankMinute = safeIdx == -2 && state.HoverRatio >= 0
+            ? (int)Math.Round(state.HoverRatio * 24 * 60)
+            : -1;
+
+        if (!force && state.LastReadoutIdx == safeIdx && state.LastBlankMinute == blankMinute)
+        {
+            return;
+        }
+
+        state.LastReadoutIdx = safeIdx;
+        state.LastBlankMinute = blankMinute;
+
+        if (safeIdx >= 0)
+        {
+            var seg = segments[safeIdx];
+            var dotColor = DataVizPalette.ColorAt(seg.ColorIndex);
+            var mins = Math.Max(0, seg.Secs / 60);
+            var durText = UsageCharts.FormatMinsShort(mins);
+
+            if (host.DotBrush is not null && host.DotBrush.Color != dotColor)
+            {
+                host.DotBrush.Color = dotColor;
+            }
+            if (host.SegmentAppText is not null && host.SegmentAppText.Text != seg.AppName)
+            {
+                host.SegmentAppText.Text = seg.AppName;
+            }
+            var rangeStr = $"{seg.StartLabel} – {seg.EndLabel}";
+            if (host.SegmentRangeText is not null && host.SegmentRangeText.Text != rangeStr)
+            {
+                host.SegmentRangeText.Text = rangeStr;
+            }
+            var durStr = $"· {durText}";
+            if (host.SegmentDurationText is not null && host.SegmentDurationText.Text != durStr)
+            {
+                host.SegmentDurationText.Text = durStr;
+            }
+            if (host.SegmentRow.Visibility != Visibility.Visible)
+            {
+                host.SegmentRow.Visibility = Visibility.Visible;
+            }
+            if (host.PlainText.Visibility != Visibility.Collapsed)
+            {
+                host.PlainText.Visibility = Visibility.Collapsed;
+            }
+        }
+        else if (safeIdx == -2 && blankMinute >= 0)
+        {
+            var startTotal = props.DayStartHour * 60 + props.DayStartMinute + blankMinute;
+            var hh = ((startTotal / 60) % 24 + 24) % 24;
+            var mm = ((startTotal % 60) + 60) % 60;
+            var text = L10n.F("{0:D2}:{1:D2} · 该时段无前台活跃记录", hh, mm);
+            if (host.PlainText.Text != text)
+            {
+                host.PlainText.Text = text;
+            }
+            if (host.SegmentRow.Visibility != Visibility.Collapsed)
+            {
+                host.SegmentRow.Visibility = Visibility.Collapsed;
+            }
+            if (host.PlainText.Visibility != Visibility.Visible)
+            {
+                host.PlainText.Visibility = Visibility.Visible;
+            }
+        }
+        else
+        {
+            var hint = ResolveIdleHint(props);
+            if (host.PlainText.Text != hint)
+            {
+                host.PlainText.Text = hint;
+            }
+            if (host.SegmentRow.Visibility != Visibility.Collapsed)
+            {
+                host.SegmentRow.Visibility = Visibility.Collapsed;
+            }
+            if (host.PlainText.Visibility != Visibility.Visible)
+            {
+                host.PlainText.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
     private static int HitTestSegment(IReadOnlyList<TimelineSegmentDto> segments, double ratio, double width)
     {
-        if (segments.Count == 0 || width <= 1) return -2;
+        if (segments.Count == 0 || width <= 1) return -1;
         var minHitHalfRatio = Math.Max(0.0025, 3.0 / width);
 
         var bestIdx = -2;
@@ -1510,6 +1649,8 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
     private static void OnCanvasPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
+        if (state.Props.Segments.Count == 0) return;
+
         var w = ctrl.ActualWidth;
         if (w <= 1) return;
 
@@ -1525,9 +1666,12 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             state.LastCursorBucket = bucket;
             ctrl.Invalidate();
         }
+        else
+        {
+            state.HoverRatio = ratio;
+        }
 
-        var blankMinute = idx == -2 ? (int)Math.Round(ratio * 24 * 60) : -1;
-        state.OnReadoutChanged(idx, blankMinute);
+        SyncReadoutVisual(state, force: false);
     }
 
     private static void OnCanvasPointerExited(object sender, PointerRoutedEventArgs e)
@@ -1540,12 +1684,14 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             state.LastCursorBucket = -1;
             ctrl.Invalidate();
         }
-        state.OnReadoutChanged(-1, -1);
+        SyncReadoutVisual(state, force: false);
     }
 
     private static void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
+        if (state.Props.Segments.Count == 0) return;
+
         var props = e.GetCurrentPoint(ctrl).Properties;
         if (!props.IsLeftButtonPressed) return;
 
