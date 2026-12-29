@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -211,6 +212,10 @@ internal sealed class MainShell : ResponsiveComponent
         var lastActiveTickByTagRef = UseRef(new Dictionary<string, long>(StringComparer.Ordinal));
         var lastTransitionSlotKeyRef = UseRef<string?>(null);
         var transitionSeqRef = UseRef(0);
+        var highlightNonceRef = UseRef(0);
+        highlightNonceRef.Current = highlightNonce;
+        var hasInPageAnchorRef = UseRef(false);
+        hasInPageAnchorRef.Current = inPageAnchor is not null;
         var announce = UseAnnounce();
         var systemIsDark = UseIsDarkTheme();
         var isHighContrast = UseHighContrast();
@@ -533,25 +538,170 @@ internal sealed class MainShell : ResponsiveComponent
             };
         }, dataVersion);
 
-        // 4. 绑定 fluenttime://open/<page> 协议路由（顶层直达并重置导航栈）
+        // 4. 绑定 fluenttime://open/<route> 协议深链路由（支持子模块参数、分类视图与应用详情钻取）
         UseEffect(() =>
         {
-            SingleInstanceGuard.SetPageRouteHandler(page =>
+            void BumpRouteNonce(string tag)
             {
-                var target = page switch
-                {
-                    "screen" => (AppRoute)new AppRoute.Screen(),
-                    "keyboard" => new AppRoute.Keyboard(),
-                    "reports" or "report" or "weekly" or "report/weekly" => new AppRoute.Reports("week"),
-                    "achievements" or "milestones" => new AppRoute.Achievements(),
-                    "notifications" => new AppRoute.Notifications(),
-                    "settings" => new AppRoute.Settings(),
-                    _ => new AppRoute.Home()
-                };
-                ClearPageReturnSnapshots();
-                nav.Reset(target);
-            });
+                routeNonceByTagRef.Current[tag] = routeNonceByTagRef.Current.TryGetValue(tag, out var cur) ? cur + 1 : 1;
+            }
 
+            void ParseDeepLinkAndNavigate(string rawRoute)
+            {
+                if (hasInPageAnchorRef.Current)
+                {
+                    hasInPageAnchorRef.Current = false;
+                    setInPageAnchor(null);
+                }
+
+                var trimmed = (rawRoute ?? string.Empty).Trim();
+                var hashIdx = trimmed.IndexOf('#');
+                if (hashIdx >= 0)
+                {
+                    trimmed = trimmed[..hashIdx];
+                }
+
+                var qIdx = trimmed.IndexOf('?');
+                var rawPath = (qIdx >= 0 ? trimmed[..qIdx] : trimmed).Trim().Trim('/');
+                var rawQuery = qIdx >= 0 && qIdx + 1 < trimmed.Length ? trimmed[(qIdx + 1)..] : string.Empty;
+                var normalizedPath = string.IsNullOrEmpty(rawPath) ? "home" : rawPath.ToLowerInvariant();
+                var query = ParseDeepLinkQuery(rawQuery);
+
+                if (normalizedPath.StartsWith("app/", StringComparison.Ordinal)
+                    || string.Equals(normalizedPath, "app", StringComparison.Ordinal))
+                {
+                    var idPart = normalizedPath.Length > 4 ? normalizedPath[4..].Trim('/') : string.Empty;
+                    var mode = ResolveDeepLinkPeriodMode(query);
+                    var anchor = ResolveDeepLinkDayAnchor(query);
+                    if (long.TryParse(idPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out var appId) && appId > 0)
+                    {
+                        ClearPageReturnSnapshots();
+                        var parentScreen = new AppRoute.Screen(mode, anchor);
+                        lastRouteByTagRef.Current["screen"] = parentScreen;
+                        BumpRouteNonce("screen");
+                        nav.Reset(parentScreen);
+                        nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用"));
+                    }
+                    else
+                    {
+                        var fallbackScreen = new AppRoute.Screen(mode, anchor);
+                        BumpRouteNonce("screen");
+                        lastRouteByTagRef.Current["screen"] = fallbackScreen;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(fallbackScreen);
+                    }
+                    return;
+                }
+
+                switch (normalizedPath)
+                {
+                    case "home":
+                    {
+                        ClearPageReturnSnapshots();
+                        nav.Reset(new AppRoute.Home());
+                        break;
+                    }
+
+                    case "screen":
+                    {
+                        var mode = ResolveDeepLinkPeriodMode(query);
+                        var anchor = ResolveDeepLinkDayAnchor(query);
+                        var q = ResolveDeepLinkTrimmedParam(query, "q");
+                        var group = ResolveDeepLinkTrimmedParam(query, "group");
+                        var groupByCategory = string.Equals(group, "category", StringComparison.OrdinalIgnoreCase);
+                        var target = new AppRoute.Screen(mode, anchor, q, groupByCategory);
+                        BumpRouteNonce("screen");
+                        lastRouteByTagRef.Current["screen"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "keyboard":
+                    {
+                        var mode = ResolveDeepLinkPeriodMode(query);
+                        var anchor = ResolveDeepLinkDayAnchor(query);
+                        var target = new AppRoute.Keyboard(mode, anchor);
+                        BumpRouteNonce("keyboard");
+                        lastRouteByTagRef.Current["keyboard"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "reports":
+                    case "report":
+                    case "weekly":
+                    case "report/weekly":
+                    case "report/monthly":
+                    case "report/yearly":
+                    {
+                        var defaultKind = normalizedPath switch
+                        {
+                            "report/monthly" => "month",
+                            "report/yearly" => "year",
+                            _ => "week"
+                        };
+                        var kind = ResolveDeepLinkReportKind(query, defaultKind);
+                        var anchor = ResolveDeepLinkDayAnchor(query);
+                        var target = new AppRoute.Reports(kind, anchor);
+                        BumpRouteNonce("reports");
+                        lastRouteByTagRef.Current["reports"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "achievements":
+                    case "milestones":
+                    {
+                        ClearPageReturnSnapshots();
+                        nav.Reset(new AppRoute.Achievements());
+                        break;
+                    }
+
+                    case "notifications":
+                    {
+                        var section = ResolveDeepLinkTrimmedParam(query, "section");
+                        var nonce = 0;
+                        if (section is not null)
+                        {
+                            nonce = ++highlightNonceRef.Current;
+                            setHighlightNonce(nonce);
+                        }
+                        var target = new AppRoute.Notifications(section, nonce);
+                        lastRouteByTagRef.Current["notifications"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "settings":
+                    {
+                        var section = ResolveDeepLinkTrimmedParam(query, "section");
+                        var nonce = 0;
+                        if (section is not null)
+                        {
+                            nonce = ++highlightNonceRef.Current;
+                            setHighlightNonce(nonce);
+                        }
+                        var target = new AppRoute.Settings(section, nonce);
+                        lastRouteByTagRef.Current["settings"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    default:
+                    {
+                        ClearPageReturnSnapshots();
+                        nav.Reset(new AppRoute.Home());
+                        break;
+                    }
+                }
+            }
+
+            SingleInstanceGuard.SetPageRouteHandler(ParseDeepLinkAndNavigate);
             return () => SingleInstanceGuard.SetPageRouteHandler(null);
         });
 
@@ -1027,7 +1177,8 @@ internal sealed class MainShell : ResponsiveComponent
                             NavigateParameterized(new AppRoute.Reports(kind, anchor)),
                         IsActive: isSlotActive,
                         RouteNonce: routeNonce,
-                        RefreshEpoch: refreshEpoch));
+                        RefreshEpoch: refreshEpoch,
+                        GroupByCategory: s.GroupByCategory));
 
             Element BuildKeyboardPage(AppRoute.Keyboard kb, bool isSlotActive, int routeNonce, int refreshEpoch) =>
                 Component<KeyboardPage, KeyboardPageProps>(
@@ -1697,6 +1848,108 @@ internal sealed class MainShell : ResponsiveComponent
             }
         }
         return true;
+    }
+
+    private static Dictionary<string, string> ParseDeepLinkQuery(string rawQuery)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(rawQuery)) return result;
+
+        var pairs = rawQuery.Split('&', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var pair in pairs)
+        {
+            var eqIdx = pair.IndexOf('=');
+            string rawKey;
+            string rawVal;
+            if (eqIdx >= 0)
+            {
+                rawKey = pair[..eqIdx];
+                rawVal = eqIdx + 1 < pair.Length ? pair[(eqIdx + 1)..] : string.Empty;
+            }
+            else
+            {
+                rawKey = pair;
+                rawVal = string.Empty;
+            }
+
+            var key = UnescapeDeepLinkQueryPart(rawKey).Trim();
+            if (string.IsNullOrEmpty(key)) continue;
+            result[key] = UnescapeDeepLinkQueryPart(rawVal);
+        }
+
+        return result;
+    }
+
+    private static string UnescapeDeepLinkQueryPart(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        var normalized = raw.IndexOf('+') >= 0 ? raw.Replace('+', ' ') : raw;
+        try
+        {
+            return Uri.UnescapeDataString(normalized);
+        }
+        catch
+        {
+            return normalized;
+        }
+    }
+
+    private static string ResolveDeepLinkPeriodMode(Dictionary<string, string> query)
+    {
+        if (query.TryGetValue("mode", out var rawMode) && !string.IsNullOrWhiteSpace(rawMode))
+        {
+            var m = rawMode.Trim();
+            if (string.Equals(m, "week", StringComparison.OrdinalIgnoreCase)) return "week";
+            if (string.Equals(m, "month", StringComparison.OrdinalIgnoreCase)) return "month";
+        }
+        return "day";
+    }
+
+    private static string ResolveDeepLinkReportKind(Dictionary<string, string> query, string defaultKind = "week")
+    {
+        if (query.TryGetValue("kind", out var rawKind) && !string.IsNullOrWhiteSpace(rawKind))
+        {
+            var k = rawKind.Trim();
+            if (string.Equals(k, "week", StringComparison.OrdinalIgnoreCase)) return "week";
+            if (string.Equals(k, "month", StringComparison.OrdinalIgnoreCase)) return "month";
+            if (string.Equals(k, "year", StringComparison.OrdinalIgnoreCase)) return "year";
+        }
+        return defaultKind;
+    }
+
+    private static string? ResolveDeepLinkDayAnchor(Dictionary<string, string> query)
+    {
+        if (query.TryGetValue("day", out var rawDay) && TryNormalizeIsoDay(rawDay, out var validDay))
+        {
+            return validDay;
+        }
+        if (query.TryGetValue("anchor", out var rawAnchor) && TryNormalizeIsoDay(rawAnchor, out var validAnchor))
+        {
+            return validAnchor;
+        }
+        return null;
+    }
+
+    private static bool TryNormalizeIsoDay(string? raw, out string normalized)
+    {
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            var candidate = raw.Trim();
+            if (DateOnly.TryParseExact(candidate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            {
+                normalized = candidate;
+                return true;
+            }
+        }
+        normalized = string.Empty;
+        return false;
+    }
+
+    private static string? ResolveDeepLinkTrimmedParam(Dictionary<string, string> query, string key)
+    {
+        return query.TryGetValue(key, out var raw) && !string.IsNullOrWhiteSpace(raw)
+            ? raw.Trim()
+            : null;
     }
 
     private static bool MatchesEntry(SearchEntry entry, string localizedDisplay, string query)

@@ -31,16 +31,17 @@ internal sealed record ScreenTimePageProps(
     Action<string, string?> OnOpenReports,
     bool IsActive = true,
     int RouteNonce = 0,
-    int RefreshEpoch = 0);
+    int RefreshEpoch = 0,
+    bool GroupByCategory = false);
 
 internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
 {
-    private (int DataVersion, bool IsDark, string Mode, string? Anchor, string? SearchQuery, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
+    private (int DataVersion, bool IsDark, string Mode, string? Anchor, string? SearchQuery, bool GroupByCategory, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
 
     protected override bool ShouldUpdate(ScreenTimePageProps? oldProps, ScreenTimePageProps? newProps)
     {
         if (newProps is null || !newProps.IsActive) return false;
-        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Mode, newProps.Anchor, newProps.SearchQuery, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Mode, newProps.Anchor, newProps.SearchQuery, newProps.GroupByCategory, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
     }
     private readonly record struct ScreenViewCacheKey(string Mode, string Anchor, string SearchQuery);
     private readonly record struct SavedViewState(string Mode, string? Anchor, string SearchQuery);
@@ -93,7 +94,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
 
     public override Element Render()
     {
-        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Mode, Props.Anchor, Props.SearchQuery, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Mode, Props.Anchor, Props.SearchQuery, Props.GroupByCategory, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
 
         var routeKey = MakeCacheKey(NormalizeMode(Props.Mode), Props.Anchor, Props.SearchQuery);
         var restoredStateRef = UseRef<SavedViewState?>(null);
@@ -111,13 +112,15 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
         var initialAnchor = restoredStateRef.Current is { } restored ? restored.Anchor : Props.Anchor;
         var initialSearch = restoredStateRef.Current?.SearchQuery ?? (Props.SearchQuery ?? string.Empty);
         var initialKey = MakeCacheKey(initialMode, initialAnchor, initialSearch);
+        var initialGroupByCategory = restoredStateRef.Current is not null
+            ? (GroupModeCache.TryGetValue(initialKey, out var restoredGroup) && restoredGroup)
+            : (Props.GroupByCategory || (GroupModeCache.TryGetValue(initialKey, out var cachedGroup) && cachedGroup));
 
         // 所有 Hooks 严格位于顶部无条件调用
         var (mode, setMode) = UseState(initialMode);
         var (anchor, setAnchor) = UseState(initialAnchor);
         var (searchText, setSearchText) = UseState(initialSearch);
-        var (groupByCategory, setGroupByCategory) = UseState(
-            GroupModeCache.TryGetValue(initialKey, out var cachedGroup) && cachedGroup);
+        var (groupByCategory, setGroupByCategory) = UseState(initialGroupByCategory);
         var cachedPeriod = PageDataCache.TryGetScreenPeriod(initialMode, initialAnchor, out var cacheFresh);
         var (period, setPeriod) = UseState<ScreenPeriodDto?>(cachedPeriod, threadSafe: true);
         var (periodLoading, setPeriodLoading) = UseState(cachedPeriod is null, threadSafe: true);
@@ -127,6 +130,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
         var lastPropModeRef = UseRef(Props.Mode);
         var lastPropAnchorRef = UseRef(Props.Anchor);
         var lastExternalSearch = UseRef(Props.SearchQuery);
+        var lastGroupByCatRef = UseRef(Props.GroupByCategory);
         var lastRouteNonceRef = UseRef(Props.RouteNonce);
         var hasLoadedOnceRef = UseRef(false);
         var initialCacheFreshRef = UseRef(cachedPeriod is not null && cacheFresh);
@@ -182,7 +186,17 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                     setSearchText(nextSearch);
                 }
             }
-        }, Props.Mode, Props.Anchor ?? string.Empty, Props.SearchQuery ?? string.Empty, Props.RouteNonce);
+
+            if (routeForced || Props.GroupByCategory != lastGroupByCatRef.Current)
+            {
+                lastGroupByCatRef.Current = Props.GroupByCategory;
+                if (Props.GroupByCategory != groupByCategory)
+                {
+                    setGroupByCategory(Props.GroupByCategory);
+                    SaveGroupMode(MakeCacheKey(NormalizeMode(Props.Mode), Props.Anchor, Props.SearchQuery), Props.GroupByCategory);
+                }
+            }
+        }, Props.Mode, Props.Anchor ?? string.Empty, Props.SearchQuery ?? string.Empty, Props.GroupByCategory, Props.RouteNonce);
 
         // 拉取屏幕使用周期数据（日/周/月）
         UseEffect(() =>

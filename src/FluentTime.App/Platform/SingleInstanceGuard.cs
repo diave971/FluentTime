@@ -81,8 +81,9 @@ internal static partial class SingleInstanceGuard
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
         if (!string.Equals(uri.Scheme, ProtocolScheme, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.Equals(uri.Host, "open", StringComparison.OrdinalIgnoreCase)) return false;
-        var p = uri.AbsolutePath.Trim('/').ToLowerInvariant();
-        page = string.IsNullOrEmpty(p) ? "home" : p;
+        var rawPath = uri.AbsolutePath.Trim('/');
+        if (string.IsNullOrEmpty(rawPath)) rawPath = "home";
+        page = string.IsNullOrEmpty(uri.Query) ? rawPath : rawPath + uri.Query;
         return true;
     }
 
