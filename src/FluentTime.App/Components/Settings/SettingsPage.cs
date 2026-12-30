@@ -32,7 +32,7 @@ internal sealed record SettingsPageProps(
     bool IsDark = false,
     bool IsActive = true);
 
-internal sealed class SettingsPage : Component<SettingsPageProps>
+internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
 {
     private (int DataVersion, bool IsDark, string? TargetSection, int HighlightNonce) _lastRendered;
     private bool _hasOpenConfirm;
@@ -1403,9 +1403,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             pageItems,
             skipEntrance: !string.IsNullOrWhiteSpace(Props.TargetSection));
 
-        var scrollViewer = ScrollViewer(contentColumn)
-            .Landmark(AutomationLandmarkType.Main)
-            .Set(PageChrome.ConfigureVerticalScroll);
+        var scrollViewer = PageChrome.VerticalScroll(contentColumn);
 
         var effectiveDark = (settings?.Theme ?? AppThemeStore.ThemeMode) switch
         {
@@ -1546,15 +1544,18 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             techDetail = L10n.F("PID {0}{1} · 上次落盘：{2}", daemon.Pid, verSuffix, flushSuffix);
             primaryControls = (FlexRow(
                 Button(L10n.T("暂停 30 分钟"), () => onPause(30, false, L10n.T("30 分钟")))
+                    .Flex(shrink: 0, minWidth: 0)
                     .IsEnabled(!isBusy)
                     .AutomationName(L10n.T("暂停记录 30 分钟")),
                 Button(L10n.T("暂停 1 小时"), () => onPause(60, false, L10n.T("1 小时")))
+                    .Flex(shrink: 0, minWidth: 0)
                     .IsEnabled(!isBusy)
                     .AutomationName(L10n.T("暂停记录 1 小时")),
                 Button(L10n.T("直到明天"), () => onPause(null, true, L10n.T("直到明天")))
+                    .Flex(shrink: 0, minWidth: 0)
                     .IsEnabled(!isBusy)
                     .AutomationName(L10n.T("暂停记录直到明天")),
-                refreshBtn
+                refreshBtn.Flex(shrink: 0, minWidth: 0)
             ) with
             {
                 Wrap = FlexWrap.Wrap,
@@ -2252,6 +2253,7 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .MinHeight(0)
             .Size(42, 42)
             .CornerRadius(6)
+            .Flex(shrink: 0, minWidth: 0)
             .HorizontalContentAlignment(HorizontalAlignment.Stretch)
             .VerticalContentAlignment(VerticalAlignment.Stretch)
             .IsEnabled(isEnabled)
@@ -2328,16 +2330,23 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
             .AlphaEnabled(false)
             .HAlign(HorizontalAlignment.Center);
 
-        var dialogBody = ScrollViewer(
+        var dialogBody = (ScrollViewer(
             VStack(12, previewStrip, picker)
                 .MinWidth(320)
-                .Padding(0, 4, 8, 4))
+                .Padding(0, 4, 8, 4)) with
+        {
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        })
             .MaxHeight(500)
-            .HorizontalScrollMode(ScrollMode.Disabled)
             .Set(sv =>
             {
-                sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                if (!sv.UseLayoutRounding)
+                {
+                    sv.UseLayoutRounding = true;
+                }
             });
 
         return (ContentDialog(L10n.T("选择自定义主题色"), dialogBody, primaryButtonText: L10n.T("应用")) with
@@ -2482,19 +2491,24 @@ internal sealed class SettingsPage : Component<SettingsPageProps>
                     .Foreground(Theme.SecondaryText),
                 (FlexRow(
                     HyperlinkButton(L10n.T("源代码（GitHub）"), new Uri("https://github.com/diave971/FluentTime"))
-                        .Padding(0, 2, 0, 2),
+                        .Padding(0, 2, 0, 2)
+                        .Flex(shrink: 0, minWidth: 0),
                     HyperlinkButton(L10n.T("上游项目（Mystic-Stars/echo）"), new Uri("https://github.com/Mystic-Stars/echo"))
-                        .Padding(0, 2, 0, 2),
+                        .Padding(0, 2, 0, 2)
+                        .Flex(shrink: 0, minWidth: 0),
                     HyperlinkButton(L10n.T("隐私政策"), new Uri("https://github.com/diave971/FluentTime/blob/main/PRIVACY.md"))
-                        .Padding(0, 2, 0, 2),
+                        .Padding(0, 2, 0, 2)
+                        .Flex(shrink: 0, minWidth: 0),
                     HyperlinkButton(
                         L10n.T("GPL-3.0 开源许可"),
                         onClick: () => OpenBundledDocOrUrl("LICENSE", "https://github.com/diave971/FluentTime/blob/main/LICENSE"))
-                        .Padding(0, 2, 0, 2),
+                        .Padding(0, 2, 0, 2)
+                        .Flex(shrink: 0, minWidth: 0),
                     HyperlinkButton(
                         L10n.T("第三方许可声明"),
                         onClick: () => OpenBundledDocOrUrl("THIRD-PARTY-NOTICES.txt", "https://github.com/diave971/FluentTime/blob/main/THIRD-PARTY-NOTICES.txt"))
                         .Padding(0, 2, 0, 2)
+                        .Flex(shrink: 0, minWidth: 0)
                 ) with
                 {
                     Wrap = FlexWrap.Wrap,

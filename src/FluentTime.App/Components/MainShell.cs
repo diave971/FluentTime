@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -31,7 +32,7 @@ using static Microsoft.UI.Reactor.Factories;
 
 namespace FluentTime.App.Components;
 
-internal sealed class MainShell : Component
+internal sealed class MainShell : ResponsiveComponent
 {
     private sealed record SearchEntry(string Display, string[] Keywords, Func<string, int, AppRoute> BuildRoute);
 
@@ -95,6 +96,8 @@ internal sealed class MainShell : Component
     private sealed class TransitionTokenHolder
     {
         public int Token;
+        public bool IsDirty;
+        public int LastPlayedTransitionSeq;
         public Action? CancelPending;
         public CompositionScopedBatch? ActiveBatch;
         public Windows.Foundation.TypedEventHandler<object, CompositionBatchCompletedEventArgs>? BatchHandler;
@@ -134,6 +137,7 @@ internal sealed class MainShell : Component
         }
     }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, TransitionTokenHolder> TransitionTokens = new();
+    private static Microsoft.UI.Xaml.Media.SolidColorBrush? _transparentRootBrush;
 
     private static void ClearPageReturnSnapshots()
     {
@@ -207,6 +211,11 @@ internal sealed class MainShell : Component
         var routeNonceByTagRef = UseRef(new Dictionary<string, int>(StringComparer.Ordinal));
         var lastActiveTickByTagRef = UseRef(new Dictionary<string, long>(StringComparer.Ordinal));
         var lastTransitionSlotKeyRef = UseRef<string?>(null);
+        var transitionSeqRef = UseRef(0);
+        var highlightNonceRef = UseRef(0);
+        highlightNonceRef.Current = highlightNonce;
+        var hasInPageAnchorRef = UseRef(false);
+        hasInPageAnchorRef.Current = inPageAnchor is not null;
         var announce = UseAnnounce();
         var systemIsDark = UseIsDarkTheme();
         var isHighContrast = UseHighContrast();
@@ -529,25 +538,170 @@ internal sealed class MainShell : Component
             };
         }, dataVersion);
 
-        // 4. 绑定 fluenttime://open/<page> 协议路由（顶层直达并重置导航栈）
+        // 4. 绑定 fluenttime://open/<route> 协议深链路由（支持子模块参数、分类视图与应用详情钻取）
         UseEffect(() =>
         {
-            SingleInstanceGuard.SetPageRouteHandler(page =>
+            void BumpRouteNonce(string tag)
             {
-                var target = page switch
-                {
-                    "screen" => (AppRoute)new AppRoute.Screen(),
-                    "keyboard" => new AppRoute.Keyboard(),
-                    "reports" or "report" or "weekly" or "report/weekly" => new AppRoute.Reports("week"),
-                    "achievements" or "milestones" => new AppRoute.Achievements(),
-                    "notifications" => new AppRoute.Notifications(),
-                    "settings" => new AppRoute.Settings(),
-                    _ => new AppRoute.Home()
-                };
-                ClearPageReturnSnapshots();
-                nav.Reset(target);
-            });
+                routeNonceByTagRef.Current[tag] = routeNonceByTagRef.Current.TryGetValue(tag, out var cur) ? cur + 1 : 1;
+            }
 
+            void ParseDeepLinkAndNavigate(string rawRoute)
+            {
+                if (hasInPageAnchorRef.Current)
+                {
+                    hasInPageAnchorRef.Current = false;
+                    setInPageAnchor(null);
+                }
+
+                var trimmed = (rawRoute ?? string.Empty).Trim();
+                var hashIdx = trimmed.IndexOf('#');
+                if (hashIdx >= 0)
+                {
+                    trimmed = trimmed[..hashIdx];
+                }
+
+                var qIdx = trimmed.IndexOf('?');
+                var rawPath = (qIdx >= 0 ? trimmed[..qIdx] : trimmed).Trim().Trim('/');
+                var rawQuery = qIdx >= 0 && qIdx + 1 < trimmed.Length ? trimmed[(qIdx + 1)..] : string.Empty;
+                var normalizedPath = string.IsNullOrEmpty(rawPath) ? "home" : rawPath.ToLowerInvariant();
+                var query = ParseDeepLinkQuery(rawQuery);
+
+                if (normalizedPath.StartsWith("app/", StringComparison.Ordinal)
+                    || string.Equals(normalizedPath, "app", StringComparison.Ordinal))
+                {
+                    var idPart = normalizedPath.Length > 4 ? normalizedPath[4..].Trim('/') : string.Empty;
+                    var mode = ResolveDeepLinkPeriodMode(query);
+                    var anchor = ResolveDeepLinkDayAnchor(query);
+                    if (long.TryParse(idPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out var appId) && appId > 0)
+                    {
+                        ClearPageReturnSnapshots();
+                        var parentScreen = new AppRoute.Screen(mode, anchor);
+                        lastRouteByTagRef.Current["screen"] = parentScreen;
+                        BumpRouteNonce("screen");
+                        nav.Reset(parentScreen);
+                        nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用"));
+                    }
+                    else
+                    {
+                        var fallbackScreen = new AppRoute.Screen(mode, anchor);
+                        BumpRouteNonce("screen");
+                        lastRouteByTagRef.Current["screen"] = fallbackScreen;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(fallbackScreen);
+                    }
+                    return;
+                }
+
+                switch (normalizedPath)
+                {
+                    case "home":
+                    {
+                        ClearPageReturnSnapshots();
+                        nav.Reset(new AppRoute.Home());
+                        break;
+                    }
+
+                    case "screen":
+                    {
+                        var mode = ResolveDeepLinkPeriodMode(query);
+                        var anchor = ResolveDeepLinkDayAnchor(query);
+                        var q = ResolveDeepLinkTrimmedParam(query, "q");
+                        var group = ResolveDeepLinkTrimmedParam(query, "group");
+                        var groupByCategory = string.Equals(group, "category", StringComparison.OrdinalIgnoreCase);
+                        var target = new AppRoute.Screen(mode, anchor, q, groupByCategory);
+                        BumpRouteNonce("screen");
+                        lastRouteByTagRef.Current["screen"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "keyboard":
+                    {
+                        var mode = ResolveDeepLinkPeriodMode(query);
+                        var anchor = ResolveDeepLinkDayAnchor(query);
+                        var target = new AppRoute.Keyboard(mode, anchor);
+                        BumpRouteNonce("keyboard");
+                        lastRouteByTagRef.Current["keyboard"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "reports":
+                    case "report":
+                    case "weekly":
+                    case "report/weekly":
+                    case "report/monthly":
+                    case "report/yearly":
+                    {
+                        var defaultKind = normalizedPath switch
+                        {
+                            "report/monthly" => "month",
+                            "report/yearly" => "year",
+                            _ => "week"
+                        };
+                        var kind = ResolveDeepLinkReportKind(query, defaultKind);
+                        var anchor = ResolveDeepLinkDayAnchor(query);
+                        var target = new AppRoute.Reports(kind, anchor);
+                        BumpRouteNonce("reports");
+                        lastRouteByTagRef.Current["reports"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "achievements":
+                    case "milestones":
+                    {
+                        ClearPageReturnSnapshots();
+                        nav.Reset(new AppRoute.Achievements());
+                        break;
+                    }
+
+                    case "notifications":
+                    {
+                        var section = ResolveDeepLinkTrimmedParam(query, "section");
+                        var nonce = 0;
+                        if (section is not null)
+                        {
+                            nonce = ++highlightNonceRef.Current;
+                            setHighlightNonce(nonce);
+                        }
+                        var target = new AppRoute.Notifications(section, nonce);
+                        lastRouteByTagRef.Current["notifications"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    case "settings":
+                    {
+                        var section = ResolveDeepLinkTrimmedParam(query, "section");
+                        var nonce = 0;
+                        if (section is not null)
+                        {
+                            nonce = ++highlightNonceRef.Current;
+                            setHighlightNonce(nonce);
+                        }
+                        var target = new AppRoute.Settings(section, nonce);
+                        lastRouteByTagRef.Current["settings"] = target;
+                        ClearPageReturnSnapshots();
+                        nav.Reset(target);
+                        break;
+                    }
+
+                    default:
+                    {
+                        ClearPageReturnSnapshots();
+                        nav.Reset(new AppRoute.Home());
+                        break;
+                    }
+                }
+            }
+
+            SingleInstanceGuard.SetPageRouteHandler(ParseDeepLinkAndNavigate);
             return () => SingleInstanceGuard.SetPageRouteHandler(null);
         });
 
@@ -788,9 +942,14 @@ internal sealed class MainShell : Component
         var shouldAnimateTransition = mountShell
             && lastTransitionSlotKeyRef.Current is not null
             && !string.Equals(lastTransitionSlotKeyRef.Current, activeSlotKey, StringComparison.Ordinal);
+        var currentTransitionSeq = 0;
         if (mountShell)
         {
             lastTransitionSlotKeyRef.Current = activeSlotKey;
+            if (shouldAnimateTransition)
+            {
+                currentTransitionSeq = ++transitionSeqRef.Current;
+            }
         }
 
         Element shellContent = Empty();
@@ -917,7 +1076,7 @@ internal sealed class MainShell : Component
                     _ => Empty()
                 };
 
-                var animateEnter = isSlotActive && shouldAnimateTransition;
+                var transitionSeq = isSlotActive && shouldAnimateTransition ? currentTransitionSeq : 0;
                 var slotVisible = isSlotActive;
                 var skipMotion = reduceMotion;
 
@@ -930,11 +1089,22 @@ internal sealed class MainShell : Component
                         {
                             if (!slotVisible || skipMotion)
                             {
+                                if (transitionSeq > 0)
+                                {
+                                    TransitionTokens.GetOrCreateValue(b).LastPlayedTransitionSeq = transitionSeq;
+                                }
                                 ResetTransitionVisual(b);
                             }
-                            else if (animateEnter)
+                            else if (transitionSeq > 0)
                             {
-                                StartTopEntranceAnimation(b);
+                                // Reactor 局部子组件重渲会复用父级 _currentTree 并重跑脏路径祖先的 Setters：
+                                // 用单调递增的 transitionSeq 保证每次真实切页仅触发一次入场动效，杜绝页内 setState 重放位移动画。
+                                var holder = TransitionTokens.GetOrCreateValue(b);
+                                if (holder.LastPlayedTransitionSeq != transitionSeq)
+                                {
+                                    holder.LastPlayedTransitionSeq = transitionSeq;
+                                    StartTopEntranceAnimation(b);
+                                }
                             }
                         })
                         .OnUnmount(ResetTransitionVisual)
@@ -943,7 +1113,7 @@ internal sealed class MainShell : Component
 
             if (currentRoute is AppRoute.AppDetail detail)
             {
-                var animateDetail = shouldAnimateTransition;
+                var detailTransitionSeq = shouldAnimateTransition ? currentTransitionSeq : 0;
                 var skipMotion = reduceMotion;
 
                 slotElements.Add(
@@ -973,11 +1143,20 @@ internal sealed class MainShell : Component
                         {
                             if (skipMotion)
                             {
+                                if (detailTransitionSeq > 0)
+                                {
+                                    TransitionTokens.GetOrCreateValue(b).LastPlayedTransitionSeq = detailTransitionSeq;
+                                }
                                 ResetTransitionVisual(b);
                             }
-                            else if (animateDetail)
+                            else if (detailTransitionSeq > 0)
                             {
-                                StartDrillInAnimation(b);
+                                var holder = TransitionTokens.GetOrCreateValue(b);
+                                if (holder.LastPlayedTransitionSeq != detailTransitionSeq)
+                                {
+                                    holder.LastPlayedTransitionSeq = detailTransitionSeq;
+                                    StartDrillInAnimation(b);
+                                }
                             }
                         })
                         .OnUnmount(ResetTransitionVisual)
@@ -998,7 +1177,8 @@ internal sealed class MainShell : Component
                             NavigateParameterized(new AppRoute.Reports(kind, anchor)),
                         IsActive: isSlotActive,
                         RouteNonce: routeNonce,
-                        RefreshEpoch: refreshEpoch));
+                        RefreshEpoch: refreshEpoch,
+                        GroupByCategory: s.GroupByCategory));
 
             Element BuildKeyboardPage(AppRoute.Keyboard kb, bool isSlotActive, int routeNonce, int refreshEpoch) =>
                 Component<KeyboardPage, KeyboardPageProps>(
@@ -1110,6 +1290,8 @@ internal sealed class MainShell : Component
                 .HAlign(HorizontalAlignment.Stretch)
                 .VAlign(VerticalAlignment.Stretch);
 
+            var transparentBrush = _transparentRootBrush ??= new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
             // ── 左侧 NavigationView（单色官方矢量图标 + 动态 InfoBadge + 原生设置齿轮） ──
             var navView = (NavigationView(navMenuItems, contentSurface) with
             {
@@ -1123,11 +1305,22 @@ internal sealed class MainShell : Component
                 CompactPaneLength = 48,
                 OpenPaneLength = 236
             })
-            .Resources(r => r
-                .Set("NavigationViewContentBackground", FluentThemeResources.NavContentBackground)
-                .Set("NavigationViewContentGridBorderBrush", FluentThemeResources.NavContentBorder)
-                .Set("NavigationViewContentGridBorderThickness", new Thickness(0))
-                .Set("NavigationViewItemContentPresenterMargin", new Thickness(4, -2, 8, 0)))
+            .Resources(r =>
+            {
+                // 非高对比度下内容区背景与边框恒为透明静态画刷（ThemeRefs=0，避免页内重渲重刷 Resources）；
+                // 高对比度模式下改用 ThemeRef 实时跟随系统高对比度配色方案切换。
+                if (isHighContrast)
+                {
+                    r.Set("NavigationViewContentBackground", FluentThemeResources.NavContentBackground);
+                }
+                else
+                {
+                    r.Set("NavigationViewContentBackground", transparentBrush);
+                }
+                r.Set("NavigationViewContentGridBorderBrush", transparentBrush);
+                r.Set("NavigationViewContentGridBorderThickness", new Thickness(0));
+                r.Set("NavigationViewItemContentPresenterMargin", new Thickness(4, -2, 8, 0));
+            })
             .BackButtonVisible(NavigationViewBackButtonVisible.Collapsed)
             .IsPaneOpen(paneOpen, setPaneOpen)
             .SelectedTagChanged(tag =>
@@ -1290,7 +1483,9 @@ internal sealed class MainShell : Component
                     var holder = TransitionTokens.GetOrCreateValue(b);
                     if (!revealShellNow)
                     {
+                        if (holder.IsDirty) return;
                         holder.CancelAll();
+                        holder.IsDirty = true;
                         ElementCompositionPreview.SetIsTranslationEnabled(b, true);
                         var visual = ElementCompositionPreview.GetElementVisual(b);
                         visual.StopAnimation("Opacity");
@@ -1302,7 +1497,15 @@ internal sealed class MainShell : Component
                     {
                         shellRevealAnimatedRef.Current = true;
                         holder.CancelAll();
+                        if (reduceMotion)
+                        {
+                            holder.IsDirty = false;
+                            CommitSteadyTransitionVisual(b);
+                            shellRevealSettledRef.Current = true;
+                            return;
+                        }
                         var token = ++holder.Token;
+                        holder.IsDirty = true;
 
                         ElementCompositionPreview.SetIsTranslationEnabled(b, true);
                         var visual = ElementCompositionPreview.GetElementVisual(b);
@@ -1349,20 +1552,21 @@ internal sealed class MainShell : Component
         var resolvedBackdrop = isHighContrast
             ? BackdropKind.None
             : BackdropPolicy.ResolveMode(backdropMode);
-        var rootBackground = resolvedBackdrop == BackdropKind.None
-            ? FluentThemeResources.SolidBackground
-            : FluentThemeResources.SubtleTransparent;
 
-        return Grid(
+        // 启用 Mica/Acrylic 时使用静态透明画刷而非 ThemeRef，避免每次 MainShell 重渲对整窗根 Grid 执行 Style 清零双写
+        var rootGrid = Grid(
                 columns: [GridSize.Star()],
                 rows: [GridSize.Star()],
                 shellHost,
                 toastOverlay,
                 splashOverlay,
                 Border(announce.Region).IsHitTestVisible(false))
-            .Background(rootBackground)
             .Backdrop(resolvedBackdrop)
             .RequestedTheme(requestedTheme);
+
+        return resolvedBackdrop == BackdropKind.None
+            ? rootGrid.Background(FluentThemeResources.SolidBackground)
+            : rootGrid.Background(_transparentRootBrush ??= new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent));
     }
 
     private static void StartTopEntranceAnimation(UIElement element)
@@ -1372,6 +1576,7 @@ internal sealed class MainShell : Component
             var holder = TransitionTokens.GetOrCreateValue(element);
             holder.CancelAll();
             var token = ++holder.Token;
+            holder.IsDirty = true;
 
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
             var visual = ElementCompositionPreview.GetElementVisual(element);
@@ -1384,30 +1589,13 @@ internal sealed class MainShell : Component
 
             // Reactor ApplySetters 早于 ApplyModifiers.IsVisible：
             // 先在 Opacity=0（DWM 直接裁剪，零离屏 RenderTarget）下停驻起点，
-            // 等 Visibility=Visible 生效且首次 LayoutUpdated 完成后再一步置 Opacity=1 并播纯 GPU 位移，
-            // 播完后由 CompositionScopedBatch 立即停动画并关闭 SetIsTranslationEnabled，
-            // 防止父级容器长期残留 Composition 接管层干扰 ScrollViewer 滚屏合成。
+            // 通过 UI DispatcherQueue 延后到本帧 Reconcile 与初次布局提交后再播纯 GPU 位移，
+            // 避免订阅线程级全局 LayoutUpdated 导致无关布局事件提前抢跑，播完后立即归位并解除接管层。
             visual.Opacity = 0f;
             visual.Properties.InsertVector3("Translation", new Vector3(0f, EntranceOffsetY, 0f));
 
-            Microsoft.UI.Dispatching.DispatcherQueueTimer? fallbackTimer = null;
-
-            void Cleanup()
-            {
-                if (element is FrameworkElement fe)
-                {
-                    fe.LayoutUpdated -= OnLayoutUpdated;
-                }
-                if (fallbackTimer is not null)
-                {
-                    try { fallbackTimer.Stop(); } catch { }
-                    fallbackTimer = null;
-                }
-            }
-
             void BeginSlide()
             {
-                Cleanup();
                 holder.CancelPending = null;
                 if (holder.Token != token || element.Visibility != Visibility.Visible) return;
                 try
@@ -1440,32 +1628,12 @@ internal sealed class MainShell : Component
                 }
             }
 
-            void OnLayoutUpdated(object? sender, object e)
+            if (element.DispatcherQueue is { } dq)
             {
-                if (holder.Token != token)
-                {
-                    Cleanup();
-                    return;
-                }
-                if (element.Visibility == Visibility.Visible)
+                if (!dq.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, BeginSlide))
                 {
                     BeginSlide();
                 }
-            }
-
-            holder.CancelPending = Cleanup;
-            if (element is FrameworkElement feHook)
-            {
-                feHook.LayoutUpdated += OnLayoutUpdated;
-            }
-
-            if (element.DispatcherQueue is { } dq)
-            {
-                fallbackTimer = dq.CreateTimer();
-                fallbackTimer.Interval = TimeSpan.FromMilliseconds(120);
-                fallbackTimer.IsRepeating = false;
-                fallbackTimer.Tick += (_, _) => BeginSlide();
-                fallbackTimer.Start();
             }
             else
             {
@@ -1485,6 +1653,7 @@ internal sealed class MainShell : Component
             var holder = TransitionTokens.GetOrCreateValue(element);
             holder.CancelAll();
             var token = ++holder.Token;
+            holder.IsDirty = true;
 
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
             var visual = ElementCompositionPreview.GetElementVisual(element);
@@ -1555,6 +1724,7 @@ internal sealed class MainShell : Component
         {
             if (holder.Token != token) return;
             holder.CancelAll();
+            holder.IsDirty = false;
             if (elementRef.TryGetTarget(out var live))
             {
                 CommitSteadyTransitionVisual(live);
@@ -1635,11 +1805,14 @@ internal sealed class MainShell : Component
     {
         try
         {
-            if (TransitionTokens.TryGetValue(element, out var holder))
+            if (!TransitionTokens.TryGetValue(element, out var holder) || !holder.IsDirty)
             {
-                holder.Token++;
-                holder.CancelAll();
+                return;
             }
+
+            holder.Token++;
+            holder.CancelAll();
+            holder.IsDirty = false;
             CommitSteadyTransitionVisual(element);
         }
         catch
@@ -1675,6 +1848,108 @@ internal sealed class MainShell : Component
             }
         }
         return true;
+    }
+
+    private static Dictionary<string, string> ParseDeepLinkQuery(string rawQuery)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(rawQuery)) return result;
+
+        var pairs = rawQuery.Split('&', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var pair in pairs)
+        {
+            var eqIdx = pair.IndexOf('=');
+            string rawKey;
+            string rawVal;
+            if (eqIdx >= 0)
+            {
+                rawKey = pair[..eqIdx];
+                rawVal = eqIdx + 1 < pair.Length ? pair[(eqIdx + 1)..] : string.Empty;
+            }
+            else
+            {
+                rawKey = pair;
+                rawVal = string.Empty;
+            }
+
+            var key = UnescapeDeepLinkQueryPart(rawKey).Trim();
+            if (string.IsNullOrEmpty(key)) continue;
+            result[key] = UnescapeDeepLinkQueryPart(rawVal);
+        }
+
+        return result;
+    }
+
+    private static string UnescapeDeepLinkQueryPart(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        var normalized = raw.IndexOf('+') >= 0 ? raw.Replace('+', ' ') : raw;
+        try
+        {
+            return Uri.UnescapeDataString(normalized);
+        }
+        catch
+        {
+            return normalized;
+        }
+    }
+
+    private static string ResolveDeepLinkPeriodMode(Dictionary<string, string> query)
+    {
+        if (query.TryGetValue("mode", out var rawMode) && !string.IsNullOrWhiteSpace(rawMode))
+        {
+            var m = rawMode.Trim();
+            if (string.Equals(m, "week", StringComparison.OrdinalIgnoreCase)) return "week";
+            if (string.Equals(m, "month", StringComparison.OrdinalIgnoreCase)) return "month";
+        }
+        return "day";
+    }
+
+    private static string ResolveDeepLinkReportKind(Dictionary<string, string> query, string defaultKind = "week")
+    {
+        if (query.TryGetValue("kind", out var rawKind) && !string.IsNullOrWhiteSpace(rawKind))
+        {
+            var k = rawKind.Trim();
+            if (string.Equals(k, "week", StringComparison.OrdinalIgnoreCase)) return "week";
+            if (string.Equals(k, "month", StringComparison.OrdinalIgnoreCase)) return "month";
+            if (string.Equals(k, "year", StringComparison.OrdinalIgnoreCase)) return "year";
+        }
+        return defaultKind;
+    }
+
+    private static string? ResolveDeepLinkDayAnchor(Dictionary<string, string> query)
+    {
+        if (query.TryGetValue("day", out var rawDay) && TryNormalizeIsoDay(rawDay, out var validDay))
+        {
+            return validDay;
+        }
+        if (query.TryGetValue("anchor", out var rawAnchor) && TryNormalizeIsoDay(rawAnchor, out var validAnchor))
+        {
+            return validAnchor;
+        }
+        return null;
+    }
+
+    private static bool TryNormalizeIsoDay(string? raw, out string normalized)
+    {
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            var candidate = raw.Trim();
+            if (DateOnly.TryParseExact(candidate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            {
+                normalized = candidate;
+                return true;
+            }
+        }
+        normalized = string.Empty;
+        return false;
+    }
+
+    private static string? ResolveDeepLinkTrimmedParam(Dictionary<string, string> query, string key)
+    {
+        return query.TryGetValue(key, out var raw) && !string.IsNullOrWhiteSpace(raw)
+            ? raw.Trim()
+            : null;
     }
 
     private static bool MatchesEntry(SearchEntry entry, string localizedDisplay, string query)

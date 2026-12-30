@@ -10,6 +10,7 @@ using FluentTime.App.Navigation;
 using FluentTime.App.Platform;
 using FluentTime.App.State;
 using FluentTime.App.Styling;
+using FluentTime.App.Widgets;
 
 namespace FluentTime.App;
 
@@ -18,6 +19,12 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // 0. Windows 11 小组件 Out-of-Process COM Server 模式（无窗口、不占单实例锁）
+        if (WidgetComServer.IsComServerLaunch(args))
+        {
+            return WidgetComServer.Run();
+        }
+
         // 1. Toast 按钮「稍后提醒」协议快速转发：无需打开主窗口，也不占单实例锁
         // 同时兼容传统命令行传参（非打包）与 MSIX WinRT ProtocolActivatedEventArgs
         if (SingleInstanceGuard.TryExtractInitialSnoozeUri(args, out var snoozeUri))
@@ -89,6 +96,7 @@ internal static class Program
                 {
                     var window = host.Window;
                     SingleInstanceGuard.BindPrimaryWindow(window, window.DispatcherQueue);
+                    var detachWindowMetrics = WindowMetricsStore.AttachWindow(window);
                     var navInputBinding = NavigationInputBridge.AttachWindow(window);
 
                     void ApplyRootAppearance(bool accentChanged)
@@ -238,6 +246,7 @@ internal static class Program
                         snapshotTimer?.Stop();
 #endif
                         navInputBinding.Dispose();
+                        detachWindowMetrics();
                         AppThemeStore.ThemeModeChanged -= OnThemeModeChanged;
                         AppThemeStore.AccentChanged -= OnAccentChanged;
                         window.Activated -= OnActivated;

@@ -37,7 +37,7 @@ internal sealed record ReportsPageProps(
     int RouteNonce = 0,
     int RefreshEpoch = 0);
 
-internal sealed class ReportsPage : Component<ReportsPageProps>
+internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
 {
     private (int DataVersion, bool IsDark, string Kind, string? Anchor, int RouteNonce, int RefreshEpoch) _lastRendered;
 
@@ -515,15 +515,13 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             }
         }
 
-        return ScrollViewer(
+        return PageChrome.VerticalScroll(
             PageChrome.PageLayout(
                 pageInset,
                 headerSection,
                 isReady: report is not null || !string.IsNullOrWhiteSpace(errorText),
                 bodyChildren)
-        )
-        .Landmark(AutomationLandmarkType.Main)
-        .Set(PageChrome.ConfigureVerticalScroll);
+        );
     }
 
     private Element RenderExportableReportCard(
@@ -547,6 +545,7 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 .WithBorder(UsageCharts.CardStroke, 1)
                 .CornerRadius(4)
                 .Padding(8, 2, 8, 2)
+                .Flex(shrink: 0, minWidth: 0)
         };
         if (maskPrivacy)
         {
@@ -558,11 +557,12 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                     .Background(Theme.SubtleFill)
                     .WithBorder(UsageCharts.CardStroke, 1)
                     .CornerRadius(4)
-                    .Padding(8, 2, 8, 2));
+                    .Padding(8, 2, 8, 2)
+                    .Flex(shrink: 0, minWidth: 0));
         }
         if (UsageCharts.NeutralDeltaBadge(rep.DeltaText) is { } deltaBadge)
         {
-            headerBadges.Add(deltaBadge);
+            headerBadges.Add(deltaBadge.Flex(shrink: 0, minWidth: 0));
         }
 
         var reportHeaderInfo = VStack(8,
@@ -570,7 +570,8 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
                 FluentSystemIcons.Glyph(FluentSystemIcons.DataBarVerticalFilled, size: 20, foreground: Theme.AccentText),
                 Subtitle(rep.Title).Foreground(Theme.PrimaryText)
             ).VAlign(VerticalAlignment.Center),
-            (FlexRow(headerBadges.ToArray()) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 8 }),
+            (FlexRow(headerBadges.ToArray()) with { Wrap = FlexWrap.Wrap, ColumnGap = 8, RowGap = 8 })
+                .HAlign(HorizontalAlignment.Stretch),
             !string.IsNullOrWhiteSpace(rep.SummaryLine)
                 ? Body(maskPrivacy ? SanitizeSummaryLine(rep) : rep.SummaryLine)
                     .TextWrapping(TextWrapping.WrapWholeWords)
@@ -851,11 +852,10 @@ internal sealed class ReportsPage : Component<ReportsPageProps>
             var capturedId = app.AppId;
             var detailMode = rep.Kind == "month" ? "month" : "week";
             Element rowEl = maskPrivacy
-                ? Border(rowContent).Padding(0, 8, 0, 8)
+                ? Border(rowContent).Padding(8, 8, 8, 8)
                 : Button(rowContent, () => onOpenAppDetail(capturedId, detailMode, rep.LastDay))
                     .SubtleButton()
                     .Padding(8, 8, 8, 8)
-                    .Margin(-8, 0, -8, 0)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .AutomationName(L10n.F("第 {0} 名：{1}，{2}，占比 {3}，点击查看应用详情", i + 1, displayName, app.DurationText, pctText));

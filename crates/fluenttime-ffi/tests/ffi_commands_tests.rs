@@ -9,7 +9,7 @@ use fluenttime_core::{Db, paths};
 use fluenttime_ffi::commands::{
     AchievementsOverviewDto, AppDetailDto, ClearAllResultDto, ClearHistoryResultDto,
     ExportResultDto, HomeSummaryDto, KeyboardPeriodDto, NotificationsOverviewDto,
-    ReportOverviewDto, ScreenPeriodDto, SettingsDto, SettingsSaveResultDto,
+    ReportOverviewDto, ScreenPeriodDto, SettingsDto, SettingsSaveResultDto, WidgetSummaryDto,
 };
 use fluenttime_ffi::envelope::FfiEnvelope;
 use fluenttime_ffi::{FfiBuffer, fluenttime_free_buffer, fluenttime_init_core, fluenttime_invoke};
@@ -184,6 +184,56 @@ fn ffi_mvp_end_to_end_offline() {
     assert!(h.top_apps[0].icon_path.is_some());
     assert_eq!(h.input.keys, 1200);
     assert_eq!(h.input.clicks, 205);
+
+    // 1.1 widget.summary.get C-ABI 端到端链路校验（默认区域 + day_offset + 全 6 语扩展字段）
+    let widget_default: FfiEnvelope<WidgetSummaryDto> = invoke_json("widget.summary.get", "{}");
+    assert!(widget_default.ok, "widget err: {:?}", widget_default.error);
+    let wd = widget_default.data.unwrap();
+    assert_eq!(wd.day_offset, 0);
+    assert!(wd.is_today);
+    assert_eq!(wd.trend_7d.len(), 7);
+    assert!(wd.trend_7d[6].is_today);
+    assert_eq!(wd.hourly_bars.len(), 24);
+    assert_eq!(wd.trends.heatmap_28d.len(), 4);
+    assert_eq!(wd.keyboard.hourly_keys.len(), 24);
+    assert_eq!(wd.keyboard.ansi_heat_levels.len(), 61);
+    assert!(!wd.labels.today_heading.is_empty());
+    assert!(!wd.labels.yesterday_heading.is_empty());
+    assert!(!wd.labels.refresh_action.is_empty());
+
+    for tag in ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "ru-RU"] {
+        let env_loc: FfiEnvelope<WidgetSummaryDto> = invoke_json(
+            "widget.summary.get",
+            &format!(r#"{{"locale":"{tag}","day_offset":-1}}"#),
+        );
+        assert!(env_loc.ok);
+        let dto = env_loc.data.unwrap();
+        assert_eq!(dto.locale, tag);
+        assert_eq!(dto.day_offset, -1);
+        assert!(!dto.is_today);
+        assert_eq!(dto.hourly_bars.len(), 24);
+        assert_eq!(dto.trends.heatmap_28d.len(), 4);
+        assert_eq!(dto.keyboard.ansi_heat_levels.len(), 61);
+        assert_eq!(dto.labels.hour_ticks.len(), 4);
+        assert!(!dto.labels.privacy_keys_note.is_empty());
+        assert!(!dto.labels.yesterday_heading.is_empty());
+        assert!(!dto.labels.yesterday_short_heading.is_empty());
+        assert!(!dto.labels.toggle_day_tooltip.is_empty());
+        assert!(!dto.labels.toggle_view_tooltip.is_empty());
+        assert!(!dto.labels.avg_short_tab.is_empty());
+        assert!(!dto.labels.total_short_tab.is_empty());
+        assert!(!dto.labels.heatmap_short_tab.is_empty());
+        assert!(!dto.labels.hourly_short_tab.is_empty());
+        assert!(!dto.labels.view_all_label.is_empty());
+    }
+
+    let widget_en: FfiEnvelope<WidgetSummaryDto> =
+        invoke_json("widget.summary.get", r#"{"locale":"en-US"}"#);
+    assert!(widget_en.ok);
+    let we = widget_en.data.unwrap();
+    assert_eq!(we.locale, "en-US");
+    assert_eq!(we.labels.refresh_action, "Refresh");
+    assert_eq!(we.labels.hour_ticks, ["0h", "6h", "12h", "18h"]);
 
     let intro_set: FfiEnvelope<bool> = invoke_json("home.intro.set", r#"{"dismissed":true}"#);
     assert!(intro_set.ok && intro_set.data == Some(true));

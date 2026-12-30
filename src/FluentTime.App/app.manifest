@@ -6,9 +6,14 @@
     <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl" threadingModel="both" />
     <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.CanvasDevice" threadingModel="both" />
     <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.CanvasRenderTarget" threadingModel="both" />
+    <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.CanvasBitmap" threadingModel="both" />
     <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Text.CanvasTextFormat" threadingModel="both" />
+    <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Text.CanvasTextLayout" threadingModel="both" />
     <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Geometry.CanvasGeometry" threadingModel="both" />
     <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Geometry.CanvasPathBuilder" threadingModel="both" />
+    <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Geometry.CanvasStrokeStyle" threadingModel="both" />
+    <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush" threadingModel="both" />
+    <winrtv1:activatableClass name="Microsoft.Graphics.Canvas.Brushes.CanvasLinearGradientBrush" threadingModel="both" />
   </asmv3:file>
 
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

@@ -33,7 +33,7 @@ internal sealed record HomePageProps(
     bool IsActive = true,
     int RefreshEpoch = 0);
 
-internal sealed class HomePage : Component<HomePageProps>
+internal sealed class HomePage : ResponsiveComponent<HomePageProps>
 {
     private static readonly TimeSpan AutoRefreshInterval = TimeSpan.FromSeconds(10);
 
@@ -379,11 +379,9 @@ internal sealed class HomePage : Component<HomePageProps>
             }
         }
 
-        return ScrollViewer(
+        return PageChrome.VerticalScroll(
             PageChrome.PageLayout(pageInset, headerEl, isReady: !isInitialLoading, bodyChildren)
-        )
-        .Landmark(AutomationLandmarkType.Main)
-        .Set(PageChrome.ConfigureVerticalScroll);
+        );
     }
 
     /// <summary>
@@ -576,25 +574,28 @@ internal sealed class HomePage : Component<HomePageProps>
                 .FontSize(14)
                 .Foreground(Theme.PrimaryText)
                 .HeadingLevel(AutomationHeadingLevel.Level2)
-                .Margin(0, 0, 0, 6),
+                .Margin(0, 0, 0, 6)
+                .Flex(shrink: 0, minWidth: 0),
             TitleLarge(durationText)
                 .FontSize(36)
                 .SemiBold()
                 .Foreground(Theme.PrimaryText)
                 .Set(SetTabularNumerals)
+                .Flex(shrink: 0, minWidth: 0)
         };
         if (UsageCharts.NeutralDeltaBadge(data.DeltaText) is { } deltaBadge)
         {
-            leftHeaderItems.Add(deltaBadge.Margin(0, 0, 0, 5));
+            leftHeaderItems.Add(deltaBadge.Margin(0, 0, 0, 5).Flex(shrink: 0, minWidth: 0));
         }
 
-        var leftHeader = FlexRow(leftHeaderItems.ToArray()) with
+        var leftHeader = (FlexRow(leftHeaderItems.ToArray()) with
         {
             Wrap = FlexWrap.Wrap,
             ColumnGap = 12,
             RowGap = 4,
             AlignItems = FlexAlign.FlexEnd
-        };
+        })
+        .HAlign(HorizontalAlignment.Stretch);
 
         var detailLink = HyperlinkButton(L10n.T("查看屏幕使用详情 →"), onClick: () => Props.OnOpenScreen("day", data.Day))
             .Padding(8, 4, 0, 4)
@@ -654,6 +655,7 @@ internal sealed class HomePage : Component<HomePageProps>
                     .BorderThickness(0)
                     .Padding(6, 3, 6, 3)
                     .CornerRadius(4)
+                    .Flex(shrink: 0, minWidth: 0)
                     .AutomationName(L10n.F("查看 {0} 详情，{1}", app.Name, app.DurationText))
                     .WithKey($"legend-{app.AppId}");
                 })
@@ -664,7 +666,9 @@ internal sealed class HomePage : Component<HomePageProps>
                 Wrap = FlexWrap.Wrap,
                 ColumnGap = 8,
                 RowGap = 4
-            }).Margin(0, 8, 0, 0));
+            })
+            .HAlign(HorizontalAlignment.Stretch)
+            .Margin(0, 8, 0, 0));
         }
 
         return UsageCharts.SwissCard(VStack(0, items.ToArray()));
@@ -718,20 +722,24 @@ internal sealed class HomePage : Component<HomePageProps>
             .CornerRadius(2)
             .Background(Theme.SubtleFill);
 
-            var titleAndCategory = FlexRow(
+            // 使用原生 Grid(Star, Auto) + Left 对齐替代 Yoga FlexRow，彻底消除 5 行列表内嵌 FlexPanel 零宽试测与二次重排
+            var titleAndCategory = (Grid(
+                columns: [GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto],
                 BodyStrong(app.Name)
                     .Foreground(Theme.PrimaryText)
                     .MaxLines(1)
                     .TextTrimming(TextTrimming.CharacterEllipsis)
                     .ToolTip($"{app.Name} ({app.ExeName})")
-                    .Flex(shrink: 1, minWidth: 0),
+                    .VAlign(VerticalAlignment.Center)
+                    .Grid(column: 0),
                 UsageCharts.CategoryPill(L10n.T(L10n.Category(app.Category)))
-                    .Flex(shrink: 0)
-            ) with
+                    .VAlign(VerticalAlignment.Center)
+                    .Grid(column: 1)) with
             {
-                ColumnGap = 8,
-                AlignItems = FlexAlign.Center
-            };
+                ColumnSpacing = 8
+            })
+            .HAlign(HorizontalAlignment.Left);
 
             var rowContent = (Grid(
                 columns: [GridSize.Px(28), GridSize.Star(), GridSize.Px(42), GridSize.Px(76), GridSize.Px(14)],
@@ -772,7 +780,6 @@ internal sealed class HomePage : Component<HomePageProps>
                     .SubtleButton()
                     .BorderThickness(0)
                     .Padding(8, 8, 8, 8)
-                    .Margin(-8, 0, -8, 0)
                     .CornerRadius(4)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
@@ -780,7 +787,10 @@ internal sealed class HomePage : Component<HomePageProps>
                     .WithKey($"top-app-{app.AppId}"));
         }
 
-        return UsageCharts.SwissCard(VStack(0, header.Margin(0, 0, 0, 12), VStack(2, rows.ToArray())));
+        // 外卡左右 12px + 标题左右 8px (=20px 对齐) + 行按钮内边距 8px (=20px 对齐)，零负边距不越界
+        return UsageCharts.SwissCard(
+            VStack(0, header.Margin(8, 0, 8, 12), VStack(2, rows.ToArray())),
+            new Thickness(12, 20, 12, 20));
     }
 
     /// <summary>
@@ -1025,4 +1035,9 @@ internal sealed class HomePage : Component<HomePageProps>
         if (h == 0) return $"{m}m";
         return m == 0 ? $"{h}h" : $"{h}h {m}m";
     }
+
+    private static bool IsEmptyHomeData(HomeSummaryDto d) =>
+        d.ScreenSecs <= 0
+        && d.TopApps.Count == 0
+        && d.WeekDays.All(w => w.Secs <= 0);
 }

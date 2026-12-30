@@ -8,6 +8,7 @@ pub mod app_detail;
 pub mod keyboard;
 pub mod period;
 pub mod together;
+pub mod widget;
 
 #[cfg(test)]
 mod ext_tests;
@@ -23,6 +24,12 @@ pub use period::{
     month_heatmap, period_summary, stacked_days,
 };
 pub use together::{days_together, set_installed_at, together_since};
+pub use widget::{
+    WIDGET_ANSI_61_VKS, WIDGET_HEATMAP_WEEKS, WIDGET_TOP_APPS_LIMIT, WIDGET_TOP_SHORTCUTS_LIMIT,
+    WIDGET_TREND_DAYS, WidgetAppUsage, WidgetDayPoint, WidgetRawHeatRow, WidgetRawKeyboard,
+    WidgetRawSummary, WidgetRawTrends, normalize_ansi_vk, widget_summary,
+    widget_summary_for_offset_with_icon_probe, widget_summary_with_icon_probe,
+};
 
 use std::collections::HashMap;
 

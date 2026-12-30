@@ -130,6 +130,22 @@ if (-not (Test-Path -LiteralPath $manifestTemplatePath -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath (Join-Path $storeAssetsDir 'Square150x150Logo.png') -PathType Leaf)) {
     throw "未找到 MSIX 图标资产目录：$storeAssetsDir（请先运行 winapp manifest update-assets）"
 }
+$requiredWidgetPreviews = @(
+    'Widgets\RingPreview_Light.png',
+    'Widgets\RingPreview_Dark.png',
+    'Widgets\BarsPreview_Light.png',
+    'Widgets\BarsPreview_Dark.png',
+    'Widgets\TrendsPreview_Light.png',
+    'Widgets\TrendsPreview_Dark.png',
+    'Widgets\InputPreview_Light.png',
+    'Widgets\InputPreview_Dark.png'
+)
+foreach ($widgetPreview in $requiredWidgetPreviews) {
+    $wpPath = Join-Path $storeAssetsDir $widgetPreview
+    if (-not (Test-Path -LiteralPath $wpPath -PathType Leaf)) {
+        throw "未找到小组件预览图：$wpPath"
+    }
+}
 if (-not (Test-Path -LiteralPath $storeStringsDir -PathType Container)) {
     throw "未找到多语言清单字符串目录：$storeStringsDir"
 }
@@ -316,8 +332,8 @@ foreach ($a in $uniqueArch) {
     New-Item -ItemType Directory -Force -Path $priWorkDir | Out-Null
 
     $assetsListPath = Join-Path $priWorkDir 'assets.resfiles'
-    Get-ChildItem -LiteralPath $storeAssetsDir -Filter '*.png' |
-        ForEach-Object { "Assets\$($_.Name)" } |
+    Get-ChildItem -LiteralPath $storeAssetsDir -Recurse -Filter '*.png' |
+        ForEach-Object { "Assets\$($_.FullName.Substring($storeAssetsDir.Length + 1))" } |
         Set-Content -LiteralPath $assetsListPath -Encoding ASCII
 
     # 暂存 .resw 到 staging\Strings 供 makepri 按目录语言限定符索引，编译完成后删除原始 .resw
@@ -448,7 +464,24 @@ if ($Store) {
     $packArgs.Add($CertPassword)
 } elseif ($GenerateDevCert) {
     $devCertPath = Join-Path $repoRoot 'packaging\devcert.pfx'
-    if (-not (Test-Path -LiteralPath $devCertPath -PathType Leaf)) {
+    $needGenerateCert = -not (Test-Path -LiteralPath $devCertPath -PathType Leaf)
+    if (-not $needGenerateCert) {
+        try {
+            $secPwd = ConvertTo-SecureString -String $CertPassword -AsPlainText -Force
+            $pfx = Get-PfxData -FilePath $devCertPath -Password $secPwd -ErrorAction Stop
+            $certSubject = ($pfx.EndEntityCertificates | Select-Object -First 1).Subject
+            if (-not [string]::Equals($certSubject, $finalPublisher, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Write-Host "==> 检测到现有 packaging\devcert.pfx 主题 ($certSubject) 与当前 Publisher ($finalPublisher) 不匹配，正在重建测试证书" -ForegroundColor Yellow
+                Remove-Item -LiteralPath $devCertPath -Force
+                $needGenerateCert = $true
+            }
+        } catch {
+            Write-Host "==> 无法校验现有 packaging\devcert.pfx，正在重新生成测试证书" -ForegroundColor Yellow
+            Remove-Item -LiteralPath $devCertPath -Force -ErrorAction SilentlyContinue
+            $needGenerateCert = $true
+        }
+    }
+    if ($needGenerateCert) {
         Write-Host '==> 生成本地测试签名证书 packaging\devcert.pfx' -ForegroundColor Cyan
         & winapp cert generate --manifest (Join-Path $stagingDirs[0] 'AppxManifest.xml') --output $devCertPath --password $CertPassword
         if ($LASTEXITCODE -ne 0) {

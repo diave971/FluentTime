@@ -81,11 +81,14 @@ impl AppInfo {
     pub fn label(&self) -> &str {
         match self.display_name.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => name,
-            _ => self
-                .exe_name
-                .strip_suffix(".exe")
-                .or_else(|| self.exe_name.strip_suffix(".EXE"))
-                .unwrap_or(&self.exe_name),
+            _ => {
+                let bytes = self.exe_name.as_bytes();
+                if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+                    &self.exe_name[..self.exe_name.len() - 4]
+                } else {
+                    &self.exe_name
+                }
+            }
         }
     }
 }

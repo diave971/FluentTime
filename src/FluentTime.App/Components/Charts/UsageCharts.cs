@@ -91,13 +91,25 @@ internal static class UsageCharts
     /// 采用 CardBackground + 1px CardStroke + 8px 圆角与默认 20px 内边距，保证全站卡片左缘文字垂直对齐。
     /// </summary>
     public static Element SwissCard(Element content, double padding = 20) =>
+        SwissCard(content, new Thickness(padding));
+
+    /// <summary>
+    /// 瑞士网格统一高质感卡片容器（支持四边独立内边距，避免卡片内行按钮借助负边距外扩导致滚动容器测量越界）。
+    /// </summary>
+    public static Element SwissCard(Element content, Thickness padding) =>
         Border(content)
             .Padding(padding)
             .CornerRadius(8)
             .Background(CardBackground)
             .WithBorder(CardStroke, 1)
             .HAlign(HorizontalAlignment.Stretch)
-            .Set(b => b.BackgroundSizing = BackgroundSizing.InnerBorderEdge);
+            .Set(b =>
+            {
+                if (b.BackgroundSizing != BackgroundSizing.InnerBorderEdge)
+                {
+                    b.BackgroundSizing = BackgroundSizing.InnerBorderEdge;
+                }
+            });
 
     /// <summary>
     /// 瑞士网格统一卡片标题行：标题恒定 16px SemiBold，副标题 12px SecondaryText 紧随其下，

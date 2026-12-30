@@ -18,4 +18,40 @@
   <data name="StartupTaskDisplayName" xml:space="preserve">
     <value>FluentTime 백그라운드 기록 서비스</value>
   </data>
+  <data name="WidgetRingDisplayName" xml:space="preserve">
+    <value>화면 개요(도넛형)</value>
+  </data>
+  <data name="WidgetRingDescription" xml:space="preserve">
+    <value>분류별 도넛 차트로 오늘의 화면 사용 구성과 주요 앱 비중을 확인합니다</value>
+  </data>
+  <data name="WidgetRingPreviewAlt" xml:space="preserve">
+    <value>FluentTime 화면 개요(도넛형) 위젯 미리 보기</value>
+  </data>
+  <data name="WidgetBarsDisplayName" xml:space="preserve">
+    <value>화면 개요(막대형)</value>
+  </data>
+  <data name="WidgetBarsDescription" xml:space="preserve">
+    <value>24시간 누적 막대 차트로 오늘의 시간대별 사용 분포와 자주 쓴 앱을 확인합니다</value>
+  </data>
+  <data name="WidgetBarsPreviewAlt" xml:space="preserve">
+    <value>FluentTime 화면 개요(막대형) 위젯 미리 보기</value>
+  </data>
+  <data name="WidgetTrendsDisplayName" xml:space="preserve">
+    <value>추세 및 활동</value>
+  </data>
+  <data name="WidgetTrendsDescription" xml:space="preserve">
+    <value>최근 7일 일평균 추이, 전주 대비 변화 및 28일 활동 히트맵을 확인합니다</value>
+  </data>
+  <data name="WidgetTrendsPreviewAlt" xml:space="preserve">
+    <value>FluentTime 추세 및 활동 위젯 미리 보기</value>
+  </data>
+  <data name="WidgetInputDisplayName" xml:space="preserve">
+    <value>키보드 및 마우스</value>
+  </data>
+  <data name="WidgetInputDescription" xml:space="preserve">
+    <value>오늘의 키 입력, 클릭 수, 마우스 이동 거리, 키 히트맵 및 주요 단축키를 확인합니다</value>
+  </data>
+  <data name="WidgetInputPreviewAlt" xml:space="preserve">
+    <value>FluentTime 키보드 및 마우스 위젯 미리 보기</value>
+  </data>
 </root>

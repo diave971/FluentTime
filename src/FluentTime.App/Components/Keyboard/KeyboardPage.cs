@@ -44,7 +44,7 @@ internal sealed record KeyboardPageProps(
     int RouteNonce = 0,
     int RefreshEpoch = 0);
 
-internal sealed class KeyboardPage : Component<KeyboardPageProps>
+internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
 {
     private (int DataVersion, bool IsDark, string Mode, string? Anchor, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
 
@@ -653,6 +653,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 selectedVk,
                 vk => setSelectedVk(selectedVk == vk ? null : vk),
                 () => setSelectedVk(null),
+                Props.IsDark,
                 isJisLayout,
                 showNavCluster,
                 showNumpad,
@@ -670,15 +671,13 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             bodyChildren.Add(TwoColumnOrStack(mouseCard, appInputsCard, isWide, "kb-bot-row"));
         }
 
-        return ScrollViewer(
+        return PageChrome.VerticalScroll(
             PageChrome.PageLayout(
                 pageInset,
                 headerBar,
                 isReady: period is not null || !string.IsNullOrWhiteSpace(errorText),
                 bodyChildren)
-        )
-        .Landmark(AutomationLandmarkType.Main)
-        .Set(PageChrome.ConfigureVerticalScroll);
+        );
     }
 
     /// <summary>
@@ -1338,19 +1337,19 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
         }
     }
 
-    private Element RenderKeyboardHeatmapCard(
+    private static Element RenderKeyboardHeatmapCard(
         KeyboardPeriodDto period,
         IReadOnlyDictionary<int, KeyHeatDto> keyMap,
         int? selectedVk,
         Action<int> onToggleKey,
         Action onClearSelection,
+        bool isDark,
         bool isJisLayout,
         bool showNavCluster,
         bool showNumpad,
         bool isHighContrast,
         bool reduceMotion)
     {
-        var isDark = Props.IsDark;
         var baseCapBg = FluentThemeResources.TryGetBrush(FluentThemeResources.KeyCapBackgroundKey, isDark, isHighContrast);
         var baseCapStroke = FluentThemeResources.TryGetBrush(FluentThemeResources.KeyCapStrokeKey, isDark, isHighContrast);
         var selectedCapStroke = isHighContrast
@@ -1671,19 +1670,26 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 ).VAlign(VerticalAlignment.Center).Grid(column: 0),
                 Button(L10n.T("清除选中"), onClearSelection)
                     .SubtleButton()
+                    .MinHeight(28)
                     .Padding(10, 4, 10, 4)
+                    .VAlign(VerticalAlignment.Center)
                     .AutomationName(L10n.T("清除选中的键位"))
                     .Grid(column: 1)
             ) with
             {
                 ColumnSpacing = 12
-            });
+            })
+            .VAlign(VerticalAlignment.Center);
         }
         else if (period.Keys.Count > 0)
         {
             var topChips = new List<Element>
             {
-                Caption(L10n.T("高频键位")).Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center).WithKey("top-k-lbl")
+                Caption(L10n.T("高频键位"))
+                    .Foreground(Theme.SecondaryText)
+                    .VAlign(VerticalAlignment.Center)
+                    .Flex(shrink: 0, minWidth: 0)
+                    .WithKey("top-k-lbl")
             };
             foreach (var k in period.Keys.Take(6))
             {
@@ -1694,26 +1700,37 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                     Button((string)null!, () => onToggleKey(capturedVk))
                     .SubtleButton()
                     .Foreground(Theme.PrimaryText)
+                    .MinHeight(28)
                     .Padding(8, 4, 8, 4)
                     .CornerRadius(4)
+                    .Flex(shrink: 0, minWidth: 0)
                     .AutomationName(L10n.F("定位高频键 {0}，{1} 次", chipLabel, chipCount))
                     .Set(nativeBtn => SyncNativeTopChip(nativeBtn, chipLabel, chipCount, secondaryTextBrush))
                     .OnUnmount(DetachNativeTopChip)
                     .WithKey($"top-k-{k.Vk}"));
             }
 
-            footerStrip = FlexRow(topChips.ToArray()) with
+            footerStrip = (FlexRow(topChips.ToArray()) with
             {
                 Wrap = FlexWrap.Wrap,
                 ColumnGap = 6,
                 RowGap = 4,
                 AlignItems = FlexAlign.Center
-            };
+            })
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Center);
         }
         else
         {
-            footerStrip = Caption(L10n.T("当前周期尚无按键热力图记录。")).Foreground(Theme.SecondaryText);
+            footerStrip = Caption(L10n.T("当前周期尚无按键热力图记录。"))
+                .Foreground(Theme.SecondaryText)
+                .VAlign(VerticalAlignment.Center);
         }
+
+        // 统一锁定底部摘要条最低高度 32px，消除选中/取消选中切换时 4px 纵向高度差
+        var stableFooterSlot = Border(footerStrip)
+            .MinHeight(32)
+            .HAlign(HorizontalAlignment.Stretch);
 
         var privacyFoot = HStack(6,
             FluentSystemIcons.Glyph(FluentSystemIcons.Shield, size: 13, foreground: Theme.TertiaryText),
@@ -1725,7 +1742,7 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             VStack(16,
                 header,
                 keyboardBoard,
-                footerStrip,
+                stableFooterSlot,
                 privacyFoot));
     }
 
@@ -2109,7 +2126,6 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
                 Button(rowContent, () => onOpenAppDetail(capturedId, period.Mode, period.Anchor))
                     .SubtleButton()
                     .Padding(8, 8, 8, 8)
-                    .Margin(-8, 0, -8, 0)
                     .MinHeight(52)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
@@ -2122,8 +2138,9 @@ internal sealed class KeyboardPage : Component<KeyboardPageProps>
             Grid(
                 columns: [GridSize.Star()],
                 rows: [GridSize.Auto, GridSize.Star()],
-                header.Margin(0, 0, 0, 12).Grid(row: 0),
-                VStack(2, rows.ToArray()).VAlign(VerticalAlignment.Top).Grid(row: 1)))
+                header.Margin(8, 0, 8, 12).Grid(row: 0),
+                VStack(2, rows.ToArray()).VAlign(VerticalAlignment.Top).Grid(row: 1)),
+            new Thickness(12, 20, 12, 20))
             .VAlign(VerticalAlignment.Stretch);
     }
 

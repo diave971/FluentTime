@@ -13,7 +13,8 @@ internal abstract record AppRoute
     public sealed record Screen(
         string Mode = "day",
         string? Anchor = null,
-        string? SearchQuery = null) : AppRoute;
+        string? SearchQuery = null,
+        bool GroupByCategory = false) : AppRoute;
 
     public sealed record AppDetail(
         long AppId,
