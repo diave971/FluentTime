@@ -98,12 +98,12 @@ fn main() {
 fn run() -> i32 {
     let elevated = security::is_elevated();
     // 单实例：主线程一直持有这个 Mutex，`--quit` 靠它等待进程退出。
-    // 提权运行时附带 Medium 完整性标签，保证标准权限的 `--quit` / 安装程序也能等待它退出。
-    let mutex_sa = if elevated {
-        security::SecurityAttrs::current_user_medium()
-    } else {
-        None
-    };
+    // 全权限级统一挂载仅允许 SYSTEM / Administrators / 当前用户访问的安全描述符；
+    // 提权时附加 Medium 完整性标签，确保标准权限的 `--quit` / 安装程序也能等待它退出。
+    let mutex_sa = security::SecurityAttrs::for_current_process();
+    if mutex_sa.is_none() {
+        fluenttime_core::log_warn!("构造单实例互斥锁安全描述符失败，将回落到默认安全属性");
+    }
     let mname = wide(fluenttime_core::paths::instance_name(client::MUTEX_NAME));
     let mutex = win::OwnedHandle(unsafe {
         CreateMutexW(
@@ -429,5 +429,66 @@ mod tests {
             span_count, 1,
             "WM_CLOSE 退出前应把内存中未落盘的前台区间写入数据库"
         );
+    }
+
+    #[test]
+    fn daemon_single_writer_clear_all_data_and_home_intro_requests() {
+        use fluenttime_core::ipc::{Request, Response};
+
+        let hwnd = create_window().expect("应能创建测试隐藏窗口");
+        let db = Db::open_in_memory().expect("内存数据库");
+        let app_id = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: r"C:\Test\secret.exe".into(),
+                    exe_name: "secret.exe".into(),
+                    display_name: Some("Secret".into()),
+                    icon: None,
+                },
+                100,
+            )
+            .unwrap();
+        let mut daemon = Daemon::new(
+            hwnd,
+            db,
+            Config::default(),
+            std::path::PathBuf::from("test-config.toml"),
+        );
+        daemon.apps.insert(r"c:\test\secret.exe".into(), app_id);
+        daemon.rec.set_foreground(Some(app_id), 100);
+        daemon.rec.set_foreground(None, 160);
+        daemon.flush(160, 160);
+
+        let (resp, quit) = daemon.handle_request(Request::SetHomeIntro { dismissed: true });
+        assert_eq!(resp, Response::Ok);
+        assert!(!quit);
+        assert_eq!(
+            daemon
+                .db
+                .meta_get(fluenttime_core::export::META_HOME_INTRO_DISMISSED)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let (resp, quit) = daemon.handle_request(Request::ClearAllData);
+        assert_eq!(resp, Response::Ok);
+        assert!(!quit);
+        let spans: i64 = daemon
+            .db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM focus_span", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(spans, 0, "ClearAllData 应清空所有数据表");
+        // home_intro_dismissed 属于 KEPT_META_KEYS，应保留
+        assert_eq!(
+            daemon
+                .db
+                .meta_get(fluenttime_core::export::META_HOME_INTRO_DISMISSED)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        unsafe { DestroyWindow(hwnd) };
     }
 }

@@ -184,6 +184,23 @@ fn ffi_mvp_end_to_end_offline() {
     assert!(h.top_apps[0].icon_path.is_some());
     assert_eq!(h.input.keys, 1200);
     assert_eq!(h.input.clicks, 205);
+    assert!(!h.week_total_text.is_empty());
+    assert!(!h.week_avg_text.is_empty());
+    assert!(h.week_peak_text.is_some());
+    assert_eq!(h.delta_compact_text, None);
+
+    // 验证原始 JSON 契约键名严格一致
+    let home_raw: FfiEnvelope<serde_json::Value> =
+        invoke_json("home.summary.get", r#"{"day":"2026-12-20"}"#);
+    let hv_json = home_raw.data.unwrap();
+    for key in [
+        "week_total_text",
+        "week_avg_text",
+        "week_peak_text",
+        "delta_compact_text",
+    ] {
+        assert!(hv_json.get(key).is_some(), "HomeSummaryDto 缺少字段 {key}");
+    }
 
     // 1.1 widget.summary.get C-ABI 端到端链路校验（默认区域 + day_offset + 全 6 语扩展字段）
     let widget_default: FfiEnvelope<WidgetSummaryDto> = invoke_json("widget.summary.get", "{}");
@@ -249,7 +266,18 @@ fn ffi_mvp_end_to_end_offline() {
         r#"{"mode":"day","anchor":"2026-12-20"}"#,
     );
     assert!(day_p.ok);
-    assert_eq!(day_p.data.as_ref().unwrap().day_timeline.len(), 2);
+    let day_pd = day_p.data.as_ref().unwrap();
+    assert_eq!(day_pd.day_timeline.len(), 2);
+    assert!(!day_pd.prev_duration_text.is_empty());
+
+    let screen_raw: FfiEnvelope<serde_json::Value> = invoke_json(
+        "screen.period.get",
+        r#"{"mode":"day","anchor":"2026-12-20"}"#,
+    );
+    assert!(
+        screen_raw.data.unwrap().get("prev_duration_text").is_some(),
+        "ScreenPeriodDto 缺少字段 prev_duration_text"
+    );
 
     let week_p: FfiEnvelope<ScreenPeriodDto> = invoke_json(
         "screen.period.get",
@@ -273,6 +301,10 @@ fn ffi_mvp_end_to_end_offline() {
     );
     assert!(detail.ok);
     let d = detail.data.unwrap();
+    assert_eq!(d.anchor, "2026-12-20");
+    assert!(!d.range_label.is_empty());
+    assert_eq!(d.day_start_hour, 4);
+    assert_eq!(d.day_start_minute, 0);
     assert_eq!(d.total_secs, 120 * 60);
     assert_eq!(d.category, "开发");
     assert!(
@@ -284,6 +316,21 @@ fn ffi_mvp_end_to_end_offline() {
     assert_eq!(d.hourly_secs.len(), 24);
     assert_eq!(d.hourly_secs[9], 3600);
     assert_eq!(d.hourly_secs[10], 3600);
+
+    let detail_raw: FfiEnvelope<serde_json::Value> = invoke_json(
+        "screen.app_detail.get",
+        &format!(r#"{{"app_id":{code_id},"mode":"day","anchor":"2026-12-20"}}"#),
+    );
+    let dv_json = detail_raw.data.unwrap();
+    for key in [
+        "anchor",
+        "range_label",
+        "can_go_next",
+        "day_start_hour",
+        "day_start_minute",
+    ] {
+        assert!(dv_json.get(key).is_some(), "AppDetailDto 缺少字段 {key}");
+    }
 
     // 3.2 就地管理新命令：分类 / 每日限额 / 一键排除 / 快捷开关 / 周期报告
     let cat_res: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
@@ -328,6 +375,18 @@ fn ffi_mvp_end_to_end_offline() {
         r#"{"exe_name":"msedge.exe","excluded":true}"#,
     );
     assert!(tog_res.ok && tog_res.data.unwrap().saved);
+
+    // UX-03：被排除应用的单应用详情仍保留历史 focus_span，仅 period_share 为 0.0
+    let edge_id = h.top_apps[1].app_id;
+    let excl_detail: FfiEnvelope<AppDetailDto> = invoke_json(
+        "screen.app_detail.get",
+        &format!(r#"{{"app_id":{edge_id},"mode":"day","anchor":"2026-12-20"}}"#),
+    );
+    let ed = excl_detail.data.unwrap();
+    assert!(ed.excluded);
+    assert_eq!(ed.total_secs, 50 * 60);
+    assert_eq!(ed.period_share, 0.0);
+
     let tog_back: FfiEnvelope<SettingsSaveResultDto> = invoke_json(
         "settings.toggle_app_rule",
         r#"{"exe_name":"msedge.exe","excluded":false}"#,
@@ -511,20 +570,76 @@ fn ffi_mvp_end_to_end_offline() {
             .unix_timestamp();
         db.write_batch(&FlushBatch {
             key_hours: vec![
-                KeyHourCount { hour_ts: h10, vk: 0xF3, count: 12 },
-                KeyHourCount { hour_ts: h10, vk: 0xF4, count: 18 },
-                KeyHourCount { hour_ts: h10, vk: 0xF0, count: 25 },
-                KeyHourCount { hour_ts: h10, vk: 0x14, count: 5 },
-                KeyHourCount { hour_ts: h10, vk: 0xF1, count: 4 },
-                KeyHourCount { hour_ts: h10, vk: 0xF2, count: 9 },
-                KeyHourCount { hour_ts: h10, vk: 0xF5, count: 2 },
-                KeyHourCount { hour_ts: h10, vk: 0xC0, count: 11 },
-                KeyHourCount { hour_ts: h10, vk: 0xDE, count: 8 },
-                KeyHourCount { hour_ts: h10, vk: 0xDC, count: 7 },
-                KeyHourCount { hour_ts: h10, vk: 0xBA, count: 6 },
-                KeyHourCount { hour_ts: h10, vk: 0xBB, count: 5 },
-                KeyHourCount { hour_ts: h10, vk: 0xE2, count: 4 },
-                KeyHourCount { hour_ts: h10, vk: 0x15, count: 33 },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xF3,
+                    count: 12,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xF4,
+                    count: 18,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xF0,
+                    count: 25,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0x14,
+                    count: 5,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xF1,
+                    count: 4,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xF2,
+                    count: 9,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xF5,
+                    count: 2,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xC0,
+                    count: 11,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xDE,
+                    count: 8,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xDC,
+                    count: 7,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xBA,
+                    count: 6,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xBB,
+                    count: 5,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0xE2,
+                    count: 4,
+                },
+                KeyHourCount {
+                    hour_ts: h10,
+                    vk: 0x15,
+                    count: 33,
+                },
             ],
             ..Default::default()
         })
@@ -542,11 +657,23 @@ fn ffi_mvp_end_to_end_offline() {
     );
     let kj = kb_jis.data.unwrap();
     assert_eq!(kj.keyboard_layout, "jis109");
-    assert!(kj.keys.iter().any(|k| k.vk == 0xF3 && k.count == 30 && k.label == "半角/全角"));
+    assert!(
+        kj.keys
+            .iter()
+            .any(|k| k.vk == 0xF3 && k.count == 30 && k.label == "半角/全角")
+    );
     assert!(!kj.keys.iter().any(|k| k.vk == 0xF4));
-    assert!(kj.keys.iter().any(|k| k.vk == 0x14 && k.count == 30 && k.label == "Caps Lock / 英数"));
+    assert!(
+        kj.keys
+            .iter()
+            .any(|k| k.vk == 0x14 && k.count == 30 && k.label == "Caps Lock / 英数")
+    );
     assert!(!kj.keys.iter().any(|k| k.vk == 0xF0));
-    assert!(kj.keys.iter().any(|k| k.vk == 0xF2 && k.count == 15 && k.label == "ひらがな"));
+    assert!(
+        kj.keys
+            .iter()
+            .any(|k| k.vk == 0xF2 && k.count == 15 && k.label == "ひらがな")
+    );
     assert!(!kj.keys.iter().any(|k| k.vk == 0xF1 || k.vk == 0xF5));
     assert!(kj.keys.iter().any(|k| k.vk == 0xC0 && k.label == "@"));
     assert!(kj.keys.iter().any(|k| k.vk == 0xDE && k.label == "^"));
@@ -566,7 +693,11 @@ fn ffi_mvp_end_to_end_offline() {
         r#"{"mode":"day","anchor":"2026-12-20"}"#,
     );
     let kk = kb_ko.data.unwrap();
-    assert!(kk.keys.iter().any(|k| k.vk == 0x15 && k.count == 33 && k.label == "한/영"));
+    assert!(
+        kk.keys
+            .iter()
+            .any(|k| k.vk == 0x15 && k.count == 33 && k.label == "한/영")
+    );
     assert!(kk.keys.iter().any(|k| k.vk == 0xC0 && k.label == "`"));
 
     // 还原为 tkl87 + zh-CN，不干扰后续断言

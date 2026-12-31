@@ -20,6 +20,7 @@ using FluentTime.App.Components.Charts;
 using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
 using FluentTime.App.Localization;
+using FluentTime.App.Navigation;
 using FluentTime.App.Platform;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
@@ -35,26 +36,47 @@ internal sealed record ReportsPageProps(
     Action<string> OnOpenDay,
     bool IsActive = true,
     int RouteNonce = 0,
-    int RefreshEpoch = 0);
+    int RefreshEpoch = 0,
+    Action<AppRoute.Reports>? OnLiveStateChanged = null,
+    Action<Action?>? OnRegisterScrollSaver = null);
 
 internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
 {
-    private (int DataVersion, bool IsDark, string Kind, string? Anchor, int RouteNonce, int RefreshEpoch) _lastRendered;
+    private (int DataVersion, bool IsDark, string Kind, string? Anchor, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
+    private volatile bool _isActive = true;
 
     protected override bool ShouldUpdate(ReportsPageProps? oldProps, ReportsPageProps? newProps)
     {
+        _isActive = newProps?.IsActive ?? false;
         if (newProps is null || !newProps.IsActive) return false;
-        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Kind, newProps.Anchor, newProps.RouteNonce, newProps.RefreshEpoch);
+        return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Kind, newProps.Anchor, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
     }
     private readonly record struct ReportRouteKey(string Kind, string Anchor);
     private readonly record struct SavedReportState(string Kind, string? Anchor);
 
+    private static readonly Dictionary<ReportRouteKey, double> ScrollOffsetCache = new();
     private static readonly Dictionary<ReportRouteKey, SavedReportState> ReturnSnapshotCache = new();
 
     private static string[] GetReportKindLabels() =>
         [L10n.T("周报"), L10n.T("月报"), L10n.T("年度总结")];
 
-    internal static void ClearReturnSnapshots() => ReturnSnapshotCache.Clear();
+    internal static void ClearReturnSnapshots()
+    {
+        ReturnSnapshotCache.Clear();
+        ScrollOffsetCache.Clear();
+    }
+
+    private static ReportRouteKey MakeCacheKey(string kind, string? anchor) =>
+        new(kind, anchor ?? string.Empty);
+
+    private static void SaveScrollOffset(ReportRouteKey key, double offset)
+    {
+        if (ScrollOffsetCache.Count >= 32 && !ScrollOffsetCache.ContainsKey(key))
+        {
+            ScrollOffsetCache.Clear();
+        }
+        ScrollOffsetCache[key] = Math.Max(0.0, offset);
+    }
 
     private static void SaveReturnSnapshot(ReportRouteKey key, SavedReportState state)
     {
@@ -77,7 +99,8 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
 
     public override Element Render()
     {
-        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Kind, Props.Anchor, Props.RouteNonce, Props.RefreshEpoch);
+        _isActive = Props.IsActive;
+        _lastRendered = (Props.DataVersion, Props.IsDark, Props.Kind, Props.Anchor, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
 
         var routeKey = new ReportRouteKey(NormalizeKind(Props.Kind), Props.Anchor ?? string.Empty);
         var restoredStateRef = UseRef<SavedReportState?>(null);
@@ -106,6 +129,7 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
         var (exporting, setExporting) = UseState(false, threadSafe: true);
         var (exportNotice, setExportNotice) = UseState<string?>(null, threadSafe: true);
         var (refreshTick, setRefreshTick) = UseState(0);
+        var (scrollRestoreSeq, setScrollRestoreSeq) = UseState(0);
 
         var lastPropKindRef = UseRef(Props.Kind);
         var lastPropAnchorRef = UseRef(Props.Anchor);
@@ -114,6 +138,16 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
         var initialCacheFreshRef = UseRef(cachedReport is not null && cacheFresh);
         var loadedRequestRef = UseRef<(string Kind, string? Anchor)?>(
             cachedReport is not null ? (initialKind, initialAnchor) : null);
+        var loadedDataVersionRef = UseRef(Props.DataVersion);
+        var scrollViewerRef = UseRef<ScrollViewer?>(null);
+        var initialKey = MakeCacheKey(initialKind, initialAnchor);
+        var currentViewKeyRef = UseRef(initialKey);
+        var pendingRestoreRef = UseRef<(ReportRouteKey Key, double Offset)?>(
+            ScrollOffsetCache.TryGetValue(initialKey, out var cachedOffset) && cachedOffset > 0.5
+                ? (initialKey, cachedOffset)
+                : null);
+        var dataLoadedRef = UseRef(false);
+        var reportReadyRef = UseRef(false);
         var cardRef = UseRef<Border?>(null);
         var cardActionsRef = UseRef<Border?>(null);
         var exportBusyRef = UseRef(false);
@@ -122,13 +156,32 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
         var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
         var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
 
+        currentViewKeyRef.Current = MakeCacheKey(kind, anchor);
+        dataLoadedRef.Current = report is not null;
+        if (Props.IsActive)
+        {
+            Props.OnLiveStateChanged?.Invoke(new AppRoute.Reports(kind, anchor));
+        }
+
         UseEffect(() =>
         {
             mountedRef.Current = true;
-            return () => { mountedRef.Current = false; };
+            void SaveCurrentScroll()
+            {
+                if (scrollViewerRef.Current is { } sv)
+                {
+                    SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
+                }
+            }
+            Props.OnRegisterScrollSaver?.Invoke(SaveCurrentScroll);
+            return () =>
+            {
+                mountedRef.Current = false;
+                Props.OnRegisterScrollSaver?.Invoke(null);
+            };
         });
 
-        // 外部路由状态变化时同步本地 kind / anchor
+        // 外部路由状态变化时同步本地 kind / anchor（支持保活页二次返回恢复状态与滚动偏移）
         UseEffect(() =>
         {
             var routeForced = Props.RouteNonce != lastRouteNonceRef.Current;
@@ -137,23 +190,48 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
                 lastRouteNonceRef.Current = Props.RouteNonce;
             }
 
+            var nextKind = kind;
+            var nextAnchor = anchor;
+
             if (routeForced || !string.Equals(Props.Kind, lastPropKindRef.Current, StringComparison.Ordinal))
             {
                 lastPropKindRef.Current = Props.Kind;
-                var normalized = NormalizeKind(Props.Kind);
-                if (!string.Equals(normalized, kind, StringComparison.Ordinal))
+                nextKind = NormalizeKind(Props.Kind);
+                if (!string.Equals(nextKind, kind, StringComparison.Ordinal))
                 {
-                    setKind(normalized);
+                    setKind(nextKind);
                 }
             }
 
             if (routeForced || !string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
             {
                 lastPropAnchorRef.Current = Props.Anchor;
-                if (!string.Equals(Props.Anchor, anchor, StringComparison.Ordinal))
+                nextAnchor = Props.Anchor;
+                if (!string.Equals(nextAnchor, anchor, StringComparison.Ordinal))
                 {
-                    setAnchor(Props.Anchor);
+                    setAnchor(nextAnchor);
                 }
+            }
+
+            if (routeForced)
+            {
+                if (loadedRequestRef.Current is not { } loaded
+                    || !string.Equals(loaded.Kind, nextKind, StringComparison.Ordinal)
+                    || !string.Equals(loaded.Anchor, nextAnchor, StringComparison.Ordinal))
+                {
+                    var cachedTarget = PageDataCache.TryGetReport(nextKind, nextAnchor);
+                    if (cachedTarget is not null)
+                    {
+                        loadedRequestRef.Current = (nextKind, nextAnchor);
+                        setReport(cachedTarget);
+                        setLoading(false);
+                    }
+                }
+
+                var targetKey = MakeCacheKey(nextKind, nextAnchor);
+                var targetOffset = ScrollOffsetCache.TryGetValue(targetKey, out var savedOffset) ? savedOffset : 0.0;
+                pendingRestoreRef.Current = (targetKey, targetOffset);
+                setScrollRestoreSeq(scrollRestoreSeq + 1);
             }
         }, Props.Kind, Props.Anchor ?? string.Empty, Props.RouteNonce);
 
@@ -193,6 +271,7 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
 
             var reqKind = kind;
             var reqAnchor = anchor;
+            var reqDataVersion = Props.DataVersion;
 
             _ = Task.Run(async () =>
             {
@@ -206,12 +285,14 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
                         if (res.IsOk && res.Data is not null)
                         {
                             loadedRequestRef.Current = (reqKind, reqAnchor);
+                            loadedDataVersionRef.Current = reqDataVersion;
                             PageDataCache.SetReport(reqKind, reqAnchor, res.Data);
                             setReport(res.Data);
                             setErrorText(null);
                         }
                         else
                         {
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setErrorText(res.ErrorMessage ?? L10n.T("无法生成周期报告"));
                         }
                         setLoading(false);
@@ -224,6 +305,7 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
                     {
                         Dispatch(() =>
                         {
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setErrorText(ex.Message);
                             setLoading(false);
                         });
@@ -238,6 +320,50 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
                 cts.Dispose();
             };
         }, kind, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
+
+        var routeSynced = Props.RouteNonce == lastRouteNonceRef.Current;
+        var reportMatchesCurrent = report is not null
+            && loadedRequestRef.Current is { } loadedCur
+            && string.Equals(loadedCur.Kind, kind, StringComparison.Ordinal)
+            && string.Equals(loadedCur.Anchor ?? string.Empty, anchor ?? string.Empty, StringComparison.Ordinal);
+        var reportReadyForScroll = routeSynced && reportMatchesCurrent && loadedDataVersionRef.Current == Props.DataVersion;
+        reportReadyRef.Current = reportReadyForScroll;
+
+        UseEffect(() =>
+        {
+            var cancelled = false;
+            if (Props.IsActive
+                && reportReadyForScroll
+                && pendingRestoreRef.Current is { } pending
+                && pending.Key == currentViewKeyRef.Current)
+            {
+                var targetKey = pending.Key;
+                var targetOffset = pending.Offset;
+                var dispatcher = DispatcherQueue.GetForCurrentThread();
+                void ApplyScroll()
+                {
+                    if (cancelled || currentViewKeyRef.Current != targetKey) return;
+                    if (scrollViewerRef.Current is { } sv)
+                    {
+                        sv.UpdateLayout();
+                        var clamped = Math.Clamp(targetOffset, 0.0, sv.ScrollableHeight);
+                        if (Math.Abs(sv.VerticalOffset - clamped) > 1.0)
+                        {
+                            sv.ChangeView(null, clamped, null, disableAnimation: true);
+                        }
+                    }
+                    if (pendingRestoreRef.Current is { } cur && cur.Key == targetKey)
+                    {
+                        pendingRestoreRef.Current = null;
+                    }
+                }
+
+                if (dispatcher is not null) dispatcher.TryEnqueue(DispatcherQueuePriority.Low, ApplyScroll);
+                else ApplyScroll();
+            }
+
+            return () => { cancelled = true; };
+        }, Props.IsActive, reportReadyForScroll, scrollRestoreSeq, kind, anchor ?? string.Empty);
 
         var pageInset = PageChrome.PageInset(isWide, isMedium);
         var kindIndex = kind switch
@@ -304,12 +430,20 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
 
         void OpenAppDetail(long appId, string detailMode, string? detailAnchor)
         {
+            if (scrollViewerRef.Current is { } sv)
+            {
+                SaveScrollOffset(MakeCacheKey(kind, anchor), sv.VerticalOffset);
+            }
             SaveReturnSnapshot(routeKey, new SavedReportState(kind, anchor));
             Props.OnOpenAppDetail(appId, detailMode, detailAnchor);
         }
 
         void OpenDay(string dayKey)
         {
+            if (scrollViewerRef.Current is { } sv)
+            {
+                SaveScrollOffset(MakeCacheKey(kind, anchor), sv.VerticalOffset);
+            }
             SaveReturnSnapshot(routeKey, new SavedReportState(kind, anchor));
             Props.OnOpenDay(dayKey);
         }
@@ -520,8 +654,18 @@ internal sealed class ReportsPage : ResponsiveComponent<ReportsPageProps>
                 pageInset,
                 headerSection,
                 isReady: report is not null || !string.IsNullOrWhiteSpace(errorText),
-                bodyChildren)
-        );
+                bodyChildren,
+                skipEntrance: pendingRestoreRef.Current is { Offset: > 0.5 })
+        )
+        .ViewChanged(_ =>
+        {
+            if (!_isActive || !dataLoadedRef.Current || !reportReadyRef.Current || pendingRestoreRef.Current is not null) return;
+            if (scrollViewerRef.Current is { } sv)
+            {
+                SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
+            }
+        })
+        .Set(sv => scrollViewerRef.Current = sv);
     }
 
     private Element RenderExportableReportCard(

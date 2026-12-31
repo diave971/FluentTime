@@ -24,10 +24,10 @@ internal static partial class SingleInstanceGuard
     private static Window? _primaryWindow;
     private static DispatcherQueue? _primaryDispatcher;
     private static bool _hasActivated;
-    private static Action<string>? _pageRouteHandler;
+    private static Action<string, bool>? _pageRouteHandler;
     private static string? _pendingPageRoute;
 
-    internal static void SetPageRouteHandler(Action<string>? handler)
+    internal static void SetPageRouteHandler(Action<string, bool>? handler)
     {
         string? pending = null;
         lock (Gate)
@@ -42,7 +42,7 @@ internal static partial class SingleInstanceGuard
 
         if (pending is not null)
         {
-            try { handler!(pending); } catch { }
+            try { handler!(pending, true); } catch { }
         }
     }
 
@@ -111,7 +111,7 @@ internal static partial class SingleInstanceGuard
                 {
                     if (TryParseOpenPage(arg, out var page))
                     {
-                        DispatchRoute(page);
+                        DispatchRoute(page, isColdStart: true);
                         break;
                     }
                 }
@@ -121,7 +121,7 @@ internal static partial class SingleInstanceGuard
                     var initialArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
                     if (TryExtractRoute(initialArgs, out var coldRoute))
                     {
-                        DispatchRoute(coldRoute);
+                        DispatchRoute(coldRoute, isColdStart: true);
                     }
                 }
                 catch { }
@@ -230,7 +230,7 @@ internal static partial class SingleInstanceGuard
 
         if (TryExtractRoute(e, out var route))
         {
-            DispatchRoute(route);
+            DispatchRoute(route, isColdStart: false);
         }
 
         Window? window;
@@ -352,9 +352,9 @@ internal static partial class SingleInstanceGuard
         return tokens;
     }
 
-    private static void DispatchRoute(string page)
+    private static void DispatchRoute(string page, bool isColdStart)
     {
-        Action<string>? handler;
+        Action<string, bool>? handler;
         DispatcherQueue? dispatcher;
         lock (Gate)
         {
@@ -373,14 +373,14 @@ internal static partial class SingleInstanceGuard
             {
                 _ = dispatcher.TryEnqueue(() =>
                 {
-                    try { handler(page); } catch { }
+                    try { handler(page, isColdStart); } catch { }
                 });
             }
             catch { }
             return;
         }
 
-        try { handler(page); } catch { }
+        try { handler(page, isColdStart); } catch { }
     }
 
     private static void BringToFront(Window window)

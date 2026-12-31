@@ -347,3 +347,315 @@ fn same_app_windows_and_simultaneous_switches_never_double_count() {
     r.prepare_flush(60, 60);
     assert_eq!(r.pending().focus, vec![focus(1, 0, 40), focus(3, 40, 60)]);
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0
+    }
+
+    fn range(&mut self, bound: u64) -> u64 {
+        (self.next_u64() >> 16) % bound
+    }
+}
+
+fn sum_focus_by_app(spans: &[FocusSpan]) -> std::collections::BTreeMap<AppId, i64> {
+    let mut map = std::collections::BTreeMap::new();
+    for s in spans {
+        *map.entry(s.app_id).or_insert(0) += s.end_ts - s.start_ts;
+    }
+    map
+}
+
+fn assert_focus_invariants(flushed: &[FocusSpan], live: &[FocusSpan], t0: i64, now: i64) {
+    let mut all = Vec::with_capacity(flushed.len() + live.len());
+    all.extend_from_slice(flushed);
+    all.extend_from_slice(live);
+    all.sort_by_key(|s| (s.start_ts, s.end_ts));
+
+    let mut total_secs = 0i64;
+    let mut prev_end = t0;
+    for s in &all {
+        assert!(
+            s.start_ts < s.end_ts,
+            "非法空或倒置 focus_span: {s:?} (now={now})"
+        );
+        assert!(
+            s.start_ts >= t0 && s.end_ts <= now,
+            "focus_span 超出时间边界 [{t0}, {now}]: {s:?}"
+        );
+        assert!(
+            s.start_ts >= prev_end,
+            "检测到重叠 focus_span: prev_end={prev_end}, cur={s:?}"
+        );
+        total_secs += s.end_ts - s.start_ts;
+        prev_end = s.end_ts;
+    }
+    assert!(
+        total_secs <= now - t0,
+        "总活跃时长 {total_secs} 不得超过经过总时间 {}",
+        now - t0
+    );
+}
+
+#[test]
+fn deterministic_lcg_state_machine_invariants_over_2500_steps() {
+    // 2026-12-20 03:50:00 +08:00，起点紧邻 04:00 逻辑日切换点，零外部时间库依赖。
+    let t0 = 1_797_709_800i64;
+
+    for seed in [
+        0x2026_1220_0001u64,
+        0xDEAD_BEEF_CAFE_0002,
+        0x9E37_79B9_7F4A_7C15,
+    ] {
+        let mut rng = Lcg(seed);
+        let mut r = Recorder::new(DayStart::new(4, 0));
+        let idle_secs = 300i64;
+        let mut now = t0;
+        let mut last_input = t0;
+        let mut flushed_focus: Vec<FocusSpan> = Vec::new();
+        let mut flushed_presence: Vec<PresenceSpan> = Vec::new();
+        let mut flushed_keys: i64 = 0;
+
+        let commit_point = |rec: &Recorder, last_inp: i64, cur: i64| -> i64 {
+            if !rec.is_recording() || rec.is_away() {
+                cur
+            } else {
+                rec.cut_at(last_inp, cur)
+            }
+        };
+
+        let do_flush = |rec: &mut Recorder,
+                        cut: i64,
+                        cur: i64,
+                        flushed_f: &mut Vec<FocusSpan>,
+                        flushed_p: &mut Vec<PresenceSpan>,
+                        flushed_k: &mut i64| {
+            // 落盘前快照：已落盘 + LiveDelta
+            let live_before = rec.live_delta(cur);
+            let mut before_all = flushed_f.clone();
+            before_all.extend_from_slice(&live_before.focus);
+            let before_by_app = sum_focus_by_app(&before_all);
+            let before_total: i64 = before_by_app.values().sum();
+            let before_keys =
+                *flushed_k + live_before.input.iter().map(|m| m.counts.keys).sum::<i64>();
+
+            rec.prepare_flush(cut, cur);
+            flushed_f.extend_from_slice(&rec.pending().focus);
+            flushed_p.extend_from_slice(&rec.pending().presence);
+            *flushed_k += rec
+                .pending()
+                .input
+                .iter()
+                .map(|m| m.counts.keys)
+                .sum::<i64>();
+            rec.clear_pending();
+
+            // 落盘后快照：已落盘 + LiveDelta 必须与落盘前严格守恒
+            let live_after = rec.live_delta(cur);
+            let mut after_all = flushed_f.clone();
+            after_all.extend_from_slice(&live_after.focus);
+            let after_by_app = sum_focus_by_app(&after_all);
+            let after_total: i64 = after_by_app.values().sum();
+            let after_keys =
+                *flushed_k + live_after.input.iter().map(|m| m.counts.keys).sum::<i64>();
+
+            assert_eq!(
+                before_total, after_total,
+                "seed={seed:#x} t={cur} 落盘前后总专注时长不守恒"
+            );
+            assert_eq!(
+                before_by_app, after_by_app,
+                "seed={seed:#x} t={cur} 落盘前后分应用时长不守恒"
+            );
+            assert_eq!(
+                before_keys, after_keys,
+                "seed={seed:#x} t={cur} 落盘前后按键总数不守恒"
+            );
+        };
+
+        for step in 0..2500 {
+            // 推进时间：覆盖 0 秒同时事件、常规秒级推进，以及偶发跨越逻辑日/空闲阈值的长间隔
+            let dt = match rng.range(100) {
+                0..=7 => 0,
+                8..=74 => 1 + rng.range(25) as i64,
+                75..=92 => 30 + rng.range(180) as i64,
+                _ => 300 + rng.range(1800) as i64,
+            };
+            let prev_now = now;
+            now += dt;
+
+            // 模拟现代待机静默间隙中断
+            if dt >= 900 && r.is_recording() && rng.range(2) == 0 {
+                r.interrupt(prev_now, now);
+            }
+
+            match rng.range(12) {
+                // 切窗（含排除应用 None 与多个应用 1..=4）
+                0 | 1 => {
+                    let app = match rng.range(5) {
+                        0 => None,
+                        n => Some(n as AppId),
+                    };
+                    r.set_foreground(app, now);
+                }
+                // 键盘 / 鼠标输入
+                2 | 3 => {
+                    last_input = now;
+                    r.note_input(now, idle_secs);
+                    let vk = 0x41 + (rng.range(26) as u8);
+                    let combo = (rng.range(5) == 0).then(|| rng.range(4) as usize);
+                    r.add_key(vk, combo, now, &TZ);
+                    r.add_click(Button::Left, now);
+                    r.add_scroll(1, now);
+                    r.add_mouse_mm(3.4, now);
+                }
+                // 媒体播放确认在场
+                4 => {
+                    r.confirm(now);
+                }
+                // 空闲检测
+                5 => {
+                    if r.is_recording() && !r.is_away() && now - last_input >= idle_secs {
+                        r.go_away(last_input, now);
+                    }
+                }
+                // 暂停 / 恢复
+                6 => {
+                    let next = !r.is_paused();
+                    r.set_paused(next, now);
+                    if next {
+                        do_flush(
+                            &mut r,
+                            now,
+                            now,
+                            &mut flushed_focus,
+                            &mut flushed_presence,
+                            &mut flushed_keys,
+                        );
+                    }
+                }
+                // 锁屏 / 解锁
+                7 => {
+                    let next = !r.is_locked();
+                    let cut = if next {
+                        commit_point(&r, last_input, now)
+                    } else {
+                        now
+                    };
+                    r.set_locked(next, cut);
+                    if next {
+                        do_flush(
+                            &mut r,
+                            now,
+                            now,
+                            &mut flushed_focus,
+                            &mut flushed_presence,
+                            &mut flushed_keys,
+                        );
+                    }
+                }
+                // 睡眠 / 唤醒
+                8 => {
+                    let next = !r.is_sleeping();
+                    let cut = if next {
+                        commit_point(&r, last_input, now)
+                    } else {
+                        now
+                    };
+                    r.set_sleeping(next, cut);
+                    if next {
+                        do_flush(
+                            &mut r,
+                            now,
+                            now,
+                            &mut flushed_focus,
+                            &mut flushed_presence,
+                            &mut flushed_keys,
+                        );
+                    }
+                }
+                // 显示器熄屏 / 亮屏
+                9 => {
+                    let off = rng.range(2) == 0;
+                    let cut = if off {
+                        commit_point(&r, last_input, now)
+                    } else {
+                        now
+                    };
+                    r.set_display_off(off, cut);
+                    if off {
+                        do_flush(
+                            &mut r,
+                            now,
+                            now,
+                            &mut flushed_focus,
+                            &mut flushed_presence,
+                            &mut flushed_keys,
+                        );
+                    }
+                }
+                // 定期落盘 + 守恒断言
+                10 => {
+                    let cut = commit_point(&r, last_input, now);
+                    do_flush(
+                        &mut r,
+                        cut,
+                        now,
+                        &mut flushed_focus,
+                        &mut flushed_presence,
+                        &mut flushed_keys,
+                    );
+                }
+                // 跨逻辑日 / 动态切换 day_start 与时区失效
+                _ => {
+                    if step % 2 == 0 {
+                        let hour = (rng.range(6)) as u8;
+                        r.set_day_start(DayStart::new(hour, 0));
+                    } else {
+                        r.invalidate_time();
+                    }
+                }
+            }
+
+            // 每步检查无重叠与总活跃时长不越界
+            let live = r.live_delta(now);
+            assert_focus_invariants(&flushed_focus, &live.focus, t0, now);
+        }
+
+        // 收尾：停录并落盘，验证已落盘 focus 总时长 <= Active presence 总时长 <= 经过总时间
+        let final_cut = commit_point(&r, last_input, now);
+        r.set_sleeping(true, final_cut);
+        do_flush(
+            &mut r,
+            now,
+            now,
+            &mut flushed_focus,
+            &mut flushed_presence,
+            &mut flushed_keys,
+        );
+        assert!(r.live_delta(now).focus.is_empty());
+        assert_focus_invariants(&flushed_focus, &[], t0, now);
+        let focus_total: i64 = flushed_focus.iter().map(|s| s.end_ts - s.start_ts).sum();
+        let active_total: i64 = flushed_presence
+            .iter()
+            .filter(|p| p.state == PresenceState::Active)
+            .map(|p| p.end_ts - p.start_ts)
+            .sum();
+        assert!(
+            focus_total <= active_total && active_total <= now - t0,
+            "seed={seed:#x}: focus_total={focus_total}, active_total={active_total}, elapsed={}",
+            now - t0
+        );
+        assert!(
+            now - t0 > 86_400,
+            "随机事件流应跨越超过 1 个逻辑日，实际跨度 {} 秒",
+            now - t0
+        );
+    }
+}

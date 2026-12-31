@@ -113,6 +113,10 @@ public sealed class HomeSummaryDto
     [JsonPropertyName("mouse_convert_text")] public string MouseConvertText { get; set; } = string.Empty;
     [JsonPropertyName("top_apps")] public List<AppUsageRowDto> TopApps { get; set; } = [];
     [JsonPropertyName("week_days")] public List<DayBarDto> WeekDays { get; set; } = [];
+    [JsonPropertyName("week_total_text")] public string WeekTotalText { get; set; } = string.Empty;
+    [JsonPropertyName("week_avg_text")] public string WeekAvgText { get; set; } = string.Empty;
+    [JsonPropertyName("week_peak_text")] public string? WeekPeakText { get; set; }
+    [JsonPropertyName("delta_compact_text")] public string? DeltaCompactText { get; set; }
     [JsonPropertyName("last_week_same_day")] public HomeEchoBackDto? LastWeekSameDay { get; set; }
     [JsonPropertyName("sedentary_enabled")] public bool SedentaryEnabled { get; set; }
     [JsonPropertyName("sedentary_minutes")] public uint SedentaryMinutes { get; set; } = 50;
@@ -168,6 +172,7 @@ public sealed class ScreenPeriodDto
     [JsonPropertyName("daily_avg_secs")] public long DailyAvgSecs { get; set; }
     [JsonPropertyName("daily_avg_text")] public string DailyAvgText { get; set; } = string.Empty;
     [JsonPropertyName("prev_secs")] public long PrevSecs { get; set; }
+    [JsonPropertyName("prev_duration_text")] public string PrevDurationText { get; set; } = string.Empty;
     [JsonPropertyName("delta_secs")] public long DeltaSecs { get; set; }
     [JsonPropertyName("delta_text")] public string? DeltaText { get; set; }
     [JsonPropertyName("day_start_hour")] public byte DayStartHour { get; set; }
@@ -181,6 +186,11 @@ public sealed class ScreenPeriodDto
 public sealed class AppDetailDto
 {
     [JsonPropertyName("app_id")] public long AppId { get; set; }
+    [JsonPropertyName("anchor")] public string Anchor { get; set; } = string.Empty;
+    [JsonPropertyName("range_label")] public string RangeLabel { get; set; } = string.Empty;
+    [JsonPropertyName("can_go_next")] public bool CanGoNext { get; set; }
+    [JsonPropertyName("day_start_hour")] public byte DayStartHour { get; set; } = 4;
+    [JsonPropertyName("day_start_minute")] public byte DayStartMinute { get; set; }
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("exe_name")] public string ExeName { get; set; } = string.Empty;
     [JsonPropertyName("exe_path")] public string ExePath { get; set; } = string.Empty;

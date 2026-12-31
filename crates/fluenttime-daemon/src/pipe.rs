@@ -24,12 +24,14 @@ use crate::win::{OwnedHandle, wide};
 
 pub const INSTANCES: usize = 4;
 const BUF: u32 = 64 * 1024;
+const MAX_RETAINED_BUF: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum St {
     Connecting,
     ConnectedNow,
     Reading,
+    Draining,
     Writing,
     Broken,
 }
@@ -42,6 +44,7 @@ struct Instance {
     rbuf: Vec<u8>,
     chunk: [u8; 4096],
     wbuf: Vec<u8>,
+    wpos: usize,
 }
 
 pub struct PipeServer {
@@ -55,17 +58,10 @@ pub type Incoming = (usize, Result<Request, String>);
 impl PipeServer {
     pub fn start(name: &str) -> Option<PipeServer> {
         let wname = wide(name);
-        let sa = if crate::security::is_elevated() {
-            let sa = crate::security::SecurityAttrs::current_user_medium();
-            if sa.is_none() {
-                fluenttime_core::log_warn!(
-                    "构造跨完整性管道安全描述符失败，标准权限界面可能无法连接"
-                );
-            }
-            sa
-        } else {
-            None
-        };
+        let sa = crate::security::SecurityAttrs::for_current_process();
+        if sa.is_none() {
+            fluenttime_core::log_warn!("构造管道安全描述符失败，将回落到默认安全属性");
+        }
         let sa_ptr = sa.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
         let mut insts = Vec::with_capacity(INSTANCES);
         for i in 0..INSTANCES {
@@ -105,6 +101,7 @@ impl PipeServer {
                 rbuf: Vec::new(),
                 chunk: [0; 4096],
                 wbuf: Vec::new(),
+                wpos: 0,
             });
             inst.connect();
             insts.push(inst);
@@ -134,11 +131,28 @@ impl PipeServer {
     pub fn reply_blocking(&mut self, i: usize, line: String) {
         if let Some(inst) = self.insts.get_mut(i) {
             inst.write(line.into_bytes());
-            if inst.st == St::Writing {
-                unsafe {
-                    if WaitForSingleObject(inst.event.0, 1000) != WAIT_OBJECT_0 {
-                        CancelIoEx(inst.pipe.0, &inst.ov);
-                    }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while inst.st == St::Writing {
+                let left = deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis() as u32;
+                if left == 0 {
+                    unsafe { CancelIoEx(inst.pipe.0, &inst.ov) };
+                    break;
+                }
+                if unsafe { WaitForSingleObject(inst.event.0, left) } != WAIT_OBJECT_0 {
+                    unsafe { CancelIoEx(inst.pipe.0, &inst.ov) };
+                    break;
+                }
+                let Some(n) = inst.result() else {
+                    break;
+                };
+                inst.wpos = inst.wpos.saturating_add(n as usize);
+                if inst.wpos < inst.wbuf.len() {
+                    inst.write_next();
+                } else {
+                    inst.clear_wbuf();
+                    inst.st = St::Broken;
                 }
             }
         }
@@ -152,8 +166,24 @@ impl Instance {
         self.ov.hEvent = self.event.0;
     }
 
-    fn connect(&mut self) {
+    fn shrink_rbuf(&mut self) {
         self.rbuf.clear();
+        if self.rbuf.capacity() > MAX_RETAINED_BUF {
+            self.rbuf.shrink_to(MAX_RETAINED_BUF);
+        }
+    }
+
+    fn clear_wbuf(&mut self) {
+        self.wbuf.clear();
+        self.wpos = 0;
+        if self.wbuf.capacity() > MAX_RETAINED_BUF {
+            self.wbuf.shrink_to(MAX_RETAINED_BUF);
+        }
+    }
+
+    fn connect(&mut self) {
+        self.shrink_rbuf();
+        self.clear_wbuf();
         self.begin();
         let ok = unsafe { ConnectNamedPipe(self.pipe.0, &mut self.ov) } != 0;
         let err = unsafe { GetLastError() };
@@ -193,12 +223,23 @@ impl Instance {
 
     fn write(&mut self, data: Vec<u8>) {
         self.wbuf = data;
+        self.wpos = 0;
+        self.write_next();
+    }
+
+    fn write_next(&mut self) {
+        if self.wpos >= self.wbuf.len() {
+            self.clear_wbuf();
+            self.after_write_done();
+            return;
+        }
         self.begin();
+        let rest = &self.wbuf[self.wpos..];
         let ok = unsafe {
             WriteFile(
                 self.pipe.0,
-                self.wbuf.as_ptr(),
-                self.wbuf.len() as u32,
+                rest.as_ptr(),
+                rest.len() as u32,
                 std::ptr::null_mut(),
                 &mut self.ov,
             )
@@ -207,6 +248,18 @@ impl Instance {
             self.st = St::Writing;
         } else {
             self.reset();
+        }
+    }
+
+    fn after_write_done(&mut self) {
+        // 客户端粘包一次发了多行：保持事件触发态，驱动下一轮消息循环立即处理剩余完整行。
+        if self.rbuf.contains(&b'\n') {
+            self.st = St::Draining;
+            unsafe { SetEvent(self.event.0) };
+        } else if self.rbuf.len() > MAX_LINE_BYTES {
+            self.reset();
+        } else {
+            self.read();
         }
     }
 
@@ -248,6 +301,19 @@ impl Instance {
                 };
                 self.rbuf.extend_from_slice(&self.chunk[..n as usize]);
                 if let Some(req) = self.take_line() {
+                    self.st = St::Draining;
+                    unsafe { ResetEvent(self.event.0) };
+                    return Some(req);
+                }
+                if self.rbuf.len() > MAX_LINE_BYTES {
+                    self.reset();
+                } else {
+                    self.read();
+                }
+                None
+            }
+            St::Draining => {
+                if let Some(req) = self.take_line() {
                     unsafe { ResetEvent(self.event.0) };
                     return Some(req);
                 }
@@ -259,17 +325,17 @@ impl Instance {
                 None
             }
             St::Writing => {
-                if self.result().is_none() {
+                let Some(n) = self.result() else {
                     self.reset();
                     return None;
+                };
+                self.wpos = self.wpos.saturating_add(n as usize);
+                if self.wpos < self.wbuf.len() {
+                    self.write_next();
+                    return None;
                 }
-                self.wbuf = Vec::new();
-                // 客户端可能一次发了多行
-                if let Some(req) = self.take_line() {
-                    unsafe { ResetEvent(self.event.0) };
-                    return Some(req);
-                }
-                self.read();
+                self.clear_wbuf();
+                self.after_write_done();
                 None
             }
         }
@@ -280,6 +346,7 @@ impl Instance {
 mod tests {
     use super::*;
     use fluenttime_core::ipc::Response;
+    use std::io::{BufRead, BufReader, Write};
     use std::time::Duration;
     use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
 
@@ -322,5 +389,97 @@ mod tests {
             }
         );
         assert_eq!(b, Response::Ok);
+    }
+
+    #[test]
+    fn handles_pipelined_multi_line_requests_and_shrinks_rbuf_on_reset() {
+        let name = format!(r"\\.\pipe\Echo.test.pipeline.{}", std::process::id());
+        let mut server = PipeServer::start(&name).expect("创建管道");
+        let handles = server.handles();
+        let client_name = name.clone();
+
+        let client = std::thread::spawn(move || {
+            let mut f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&client_name)
+                .expect("连接测试管道");
+            // 同一连接一次写入 3 条粘包请求（含一条大空白填充行以撑大 rbuf 容量 > 4096）
+            let padded_resume = format!("{}{}", " ".repeat(8192), Request::Resume.to_line());
+            let payload = format!(
+                "{}{}{}",
+                Request::Status.to_line(),
+                padded_resume,
+                Request::DataReset.to_line()
+            );
+            f.write_all(payload.as_bytes()).unwrap();
+            f.flush().unwrap();
+
+            let mut reader = BufReader::new(f);
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                out.push(Response::from_line(&line).unwrap());
+            }
+            out
+        });
+
+        let mut served = 0usize;
+        let start = std::time::Instant::now();
+        while served < 3 && start.elapsed() < Duration::from_secs(10) {
+            let r =
+                unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 500) };
+            if !(WAIT_OBJECT_0..WAIT_OBJECT_0 + handles.len() as u32).contains(&r) {
+                continue;
+            }
+            if let Some((i, req)) = server.poll((r - WAIT_OBJECT_0) as usize) {
+                let resp = match req.unwrap() {
+                    Request::Status => Response::Error {
+                        message: "one".into(),
+                    },
+                    Request::Resume => Response::Error {
+                        message: "two".into(),
+                    },
+                    Request::DataReset => Response::Ok,
+                    other => panic!("unexpected req: {other:?}"),
+                };
+                server.reply(i, resp.to_line());
+                served += 1;
+            }
+        }
+
+        let resps = client.join().unwrap();
+        assert_eq!(
+            resps,
+            vec![
+                Response::Error {
+                    message: "one".into()
+                },
+                Response::Error {
+                    message: "two".into()
+                },
+                Response::Ok,
+            ]
+        );
+
+        // 客户端已关闭连接，驱动服务端收尾完成写操作与断开 reset
+        let drain_start = std::time::Instant::now();
+        while drain_start.elapsed() < Duration::from_secs(2) {
+            let r =
+                unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 50) };
+            if (WAIT_OBJECT_0..WAIT_OBJECT_0 + handles.len() as u32).contains(&r) {
+                let _ = server.poll((r - WAIT_OBJECT_0) as usize);
+            } else {
+                break;
+            }
+        }
+        for inst in &server.insts {
+            assert!(
+                inst.rbuf.capacity() <= MAX_RETAINED_BUF,
+                "断开重连后 rbuf capacity 应收缩至 <= {MAX_RETAINED_BUF}，实际 {}",
+                inst.rbuf.capacity()
+            );
+        }
     }
 }

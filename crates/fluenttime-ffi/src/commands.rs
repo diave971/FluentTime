@@ -286,6 +286,7 @@ pub struct HomeSummaryDto {
     pub yesterday_same_time_secs: Option<i64>,
     pub delta_secs: Option<i64>,
     pub delta_text: Option<String>,
+    pub delta_compact_text: Option<String>,
     pub days_recorded: i64,
     pub day_start_hour: u8,
     pub day_start_minute: u8,
@@ -296,6 +297,9 @@ pub struct HomeSummaryDto {
     pub mouse_convert_text: String,
     pub top_apps: Vec<AppUsageRowDto>,
     pub week_days: Vec<DayBarDto>,
+    pub week_total_text: String,
+    pub week_avg_text: String,
+    pub week_peak_text: Option<String>,
     pub last_week_same_day: Option<HomeEchoBackDto>,
     pub sedentary_enabled: bool,
     pub sedentary_minutes: u32,
@@ -351,6 +355,7 @@ pub struct ScreenPeriodDto {
     pub daily_avg_secs: i64,
     pub daily_avg_text: String,
     pub prev_secs: i64,
+    pub prev_duration_text: String,
     pub delta_secs: i64,
     pub delta_text: Option<String>,
     pub day_start_hour: u8,
@@ -364,6 +369,11 @@ pub struct ScreenPeriodDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppDetailDto {
     pub app_id: i64,
+    pub anchor: String,
+    pub range_label: String,
+    pub can_go_next: bool,
+    pub day_start_hour: u8,
+    pub day_start_minute: u8,
     pub name: String,
     pub exe_name: String,
     pub exe_path: String,
@@ -1153,6 +1163,27 @@ fn handle_home_intro_set(data_dir: &Path, payload: &[u8]) -> Result<bool, String
             .map_err(|e| l10n::with_detail(Msg::InvalidParams, locale, e))?
     };
     let db_path = data_dir.join(paths::DB_FILE);
+    // 幂等短路：库已存在且标记已一致时免开写连接，减轻对单写者的干扰。
+    if db_path.is_file()
+        && let Some(ro) = open_db_readonly(data_dir)
+        && is_home_intro_dismissed(Some(&ro)) == req.dismissed
+    {
+        return Ok(req.dismissed);
+    }
+    // daemon 在线时优先走单写者 IPC，避免跨进程写锁争抢。
+    let pipe = pipe_name_for(data_dir);
+    if matches!(
+        pipe_client::request(
+            &pipe,
+            &Request::SetHomeIntro {
+                dismissed: req.dismissed,
+            },
+            DEFAULT_TIMEOUT,
+        ),
+        Ok(Response::Ok)
+    ) {
+        return Ok(req.dismissed);
+    }
     let db = Db::open(&db_path).map_err(|e| l10n::with_detail(Msg::OpenDbFailed, locale, e))?;
     let val = if req.dismissed { "1" } else { "0" };
     db.meta_set(fluenttime_core::export::META_HOME_INTRO_DISMISSED, val)
@@ -1286,11 +1317,42 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         })
         .collect();
 
+    let week_total_secs: i64 = summary
+        .week
+        .iter()
+        .filter(|d| d.secs > 0)
+        .map(|d| d.secs)
+        .sum();
+    let active_week_days = summary.week.iter().filter(|d| d.secs > 0).count() as i64;
+    let week_avg_secs = if active_week_days > 0 {
+        week_total_secs / active_week_days
+    } else {
+        0
+    };
+    let week_total_text = format_widget_short_duration(week_total_secs, locale);
+    let week_avg_text = format_widget_short_duration(week_avg_secs, locale);
+    let week_peak_text = summary
+        .week
+        .iter()
+        .filter(|d| d.secs > 0)
+        .max_by(|a, b| a.secs.cmp(&b.secs).then(b.day.cmp(&a.day)))
+        .map(|peak| {
+            format!(
+                "{} · {}",
+                weekday_short(peak.day.weekday(), locale),
+                format_widget_short_duration(peak.secs, locale)
+            )
+        });
+
     let delta_secs = yesterday_same.map(|y| summary.screen_secs - y);
     let delta_text = match (delta_secs, yesterday_same) {
         (Some(d), Some(y)) => {
             l10n::format_delta_text(d, y, l10n::basis_label("day", is_today, locale), locale)
         }
+        _ => None,
+    };
+    let delta_compact_text = match (delta_secs, yesterday_same) {
+        (Some(d), Some(_)) => Some(l10n::format_delta_compact_text(d, locale)),
         _ => None,
     };
 
@@ -1384,6 +1446,7 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         yesterday_same_time_secs: yesterday_same,
         delta_secs,
         delta_text,
+        delta_compact_text,
         days_recorded,
         day_start_hour: cfg.record.day_start_hour,
         day_start_minute: cfg.record.day_start_minute,
@@ -1398,6 +1461,9 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         input: to_input_dto(&summary.input, locale),
         top_apps,
         week_days,
+        week_total_text,
+        week_avg_text,
+        week_peak_text,
         last_week_same_day,
         sedentary_enabled: cfg.reminders.sedentary.enabled,
         sedentary_minutes: cfg.reminders.sedentary.minutes,
@@ -1623,6 +1689,12 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
     let basis = l10n::basis_label(mode, is_current, locale);
     let delta_text = l10n::format_delta_text(delta_secs, prev_secs, basis, locale);
 
+    let prev_duration_text = if prev_secs <= 0 {
+        format_zero_duration_in(locale).to_string()
+    } else {
+        format_duration_in(prev_secs, locale)
+    };
+
     Ok(ScreenPeriodDto {
         mode: mode.to_string(),
         anchor: daytime::day_key(anchor),
@@ -1635,6 +1707,7 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
         daily_avg_secs,
         daily_avg_text: format_duration_in(daily_avg_secs, locale),
         prev_secs,
+        prev_duration_text,
         delta_secs,
         delta_text,
         day_start_hour: cfg.record.day_start_hour,
@@ -1673,7 +1746,7 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
         .and_then(daytime::parse_day_key)
         .unwrap_or(today);
 
-    let (first, last, _, _, _) = period_bounds(mode, anchor, locale);
+    let (first, last, _, _, range_label) = period_bounds(mode, anchor, locale);
     let range = TimeRange::from(daytime::days_range(first, last, day_start, &tz));
     let (daily_first, daily_last) = if mode == "day" {
         let mon = daytime::week_monday(anchor);
@@ -1683,20 +1756,19 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
     };
     let daily_range = TimeRange::from(daytime::days_range(daily_first, daily_last, day_start, &tz));
 
+    // UX-03：单应用详情保留自身历史记录，即使该应用已被设为“不统计此应用”。
     let (mut spans, mut daily_spans, mut app_input) = if let Some(ref db_ref) = db {
         let conn = db_ref.conn();
-        let s = stats::focus_spans(conn, range).unwrap_or_default();
+        let s = stats::focus_spans_including_app(conn, range, req.app_id).unwrap_or_default();
         let ds = if mode == "day" {
-            stats::focus_spans(conn, daily_range).unwrap_or_default()
+            stats::focus_spans_for_app(conn, req.app_id, daily_range).unwrap_or_default()
         } else {
-            s.clone()
+            s.iter()
+                .filter(|sp| sp.app_id == req.app_id)
+                .copied()
+                .collect()
         };
-        let inp = stats::input_by_app(conn, range)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|(id, _)| *id == req.app_id)
-            .map(|(_, c)| c)
-            .unwrap_or_default();
+        let inp = stats::input_for_app(conn, req.app_id, range).unwrap_or_default();
         (s, ds, inp)
     } else {
         (Vec::new(), Vec::new(), InputCounts::default())
@@ -1706,7 +1778,24 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
 
     if let Some(ref d) = delta {
         merge_live_spans(&mut spans, d, range);
-        merge_live_spans(&mut daily_spans, d, daily_range);
+        let stored_daily_end = daily_spans
+            .iter()
+            .map(|f| f.end_ts)
+            .max()
+            .unwrap_or(daily_range.start);
+        for f in d.focus.iter().filter(|f| f.app_id == req.app_id) {
+            if let Some((s, e)) = daily_range.clip(f.start_ts, f.end_ts) {
+                let s = s.max(stored_daily_end);
+                if e > s {
+                    daily_spans.push(FocusSpan {
+                        app_id: f.app_id,
+                        start_ts: s,
+                        end_ts: e,
+                    });
+                }
+            }
+        }
+        daily_spans.sort_by_key(|s| (s.start_ts, s.end_ts));
         for m in d
             .input
             .iter()
@@ -1781,6 +1870,11 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
 
     Ok(AppDetailDto {
         app_id: req.app_id,
+        anchor: daytime::day_key(anchor),
+        range_label,
+        can_go_next: last < today,
+        day_start_hour: cfg.record.day_start_hour,
+        day_start_minute: cfg.record.day_start_minute,
         name: app_name_of(&app_map, req.app_id, locale),
         exe_name,
         exe_path: app_info.map(|a| a.exe_path.clone()).unwrap_or_default(),
@@ -1794,7 +1888,9 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
         first_seen_label,
         total_secs,
         total_duration_text: format_duration_in(total_secs, locale),
-        period_share: if period_total > 0 {
+        period_share: if excluded_effective {
+            0.0
+        } else if period_total > 0 {
             total_secs as f64 / period_total as f64
         } else {
             0.0
@@ -1903,7 +1999,9 @@ fn handle_keyboard_period(data_dir: &Path, payload: &[u8]) -> Result<KeyboardPer
 
         for k in &d.key_hours {
             if k.count > 0 && range.contains(k.hour_ts) {
-                *vk_map.entry(normalize_display_vk(k.vk, layout)).or_insert(0) += k.count;
+                *vk_map
+                    .entry(normalize_display_vk(k.vk, layout))
+                    .or_insert(0) += k.count;
                 hourly[usize::from(daytime::local_hour(k.hour_ts, &tz))] += k.count;
             }
         }
@@ -2076,6 +2174,17 @@ fn handle_appearance_get(data_dir: &Path) -> Result<AppearanceDto, String> {
     })
 }
 
+fn db_total_size_bytes(data_dir: &Path) -> u64 {
+    let mut total = 0u64;
+    for suffix in ["", "-wal", "-shm"] {
+        let p = data_dir.join(format!("{}{suffix}", paths::DB_FILE));
+        if let Ok(meta) = std::fs::metadata(&p) {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
 fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
     let config_path = data_dir.join(paths::CONFIG_FILE);
     let cfg = Config::load_or_default(&config_path);
@@ -2084,8 +2193,7 @@ fn handle_settings_get(data_dir: &Path) -> Result<SettingsDto, String> {
     let pipe = pipe_name_for(data_dir);
     let db = open_db_readonly(data_dir);
 
-    let db_path = data_dir.join(paths::DB_FILE);
-    let db_size_bytes = std::fs::metadata(&db_path).map_or(0, |m| m.len());
+    let db_size_bytes = db_total_size_bytes(data_dir);
     let schema_version = db
         .as_ref()
         .and_then(|d| d.schema_version().ok())
@@ -2870,6 +2978,61 @@ fn handle_daemon_launch(data_dir: &Path) -> Result<DaemonStatusDto, String> {
     }
 }
 
+/// 导出临时目录守卫：未提交前发生任何错误均自动删除临时目录，不留垃圾。
+struct StagingDirGuard(Option<PathBuf>);
+
+impl StagingDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// 同父目录安全替换目录：若目标目录已存在，先移至隐藏备份目录，再移入新目录；失败时自动回滚备份。
+fn commit_staging_dir(staging: &Path, target: &Path) -> std::io::Result<()> {
+    if !target.exists() {
+        return std::fs::rename(staging, target);
+    }
+    let unique_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let backup = target.with_file_name(format!(
+        ".{}.bak-{}-{}",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("export"),
+        std::process::id(),
+        unique_nanos
+    ));
+    std::fs::rename(target, &backup)?;
+    match std::fs::rename(staging, target) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir_all(&backup);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = std::fs::rename(&backup, target);
+            Err(err)
+        }
+    }
+}
+
 fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto, String> {
     let cfg = Config::load_or_default(&data_dir.join(paths::CONFIG_FILE));
     let locale = l10n::resolve_locale(&cfg);
@@ -2890,6 +3053,15 @@ fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto
         "FluentTime-Export-{}",
         daytime::day_key(daytime::local_date(now, &tz))
     ));
+    let unique_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let staging_dir = target_base.join(format!(
+        ".FluentTime-Export-{}-{}.tmp",
+        std::process::id(),
+        unique_nanos
+    ));
+    let mut staging_guard = StagingDirGuard::new(staging_dir);
 
     let db =
         Db::open_readonly(&db_path).map_err(|e| l10n::with_detail(Msg::OpenDbFailed, locale, e))?;
@@ -2901,25 +3073,52 @@ fn handle_data_export(data_dir: &Path, payload: &[u8]) -> Result<ExportResultDto
     let _ = tx.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()));
 
     let fmt = req.format.to_ascii_lowercase();
-    let (output_path, file_count) = if fmt == "json" {
-        let p = fluenttime_core::export::export_json(&tx, &out_dir, now)
+    let is_json = fmt == "json";
+    let file_count = if is_json {
+        let _ = fluenttime_core::export::export_json(&tx, staging_guard.path(), now)
             .map_err(|e| l10n::with_detail(Msg::ExportJsonFailed, locale, e))?;
-        (p.to_string_lossy().into_owned(), 1)
+        1
     } else {
-        let files = fluenttime_core::export::export_csv(&tx, &out_dir)
+        let files = fluenttime_core::export::export_csv(&tx, staging_guard.path())
             .map_err(|e| l10n::with_detail(Msg::ExportCsvFailed, locale, e))?;
-        (out_dir.to_string_lossy().into_owned(), files.len())
+        files.len()
     };
     drop(tx);
+    drop(db);
+
+    commit_staging_dir(staging_guard.path(), &out_dir).map_err(|e| {
+        l10n::with_detail(
+            if is_json {
+                Msg::ExportJsonFailed
+            } else {
+                Msg::ExportCsvFailed
+            },
+            locale,
+            e,
+        )
+    })?;
+    staging_guard.disarm();
+
+    let output_path = if is_json {
+        out_dir
+            .join("fluenttime-export.json")
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        out_dir.to_string_lossy().into_owned()
+    };
 
     Ok(ExportResultDto {
         output_path,
-        format: if fmt == "json" { "json" } else { "csv" }.to_string(),
+        format: if is_json { "json" } else { "csv" }.to_string(),
         file_count,
     })
 }
 
-/// A1 严格清库协议：在线时必须先确认 Pause 成功再清库，清库提交后确认 DataReset 成功，再恢复原暂停状态。
+/// 单写者清库协议：
+/// - daemon 在线时优先通过 `Request::ClearAllData` 在 daemon 唯一长连接内原子完成删表、VACUUM、WAL 截断与内存重置；
+/// - 若遇到尚未支持 `ClearAllData` 的旧版 daemon，回退至 Pause -> 本地清库 -> DataReset -> 恢复协议；
+/// - daemon 离线时直接本地 `Db::open` 执行清库与物理擦除。
 fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
     let locale = l10n::resolve_locale_for_dir(data_dir);
     let pipe = pipe_name_for(data_dir);
@@ -2938,6 +3137,40 @@ fn handle_data_clear_all(data_dir: &Path) -> Result<ClearAllResultDto, String> {
             return Err(l10n::text(Msg::DaemonBadStatusClearAborted, locale).to_string());
         }
     };
+
+    // daemon 在线时优先由 daemon 单写者长连接直接完成删表 + VACUUM + WAL 截断 + 内存清空。
+    if daemon_before.is_some() {
+        match pipe_client::request(
+            &pipe,
+            &Request::ClearAllData,
+            std::time::Duration::from_secs(10),
+        ) {
+            Ok(Response::Ok) => {
+                clear_icon_cache(data_dir);
+                return Ok(ClearAllResultDto {
+                    cleared: true,
+                    daemon_reset: true,
+                    warning: None,
+                });
+            }
+            Ok(Response::Error { message }) if message.contains("unknown variant") => {
+                // 兼容尚未升级的旧版 daemon，向下走传统 Pause + 本地清库 + DataReset 协议。
+            }
+            Ok(Response::Error { message }) => {
+                return Err(l10n::with_detail(Msg::ClearDbFailed, locale, message));
+            }
+            Ok(_) => {
+                return Err(l10n::text(Msg::UnexpectedDaemonResponse, locale).to_string());
+            }
+            Err(e) => {
+                return Err(l10n::with_detail(
+                    Msg::DaemonCommErrorClearAborted,
+                    locale,
+                    e,
+                ));
+            }
+        }
+    }
 
     if daemon_before.is_some() {
         match pipe_client::request(
@@ -3665,11 +3898,7 @@ fn build_widget_hourly_bars(
         .collect()
 }
 
-fn resolve_widget_app_name(
-    apps: &HashMap<AppId, AppInfo>,
-    id: AppId,
-    locale: Locale,
-) -> String {
+fn resolve_widget_app_name(apps: &HashMap<AppId, AppInfo>, id: AppId, locale: Locale) -> String {
     let Some(info) = apps.get(&id) else {
         return l10n::app_fallback_name(id, locale);
     };
@@ -4089,10 +4318,9 @@ pub fn dispatch(cmd: &str, payload: &[u8]) -> Vec<u8> {
             handle_keyboard_period(&data_dir, payload),
             "keyboard:period",
         ),
-        "settings.appearance.get" => wrap_result(
-            handle_appearance_get(&data_dir),
-            "settings:appearance_get",
-        ),
+        "settings.appearance.get" => {
+            wrap_result(handle_appearance_get(&data_dir), "settings:appearance_get")
+        }
         "settings.get" => wrap_result(handle_settings_get(&data_dir), "settings:get"),
         "settings.save" => wrap_result(handle_settings_save(&data_dir, payload), "settings:save"),
         "settings.toggle_app_rule" => wrap_result(
@@ -4193,10 +4421,8 @@ mod appearance_tests {
 
     #[test]
     fn appearance_get_and_settings_save_roundtrip() {
-        let dir = std::env::temp_dir().join(format!(
-            "fluenttime-ffi-appear-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fluenttime-ffi-appear-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -4259,10 +4485,8 @@ mod appearance_tests {
         };
         use time::macros::datetime;
 
-        let dir = std::env::temp_dir().join(format!(
-            "fluenttime-ffi-widget-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fluenttime-ffi-widget-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -4289,7 +4513,12 @@ mod appearance_tests {
         assert!(empty.top_apps.is_empty());
         assert!(empty.categories.is_empty());
         assert_eq!(empty.hourly_bars.len(), 24);
-        assert!(empty.hourly_bars.iter().all(|b| b.total_secs == 0 && b.segments.is_empty()));
+        assert!(
+            empty
+                .hourly_bars
+                .iter()
+                .all(|b| b.total_secs == 0 && b.segments.is_empty())
+        );
         assert_eq!(empty.trends.peak_hour_label, "—");
         assert_eq!(empty.trends.week_delta_text, None);
         assert_eq!(empty.trends.heatmap_28d.len(), 4);
@@ -4334,17 +4563,53 @@ mod appearance_tests {
         db.write_batch(&FlushBatch {
             focus: vec![
                 // 上周（12-21）：70m
-                span(ids[0], datetime!(2026-12-21 09:00), datetime!(2026-12-21 10:10)),
+                span(
+                    ids[0],
+                    datetime!(2026-12-21 09:00),
+                    datetime!(2026-12-21 10:10),
+                ),
                 // 昨日同时刻：60m
-                span(ids[0], datetime!(2026-12-28 09:00), datetime!(2026-12-28 10:00)),
+                span(
+                    ids[0],
+                    datetime!(2026-12-28 09:00),
+                    datetime!(2026-12-28 10:00),
+                ),
                 // 今日 DB：7 个应用合计 140m（50+30+20+18+10+7+5）
-                span(ids[0], datetime!(2026-12-29 09:00), datetime!(2026-12-29 09:50)), // 50m (开发)
-                span(ids[1], datetime!(2026-12-29 10:00), datetime!(2026-12-29 10:30)), // 30m (浏览)
-                span(ids[2], datetime!(2026-12-29 10:30), datetime!(2026-12-29 10:50)), // 20m (开发)
-                span(ids[3], datetime!(2026-12-29 11:00), datetime!(2026-12-29 11:18)), // 18m (效率)
-                span(ids[4], datetime!(2026-12-29 11:18), datetime!(2026-12-29 11:28)), // 10m (沟通)
-                span(ids[5], datetime!(2026-12-29 11:30), datetime!(2026-12-29 11:37)), // 7m  (媒体)
-                span(ids[6], datetime!(2026-12-29 11:40), datetime!(2026-12-29 11:45)), // 5m  (其他)
+                span(
+                    ids[0],
+                    datetime!(2026-12-29 09:00),
+                    datetime!(2026-12-29 09:50),
+                ), // 50m (开发)
+                span(
+                    ids[1],
+                    datetime!(2026-12-29 10:00),
+                    datetime!(2026-12-29 10:30),
+                ), // 30m (浏览)
+                span(
+                    ids[2],
+                    datetime!(2026-12-29 10:30),
+                    datetime!(2026-12-29 10:50),
+                ), // 20m (开发)
+                span(
+                    ids[3],
+                    datetime!(2026-12-29 11:00),
+                    datetime!(2026-12-29 11:18),
+                ), // 18m (效率)
+                span(
+                    ids[4],
+                    datetime!(2026-12-29 11:18),
+                    datetime!(2026-12-29 11:28),
+                ), // 10m (沟通)
+                span(
+                    ids[5],
+                    datetime!(2026-12-29 11:30),
+                    datetime!(2026-12-29 11:37),
+                ), // 7m  (媒体)
+                span(
+                    ids[6],
+                    datetime!(2026-12-29 11:40),
+                    datetime!(2026-12-29 11:45),
+                ), // 5m  (其他)
             ],
             input: vec![
                 InputMinute {
@@ -4428,13 +4693,9 @@ mod appearance_tests {
         };
 
         for loc in Locale::ALL {
-            let dto = handle_widget_summary_with_delta(
-                &dir,
-                Some(now),
-                Some(loc),
-                Some(live.clone()),
-            )
-            .unwrap();
+            let dto =
+                handle_widget_summary_with_delta(&dir, Some(now), Some(loc), Some(live.clone()))
+                    .unwrap();
             assert_eq!(dto.locale, loc.as_str());
             assert_eq!(dto.screen_secs, 150 * 60);
             assert_eq!(dto.active_app_count, 7);
@@ -4448,7 +4709,12 @@ mod appearance_tests {
             assert_eq!(dto.top_apps.len(), 6);
             assert_eq!(dto.top_apps[0].name, "VS Code");
             assert_eq!(dto.top_apps[0].share_percent, 40);
-            assert!(dto.top_apps[0].icon_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()));
+            assert!(
+                dto.top_apps[0]
+                    .icon_path
+                    .as_deref()
+                    .is_some_and(|p| std::path::Path::new(p).is_file())
+            );
             assert_eq!(dto.top_apps[0].category_color_index, 0);
             assert!(!dto.top_apps[0].category_label.is_empty());
             assert_eq!(dto.top_apps[1].category_color_index, 1);
@@ -4482,13 +4748,23 @@ mod appearance_tests {
             assert_eq!(dto.trend_7d[6].secs, 150 * 60);
             assert!((dto.trend_7d[6].ratio - 1.0).abs() < 1e-6);
             assert_eq!(dto.trends.peak_hour_label, "09:00"); // 09 时与 10 时均为 50m，取较早时段 09:00
-            assert!(dto.trends.week_delta_text.as_deref().is_some_and(|s| !s.is_empty()));
+            assert!(
+                dto.trends
+                    .week_delta_text
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+            );
             assert_eq!(dto.trends.streak_days, 2);
             assert_eq!(dto.trends.heatmap_28d.len(), 4);
             assert_eq!(dto.trends.heatmap_28d[3].today_col, 1);
 
             // Keyboard 扩展 DTO
-            assert!(dto.keyboard.keys_delta_text.as_deref().is_some_and(|s| !s.is_empty()));
+            assert!(
+                dto.keyboard
+                    .keys_delta_text
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+            );
             assert!(dto.keyboard.peak_hour_text.starts_with("10:00 · "));
             assert_eq!(dto.keyboard.hourly_keys.len(), 24);
             assert_eq!(dto.keyboard.hourly_keys[10], 1_180);
@@ -4536,13 +4812,9 @@ mod appearance_tests {
         }
 
         // 3. 严格校验 JSON snake_case 协议键与自定义分类回退映射（color_index = 7）
-        let en_dto = handle_widget_summary_with_delta(
-            &dir,
-            Some(now),
-            Some(Locale::EnUs),
-            Some(live),
-        )
-        .unwrap();
+        let en_dto =
+            handle_widget_summary_with_delta(&dir, Some(now), Some(Locale::EnUs), Some(live))
+                .unwrap();
         let json_val = serde_json::to_value(&en_dto).unwrap();
         for top_key in [
             "locale",
@@ -4668,7 +4940,11 @@ mod appearance_tests {
 
             let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
             let paths_and_exes = [
-                ("C:\\dev\\FluentTime.exe", "FluentTime.exe", Some("FluentTime")),
+                (
+                    "C:\\dev\\FluentTime.exe",
+                    "FluentTime.exe",
+                    Some("FluentTime"),
+                ),
                 ("C:\\rel\\FluentTime.exe", "fluenttime.EXE", None),
                 (
                     "C:\\WindowsApps\\FluentTime.exe",
@@ -4778,10 +5054,8 @@ mod appearance_tests {
         };
         use time::macros::datetime;
 
-        let dir = std::env::temp_dir().join(format!(
-            "fluenttime-ffi-widget-yday-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fluenttime-ffi-widget-yday-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -4932,14 +5206,9 @@ mod appearance_tests {
         assert_eq!(today_zh.delta_text.as_deref(), Some("较昨日同期少 25 分钟"));
 
         for loc in Locale::ALL {
-            let yday = handle_widget_summary_for_offset_with_delta(
-                &dir,
-                -1,
-                Some(now),
-                Some(loc),
-                None,
-            )
-            .unwrap();
+            let yday =
+                handle_widget_summary_for_offset_with_delta(&dir, -1, Some(now), Some(loc), None)
+                    .unwrap();
             assert_eq!(yday.locale, loc.as_str());
             assert_eq!(yday.day, "2026-12-28");
             assert_eq!(yday.day_offset, -1);
@@ -4999,16 +5268,23 @@ mod appearance_tests {
         )
         .unwrap();
         assert_eq!(yday_zh.delta_text.as_deref(), Some("较前一日多 15 分钟"));
-        assert_eq!(yday_zh.keyboard.keys_delta_text.as_deref(), Some("较前一日 +400"));
+        assert_eq!(
+            yday_zh.keyboard.keys_delta_text.as_deref(),
+            Some("较前一日 +400")
+        );
         assert_eq!(
             serde_json::to_value(&yday_zh.trend_7d).unwrap(),
             serde_json::to_value(&today_zh.trend_7d).unwrap()
         );
-        assert_eq!(yday_zh.trends.daily_avg_secs, today_zh.trends.daily_avg_secs);
+        assert_eq!(
+            yday_zh.trends.daily_avg_secs,
+            today_zh.trends.daily_avg_secs
+        );
         assert_eq!(yday_zh.trends.streak_days, today_zh.trends.streak_days);
 
         // 验证请求 JSON 解析与 day_offset 裁剪
-        let req_yday = handle_widget_summary(&dir, br#"{"locale":"en-US","day_offset":-1}"#).unwrap();
+        let req_yday =
+            handle_widget_summary(&dir, br#"{"locale":"en-US","day_offset":-1}"#).unwrap();
         assert_eq!(req_yday.day_offset, -1);
         assert!(!req_yday.is_today);
         assert_eq!(req_yday.labels.yesterday_short_heading, "Yday");
@@ -5016,6 +5292,221 @@ mod appearance_tests {
         let req_clamped = handle_widget_summary(&dir, br#"{"day_offset":-99}"#).unwrap();
         assert_eq!(req_clamped.day_offset, -7);
         assert!(!req_clamped.is_today);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn polish_dto_contracts_excluded_app_detail_db_size_and_atomic_export() {
+        use fluenttime_core::model::{FlushBatch, FocusSpan, InputCounts, InputMinute, NewApp};
+        use time::macros::datetime;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fluenttime-ffi-polish-contracts-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.appearance.language = Language::ZhCn;
+        cfg.record.utc_offset_minutes = Some(8 * 60);
+        cfg.record.day_start_hour = 5;
+        cfg.record.day_start_minute = 30;
+        cfg.save(&dir.join(paths::CONFIG_FILE)).unwrap();
+
+        let local = |dt: time::PrimitiveDateTime| {
+            dt.assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
+                .unix_timestamp()
+        };
+
+        let db_path = dir.join(paths::DB_FILE);
+        let (code_id, edge_id) = {
+            let mut db = Db::open(&db_path).unwrap();
+            let code_id = db
+                .ensure_app(
+                    &NewApp {
+                        exe_path: r"C:\Apps\Code.exe".into(),
+                        exe_name: "Code.exe".into(),
+                        display_name: Some("VS Code".into()),
+                        icon: None,
+                    },
+                    local(datetime!(2026-12-18 09:00)),
+                )
+                .unwrap();
+            let edge_id = db
+                .ensure_app(
+                    &NewApp {
+                        exe_path: r"C:\Apps\msedge.exe".into(),
+                        exe_name: "msedge.exe".into(),
+                        display_name: Some("Microsoft Edge".into()),
+                        icon: None,
+                    },
+                    local(datetime!(2026-12-18 09:00)),
+                )
+                .unwrap();
+            db.write_batch(&FlushBatch {
+                focus: vec![
+                    // 2026-12-19（前一日）：60 分钟，作为昨日对比基准
+                    FocusSpan {
+                        app_id: code_id,
+                        start_ts: local(datetime!(2026-12-19 10:00)),
+                        end_ts: local(datetime!(2026-12-19 11:00)),
+                    },
+                    // 2026-12-20（周日）：Code 135 分钟 + Edge 45 分钟
+                    FocusSpan {
+                        app_id: code_id,
+                        start_ts: local(datetime!(2026-12-20 09:00)),
+                        end_ts: local(datetime!(2026-12-20 11:15)),
+                    },
+                    FocusSpan {
+                        app_id: edge_id,
+                        start_ts: local(datetime!(2026-12-20 11:15)),
+                        end_ts: local(datetime!(2026-12-20 12:00)),
+                    },
+                ],
+                input: vec![InputMinute {
+                    minute_ts: local(datetime!(2026-12-20 09:30)),
+                    app_id: code_id,
+                    counts: InputCounts {
+                        keys: 640,
+                        lclick: 42,
+                        rclick: 8,
+                        mclick: 1,
+                        scroll: 20,
+                        mouse_mm: 15_000,
+                    },
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+            (code_id, edge_id)
+        };
+
+        // 1. HomeSummaryDto 新增 4 个本地化趋势字段 + JSON 键名检查
+        let home = handle_home_summary(&dir, br#"{"day":"2026-12-20"}"#).unwrap();
+        let home_json = serde_json::to_value(&home).unwrap();
+        assert_eq!(home_json["week_total_text"], "4小时0分");
+        assert_eq!(home_json["week_avg_text"], "2小时0分");
+        assert_eq!(home_json["week_peak_text"], "周日 · 3小时0分");
+        assert_eq!(home_json["delta_compact_text"], "多 2小时0分");
+        // 无数据逻辑日：week_peak_text / delta_compact_text 为 null，总计/日均走 0 分钟
+        let home_empty = handle_home_summary(&dir, br#"{"day":"2026-12-01"}"#).unwrap();
+        assert_eq!(home_empty.week_total_text, "0 分钟");
+        assert_eq!(home_empty.week_avg_text, "0 分钟");
+        assert_eq!(home_empty.week_peak_text, None);
+        assert_eq!(home_empty.delta_compact_text, None);
+
+        // 2. ScreenPeriodDto.prev_duration_text（有上一周期 vs 无上一周期）
+        let sp = handle_screen_period(&dir, br#"{"mode":"day","anchor":"2026-12-20"}"#).unwrap();
+        let sp_json = serde_json::to_value(&sp).unwrap();
+        assert_eq!(sp.prev_secs, 60 * 60);
+        assert_eq!(sp_json["prev_duration_text"], "1 小时");
+        let sp_empty_prev =
+            handle_screen_period(&dir, br#"{"mode":"day","anchor":"2026-12-19"}"#).unwrap();
+        assert_eq!(sp_empty_prev.prev_secs, 0);
+        assert_eq!(sp_empty_prev.prev_duration_text, "0 分钟");
+
+        // 3. AppDetailDto 新增 5 字段与 UX-03（排除后历史不归零、仅 period_share 归零）
+        let before = handle_app_detail(
+            &dir,
+            format!(r#"{{"app_id":{code_id},"mode":"day","anchor":"2026-12-20"}}"#).as_bytes(),
+        )
+        .unwrap();
+        let before_json = serde_json::to_value(&before).unwrap();
+        assert_eq!(before_json["anchor"], "2026-12-20");
+        assert!(
+            before_json["range_label"]
+                .as_str()
+                .is_some_and(|s| s.contains("12 月 20 日"))
+        );
+        assert!(before_json["can_go_next"].is_boolean());
+        assert_eq!(before_json["day_start_hour"], 5);
+        assert_eq!(before_json["day_start_minute"], 30);
+        assert!(!before.excluded);
+        assert_eq!(before.total_secs, 135 * 60);
+        assert!((before.period_share - 0.75).abs() < 1e-6);
+        assert_eq!(before.input.keys, 640);
+
+        // 开启「不统计此应用」
+        let toggled =
+            handle_toggle_app_rule(&dir, br#"{"exe_name":"Code.exe","excluded":true}"#).unwrap();
+        assert!(toggled.saved);
+
+        // 全局统计不再计入 Code.exe（只剩 Edge 的 45 分钟）
+        let home_excl = handle_home_summary(&dir, br#"{"day":"2026-12-20"}"#).unwrap();
+        assert_eq!(home_excl.screen_secs, 45 * 60);
+        assert_eq!(home_excl.top_apps.len(), 1);
+        assert_eq!(home_excl.top_apps[0].app_id, edge_id);
+
+        // 单应用详情页保留 Code.exe 历史 focus_span / input / hourly / daily / longest_focus，仅 period_share 为 0.0
+        let after = handle_app_detail(
+            &dir,
+            format!(r#"{{"app_id":{code_id},"mode":"day","anchor":"2026-12-20"}}"#).as_bytes(),
+        )
+        .unwrap();
+        assert!(after.excluded);
+        assert_eq!(after.total_secs, 135 * 60);
+        assert_eq!(after.period_share, 0.0);
+        assert_eq!(after.longest_focus_secs, 135 * 60);
+        assert_eq!(after.input.keys, 640);
+        assert_eq!(after.input.clicks, 51);
+        assert_eq!(after.hourly_secs[9], 3600);
+        assert_eq!(after.hourly_secs[10], 3600);
+        assert_eq!(after.hourly_secs[11], 900);
+        assert_eq!(
+            after
+                .daily
+                .iter()
+                .find(|d| d.day == "2026-12-20")
+                .map(|d| d.secs),
+            Some(135 * 60)
+        );
+        assert_eq!(
+            after
+                .daily
+                .iter()
+                .find(|d| d.day == "2026-12-19")
+                .map(|d| d.secs),
+            Some(60 * 60)
+        );
+
+        // 4. db_size_bytes 累加 .db + -wal + -shm
+        let base_len = std::fs::metadata(&db_path).unwrap().len();
+        let wal_path = dir.join(format!("{}-wal", paths::DB_FILE));
+        let shm_path = dir.join(format!("{}-shm", paths::DB_FILE));
+        std::fs::write(&wal_path, vec![1u8; 2048]).unwrap();
+        std::fs::write(&shm_path, vec![2u8; 1024]).unwrap();
+        assert_eq!(db_total_size_bytes(&dir), base_len + 2048 + 1024);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&shm_path);
+
+        // 5. 原子导出（首次导出 + 同日二次覆盖导出 + 无残留临时/备份目录）
+        let export_root = dir.join("export-atomic");
+        std::fs::create_dir_all(&export_root).unwrap();
+        let exp_json_payload = serde_json::json!({
+            "format": "json",
+            "target_dir": export_root.to_string_lossy()
+        })
+        .to_string();
+        let r1 = handle_data_export(&dir, exp_json_payload.as_bytes()).unwrap();
+        assert!(Path::new(&r1.output_path).is_file());
+        let exp_csv_payload = serde_json::json!({
+            "format": "csv",
+            "target_dir": export_root.to_string_lossy()
+        })
+        .to_string();
+        let r2 = handle_data_export(&dir, exp_csv_payload.as_bytes()).unwrap();
+        assert!(Path::new(&r2.output_path).is_dir());
+        assert!(Path::new(&r2.output_path).join("app.csv").is_file());
+        // 同父目录下不应残留任何 .tmp / .bak 目录
+        let leftover: Vec<String> = std::fs::read_dir(&export_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(leftover.is_empty(), "导出目录残留临时目录: {leftover:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

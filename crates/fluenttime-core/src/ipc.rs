@@ -94,6 +94,12 @@ pub enum Request {
     },
     /// UI 执行完 `export::delete_all_data` 后发送：daemon 清空内存里的 app_id 缓存和未落盘数据
     DataReset,
+    /// 单写者清库：由 daemon 在唯一写连接上完成清空表、VACUUM、WAL 截断与内存重置
+    ClearAllData,
+    /// 单写者写入主页首次说明卡关闭标记，避免 UI 进程与 daemon 争抢写锁
+    SetHomeIntro {
+        dismissed: bool,
+    },
     /// 发送一条测试桌面通知（验证 Windows Toast 通道）
     TestNotification,
 }
@@ -298,6 +304,14 @@ mod tests {
         );
         assert_eq!(Request::DataReset.to_line(), "{\"cmd\":\"DataReset\"}\n");
         assert_eq!(
+            Request::ClearAllData.to_line(),
+            "{\"cmd\":\"ClearAllData\"}\n"
+        );
+        assert_eq!(
+            Request::SetHomeIntro { dismissed: true }.to_line(),
+            "{\"cmd\":\"SetHomeIntro\",\"dismissed\":true}\n"
+        );
+        assert_eq!(
             Request::TestNotification.to_line(),
             "{\"cmd\":\"TestNotification\"}\n"
         );
@@ -322,6 +336,9 @@ mod tests {
                 minutes: 10,
             },
             Request::DataReset,
+            Request::ClearAllData,
+            Request::SetHomeIntro { dismissed: true },
+            Request::SetHomeIntro { dismissed: false },
             Request::TestNotification,
         ] {
             assert_eq!(Request::from_line(&req.to_line()).unwrap(), req);

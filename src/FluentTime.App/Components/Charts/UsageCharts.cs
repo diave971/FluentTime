@@ -13,13 +13,16 @@ using Microsoft.UI.Reactor.Advanced;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.System;
 using Windows.UI;
+using Windows.UI.ViewManagement;
 using FluentTime.App.Interop;
 using FluentTime.App.Localization;
 using FluentTime.App.Styling;
@@ -160,12 +163,34 @@ internal static class UsageCharts
 
     // ── WinUI Gallery 风格通用基础件 ──
 
+    private static readonly AccessibilitySettings? CachedAccessibilitySettings = CreateAccessibilitySettings();
+
+    private static AccessibilitySettings? CreateAccessibilitySettings()
+    {
+        try { return new AccessibilitySettings(); }
+        catch { return null; }
+    }
+
+    internal static bool IsSystemHighContrast()
+    {
+        try { return CachedAccessibilitySettings?.HighContrast ?? false; }
+        catch { return false; }
+    }
+
     /// <summary>
-    /// WinUI Gallery 风格顶部 Hero 几何渐变横幅背景（深浅色自适应，底部平滑渐隐融入 LayerFill 页面底色）。
+    /// WinUI Gallery 风格顶部 Hero 几何渐变横幅背景（深浅色自适应，底部平滑渐隐融入 LayerFill 页面底色；
+    /// 高对比度模式下自动隐藏渐变与几何装饰层，让位系统高对比度前景/背景）。
     /// 使用原生 WinUI Composition 渐变与柔和几何光晕，首帧即呈现、零闪烁、零额外纹理显存开销。
     /// </summary>
-    public static Element HeroBannerBackdrop(bool isDark, Element content, double minHeight = 240)
+    public static Element HeroBannerBackdrop(bool isDark, Element content, double minHeight = 240, bool isHighContrast = false)
     {
+        if (isHighContrast || IsSystemHighContrast())
+        {
+            return Border(content)
+                .MinHeight(minHeight)
+                .HAlign(HorizontalAlignment.Stretch);
+        }
+
         var accent = DataVizPalette.ResolveSystemAccentColor(isDark);
 
         // 1. 顶部主氛围纵向渐变（底部 alpha=0 无缝过渡到页面 LayerFill 底色）
@@ -1239,6 +1264,10 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         public TimelineRibbonProps Props = null!;
         public ReadoutHost Readout = null!;
         public int HoveredIdx = -1;
+        public int FocusedIdx = -1;
+        public bool HasKeyboardFocus;
+        public bool IsHighContrast;
+        public Action<string>? Announce;
         public double HoverRatio = -1.0;
         public int LastCursorBucket = -1;
         public int LastReadoutIdx = int.MinValue;
@@ -1257,6 +1286,49 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
     private static float SnapStrokeCenter(float dip, float dpiScale) =>
         (MathF.Floor(dip * dpiScale) + 0.5f) / dpiScale;
 
+    private static Color ResolveHighContrastColor(string colorKey, string brushKey, Color fallback)
+    {
+        try
+        {
+            var res = Application.Current?.Resources;
+            if (res is not null)
+            {
+                if (res.TryGetValue(colorKey, out var colObj) && colObj is Color col)
+                {
+                    return col;
+                }
+                if (res.TryGetValue(brushKey, out var brushObj) && brushObj is SolidColorBrush sb)
+                {
+                    return sb.Color;
+                }
+            }
+        }
+        catch { }
+        return fallback;
+    }
+
+    private static int ResolveActiveSegmentIndex(RibbonState? state)
+    {
+        if (state is null) return -1;
+        var count = state.Props.Segments.Count;
+        if (count == 0) return -1;
+        if (state.HoveredIdx >= 0 && state.HoveredIdx < count) return state.HoveredIdx;
+        if (state.FocusedIdx >= 0 && state.FocusedIdx < count) return state.FocusedIdx;
+        if (state.HoveredIdx == -2) return -2;
+        return -1;
+    }
+
+    private static string BuildIdleTimelineA11y(TimelineRibbonProps props) =>
+        props.Segments.Count > 0
+            ? L10n.F("24 小时活跃时间轴，共 {0} 段活跃记录", props.Segments.Count)
+            : L10n.T("24 小时活跃时间轴，当日暂无记录");
+
+    private static string FormatSegmentSpokenText(TimelineSegmentDto seg)
+    {
+        var durText = UsageCharts.FormatMinsShort(Math.Max(0, seg.Secs / 60));
+        return L10n.F("{0}，{1}，{2}", seg.AppName, $"{seg.StartLabel} – {seg.EndLabel}", durText);
+    }
+
     private static string ResolveIdleHint(TimelineRibbonProps props) =>
         props.Segments.Count > 0
             ? (props.OnSelectApp is not null
@@ -1268,30 +1340,47 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
     {
         var canvasRef = UseRef<CanvasControl?>(null);
         var readoutHostRef = UseRef(new ReadoutHost());
+        var isHighContrast = UseHighContrast();
+        var announce = UseAnnounce();
         var readoutHost = readoutHostRef.Current;
 
         var segments = Props.Segments;
         var isDark = Props.IsDark;
         var barHeight = Props.BarHeight;
 
-        var trackColor = isDark
-            ? ColorHelper.FromArgb(26, 255, 255, 255)
-            : ColorHelper.FromArgb(16, 0, 0, 0);
-        var trackBorderColor = isDark
-            ? ColorHelper.FromArgb(28, 255, 255, 255)
-            : ColorHelper.FromArgb(20, 0, 0, 0);
-        var tickColor = isDark
-            ? ColorHelper.FromArgb(38, 255, 255, 255)
-            : ColorHelper.FromArgb(24, 0, 0, 0);
-        var cursorColor = isDark
-            ? ColorHelper.FromArgb(185, 255, 255, 255)
-            : ColorHelper.FromArgb(145, 0, 0, 0);
+        var hcWindow = isHighContrast ? ResolveHighContrastColor("SystemColorWindowColor", "SystemColorWindowColorBrush", Colors.Black) : Colors.Black;
+        var hcWindowText = isHighContrast ? ResolveHighContrastColor("SystemColorWindowTextColor", "SystemColorWindowTextColorBrush", Colors.White) : Colors.White;
+        var hcHighlight = isHighContrast ? ResolveHighContrastColor("SystemColorHighlightColor", "SystemColorHighlightColorBrush", Colors.Yellow) : Colors.Yellow;
+        var hcButtonFace = isHighContrast ? ResolveHighContrastColor("SystemColorButtonFaceColor", "SystemColorButtonFaceColorBrush", Colors.Black) : Colors.Black;
+        var hcButtonText = isHighContrast ? ResolveHighContrastColor("SystemColorButtonTextColor", "SystemColorButtonTextColorBrush", Colors.White) : Colors.White;
+
+        var trackColor = isHighContrast
+            ? hcWindow
+            : (isDark
+                ? ColorHelper.FromArgb(26, 255, 255, 255)
+                : ColorHelper.FromArgb(16, 0, 0, 0));
+        var trackBorderColor = isHighContrast
+            ? hcWindowText
+            : (isDark
+                ? ColorHelper.FromArgb(28, 255, 255, 255)
+                : ColorHelper.FromArgb(20, 0, 0, 0));
+        var tickColor = isHighContrast
+            ? hcWindowText
+            : (isDark
+                ? ColorHelper.FromArgb(38, 255, 255, 255)
+                : ColorHelper.FromArgb(24, 0, 0, 0));
+        var cursorColor = isHighContrast
+            ? hcWindowText
+            : (isDark
+                ? ColorHelper.FromArgb(185, 255, 255, 255)
+                : ColorHelper.FromArgb(145, 0, 0, 0));
 
         var redrawKey = (
             segments.Count,
             Props.DayStartHour,
             Props.DayStartMinute,
             isDark,
+            isHighContrast,
             segments.Count > 0 ? segments[0].StartLabel : "",
             segments.Count > 0 ? segments[^1].EndLabel : "",
             segments.Count > 0 ? segments[^1].Secs : 0L);
@@ -1310,9 +1399,14 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                     BoundCanvases.TryGetValue(host, out liveState);
                 }
 
-                var liveRawIdx = liveState?.HoveredIdx ?? -1;
-                var liveSafeHovered = liveRawIdx >= 0 && liveRawIdx < segments.Count ? liveRawIdx : -1;
+                var liveRawIdx = ResolveActiveSegmentIndex(liveState);
+                var liveSafeActive = liveRawIdx >= 0 && liveRawIdx < segments.Count ? liveRawIdx : -1;
                 var liveRatio = liveState?.HoverRatio ?? -1.0;
+                if (liveSafeActive >= 0 && liveRatio < 0)
+                {
+                    var focusedSeg = segments[liveSafeActive];
+                    liveRatio = (focusedSeg.StartRatio + focusedSeg.EndRatio) * 0.5;
+                }
 
                 var dpiScale = Math.Max(1f, session.Dpi / 96f);
                 var px = 1f / dpiScale;
@@ -1337,6 +1431,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
 
                     var minSegW = MathF.Max(2f * px, 1.5f);
                     var hiBarH = MathF.Max(2f * px, SnapEdge(2.5f, dpiScale));
+                    var hcSegStroke = MathF.Max(1.5f, 2f * px);
 
                     for (var i = 0; i < segments.Count; i++)
                     {
@@ -1346,42 +1441,66 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                         var sw = MathF.Max(minSegW, x1 - x0);
                         if (x0 + sw > w) sw = MathF.Max(px, w - x0);
 
-                        var baseColor = DataVizPalette.ColorAt(seg.ColorIndex);
-
-                        // 悬停某一段时，轻微柔化非焦点段并高亮目标段顶边
-                        var drawColor = liveSafeHovered >= 0 && i != liveSafeHovered
-                            ? Color.FromArgb(115, baseColor.R, baseColor.G, baseColor.B)
-                            : baseColor;
-
-                        session.FillRectangle(new Rect(x0, 0, sw, h), drawColor);
-
-                        if (i == liveSafeHovered)
+                        if (isHighContrast)
                         {
-                            var highlight = isDark
-                                ? ColorHelper.FromArgb(225, 255, 255, 255)
-                                : ColorHelper.FromArgb(200, 255, 255, 255);
-                            session.FillRectangle(new Rect(x0, 0, sw, hiBarH), highlight);
+                            var isSelected = i == liveSafeActive;
+                            var segFill = isSelected ? hcHighlight : hcButtonFace;
+                            var segBorder = isSelected ? hcWindowText : hcButtonText;
+                            var segRect = new Rect(x0, 0, sw, h);
+                            session.FillRectangle(segRect, segFill);
+                            if (sw >= hcSegStroke * 2f)
+                            {
+                                var half = hcSegStroke * 0.5f;
+                                session.DrawRectangle(
+                                    new Rect(x0 + half, half, MathF.Max(px, sw - hcSegStroke), MathF.Max(px, h - hcSegStroke)),
+                                    segBorder,
+                                    hcSegStroke);
+                            }
+                            else
+                            {
+                                session.FillRectangle(segRect, segBorder);
+                            }
+                        }
+                        else
+                        {
+                            var baseColor = DataVizPalette.ColorAt(seg.ColorIndex);
+
+                            // 悬停或键盘聚焦某一段时，轻微柔化非焦点段并高亮目标段顶边
+                            var drawColor = liveSafeActive >= 0 && i != liveSafeActive
+                                ? Color.FromArgb(115, baseColor.R, baseColor.G, baseColor.B)
+                                : baseColor;
+
+                            session.FillRectangle(new Rect(x0, 0, sw, h), drawColor);
+
+                            if (i == liveSafeActive)
+                            {
+                                var highlight = isDark
+                                    ? ColorHelper.FromArgb(225, 255, 255, 255)
+                                    : ColorHelper.FromArgb(200, 255, 255, 255);
+                                session.FillRectangle(new Rect(x0, 0, sw, hiBarH), highlight);
+                            }
                         }
                     }
 
-                    // 指针纵向定位游标（1 物理像素锐利细线，仅当日有记录时显示）
-                    if (segments.Count > 0 && liveRatio >= 0 && liveRatio <= 1 && (liveSafeHovered >= 0 || liveRawIdx == -2))
+                    // 指针或键盘焦点纵向定位游标（1 物理像素锐利细线，仅当日有记录时显示）
+                    if (segments.Count > 0 && liveRatio >= 0 && liveRatio <= 1 && (liveSafeActive >= 0 || liveRawIdx == -2))
                     {
                         var cx = SnapStrokeCenter((float)(liveRatio * w), dpiScale);
-                        session.DrawLine(new Vector2(cx, 0f), new Vector2(cx, h), cursorColor, px);
+                        session.DrawLine(new Vector2(cx, 0f), new Vector2(cx, h), cursorColor, isHighContrast ? MathF.Max(1.5f, 2f * px) : px);
                     }
                 }
 
-                // 轨道外沿 1 物理像素精致圆角描边
+                // 轨道外沿圆角描边（高对比度模式下采用系统高对比度前景实线边框）
                 session.Antialiasing = CanvasAntialiasing.Antialiased;
-                var inset = 0.5f * px;
-                var borderRect = new Rect(inset, inset, Math.Max(0, w - px), Math.Max(0, h - px));
+                var borderStroke = isHighContrast ? MathF.Max(1.5f, 2f * px) : px;
+                var inset = 0.5f * borderStroke;
+                var borderRect = new Rect(inset, inset, Math.Max(0, w - borderStroke), Math.Max(0, h - borderStroke));
                 session.DrawRoundedRectangle(
                     borderRect,
                     Math.Max(0f, radius - inset),
                     Math.Max(0f, radius - inset),
                     trackBorderColor,
-                    px);
+                    borderStroke);
             },
             redrawKey) with
         {
@@ -1393,16 +1512,36 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                 {
                     canvasRef.Current = ctrl;
                     ctrl.UseLayoutRounding = true;
+                    ctrl.IsTabStop = true;
+                    ctrl.UseSystemFocusVisuals = true;
+
                     var state = BoundCanvases.GetOrCreateValue(ctrl);
                     state.Props = Props;
                     state.Readout = readoutHost;
+                    state.IsHighContrast = isHighContrast;
+                    state.Announce = msg =>
+                    {
+                        try { announce.Announce(msg); } catch { }
+                    };
 
-                    if (Props.Segments.Count == 0 && (state.HoveredIdx != -1 || state.LastCursorBucket != -1))
+                    if (Props.Segments.Count == 0 && (state.HoveredIdx != -1 || state.FocusedIdx != -1 || state.LastCursorBucket != -1))
                     {
                         state.HoveredIdx = -1;
+                        state.FocusedIdx = -1;
                         state.HoverRatio = -1.0;
                         state.LastCursorBucket = -1;
                     }
+                    else if (state.FocusedIdx >= Props.Segments.Count)
+                    {
+                        state.FocusedIdx = Props.Segments.Count - 1;
+                    }
+
+                    var activeIdx = ResolveActiveSegmentIndex(state);
+                    AutomationProperties.SetName(
+                        ctrl,
+                        activeIdx >= 0 && activeIdx < Props.Segments.Count
+                            ? FormatSegmentSpokenText(Props.Segments[activeIdx])
+                            : BuildIdleTimelineA11y(Props));
 
                     if (!state.Bound)
                     {
@@ -1410,6 +1549,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                         ctrl.PointerMoved += OnCanvasPointerMoved;
                         ctrl.PointerExited += OnCanvasPointerExited;
                         ctrl.PointerPressed += OnCanvasPointerPressed;
+                        ctrl.KeyDown += OnCanvasKeyDown;
+                        ctrl.GotFocus += OnCanvasGotFocus;
+                        ctrl.LostFocus += OnCanvasLostFocus;
                         ctrl.Invalidate();
                     }
 
@@ -1532,11 +1674,13 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             .Margin(0, 6, 0, 0)
             .HAlign(HorizontalAlignment.Stretch);
 
-        var timelineA11y = segments.Count > 0
-            ? L10n.F("24 小时活跃时间轴，共 {0} 段活跃记录", segments.Count)
-            : L10n.T("24 小时活跃时间轴，当日暂无记录");
+        var timelineA11y = BuildIdleTimelineA11y(Props);
 
-        return VStack(0, ribbon, axisGrid, readoutSlot)
+        return VStack(0,
+                ribbon,
+                axisGrid,
+                readoutSlot,
+                Border(announce.Region).Height(0).IsHitTestVisible(false))
             .AutomationName(timelineA11y);
     }
 
@@ -1547,8 +1691,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
 
         var props = state.Props;
         var segments = props.Segments;
-        var rawIdx = segments.Count == 0 ? -1 : state.HoveredIdx;
-        var safeIdx = rawIdx >= 0 && rawIdx < segments.Count ? rawIdx : (rawIdx == -2 && segments.Count > 0 ? -2 : -1);
+        var safeIdx = ResolveActiveSegmentIndex(state);
         var blankMinute = safeIdx == -2 && state.HoverRatio >= 0
             ? (int)Math.Round(state.HoverRatio * 24 * 60)
             : -1;
@@ -1564,7 +1707,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         if (safeIdx >= 0)
         {
             var seg = segments[safeIdx];
-            var dotColor = DataVizPalette.ColorAt(seg.ColorIndex);
+            var dotColor = state.IsHighContrast
+                ? ResolveHighContrastColor("SystemColorHighlightColor", "SystemColorHighlightColorBrush", Colors.Yellow)
+                : DataVizPalette.ColorAt(seg.ColorIndex);
             var mins = Math.Max(0, seg.Secs / 60);
             var durText = UsageCharts.FormatMinsShort(mins);
 
@@ -1716,6 +1861,114 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         {
             var appId = state.Props.Segments[idx].AppId;
             state.Props.OnSelectApp?.Invoke(appId);
+        }
+    }
+
+    private static void SyncKeyboardFocusVisual(CanvasControl ctrl, RibbonState state, bool announceNow)
+    {
+        var segments = state.Props.Segments;
+        if (state.FocusedIdx >= 0 && state.FocusedIdx < segments.Count)
+        {
+            var spoken = FormatSegmentSpokenText(segments[state.FocusedIdx]);
+            AutomationProperties.SetName(ctrl, spoken);
+            if (announceNow)
+            {
+                state.Announce?.Invoke(spoken);
+            }
+        }
+        else
+        {
+            AutomationProperties.SetName(ctrl, BuildIdleTimelineA11y(state.Props));
+        }
+
+        ctrl.Invalidate();
+        SyncReadoutVisual(state, force: true);
+    }
+
+    private static void OnCanvasGotFocus(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
+        state.HasKeyboardFocus = true;
+        var count = state.Props.Segments.Count;
+        if (count > 0)
+        {
+            if (state.FocusedIdx < 0 || state.FocusedIdx >= count)
+            {
+                state.FocusedIdx = state.HoveredIdx >= 0 && state.HoveredIdx < count ? state.HoveredIdx : 0;
+            }
+            SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
+        }
+    }
+
+    private static void OnCanvasLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
+        state.HasKeyboardFocus = false;
+        if (state.FocusedIdx != -1)
+        {
+            state.FocusedIdx = -1;
+            ctrl.Invalidate();
+        }
+        AutomationProperties.SetName(ctrl, BuildIdleTimelineA11y(state.Props));
+        SyncReadoutVisual(state, force: false);
+    }
+
+    private static void OnCanvasKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
+        var segments = state.Props.Segments;
+        var count = segments.Count;
+        if (count == 0) return;
+
+        switch (e.Key)
+        {
+            case VirtualKey.Left:
+                state.FocusedIdx = state.FocusedIdx < 0 ? count - 1 : Math.Max(0, state.FocusedIdx - 1);
+                state.HoveredIdx = -1;
+                state.HoverRatio = -1.0;
+                state.LastCursorBucket = -1;
+                e.Handled = true;
+                SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
+                break;
+
+            case VirtualKey.Right:
+                state.FocusedIdx = state.FocusedIdx < 0 ? 0 : Math.Min(count - 1, state.FocusedIdx + 1);
+                state.HoveredIdx = -1;
+                state.HoverRatio = -1.0;
+                state.LastCursorBucket = -1;
+                e.Handled = true;
+                SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
+                break;
+
+            case VirtualKey.Home:
+                state.FocusedIdx = 0;
+                state.HoveredIdx = -1;
+                state.HoverRatio = -1.0;
+                state.LastCursorBucket = -1;
+                e.Handled = true;
+                SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
+                break;
+
+            case VirtualKey.End:
+                state.FocusedIdx = count - 1;
+                state.HoveredIdx = -1;
+                state.HoverRatio = -1.0;
+                state.LastCursorBucket = -1;
+                e.Handled = true;
+                SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
+                break;
+
+            case VirtualKey.Enter:
+            case VirtualKey.Space:
+            {
+                var activeIdx = ResolveActiveSegmentIndex(state);
+                if (activeIdx >= 0 && activeIdx < count && state.Props.OnSelectApp is not null)
+                {
+                    state.Props.OnSelectApp(segments[activeIdx].AppId);
+                    e.Handled = true;
+                }
+                break;
+            }
         }
     }
 }

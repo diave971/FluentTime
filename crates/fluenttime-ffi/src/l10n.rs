@@ -297,6 +297,29 @@ pub fn format_delta_text(
     })
 }
 
+/// 主页趋势卡紧凑差值短文案（覆盖 6 种语言，无红绿好坏评判）。
+pub fn format_delta_compact_text(delta_secs: i64, locale: Locale) -> String {
+    let abs = delta_secs.abs();
+    if abs < 60 {
+        return match locale {
+            Locale::ZhCn | Locale::ZhTw => "持平",
+            Locale::EnUs => "Same",
+            Locale::JaJp => "ほぼ同じ",
+            Locale::KoKr => "비슷함",
+            Locale::RuRu => "Без изм.",
+        }
+        .to_string();
+    }
+    let dur = fluenttime_core::i18n::format_short_duration_in(abs, locale);
+    let more = delta_secs > 0;
+    match locale {
+        Locale::ZhCn | Locale::ZhTw => format!("{} {dur}", if more { "多" } else { "少" }),
+        Locale::EnUs | Locale::JaJp | Locale::KoKr | Locale::RuRu => {
+            format!("{}{dur}", if more { "+" } else { "-" })
+        }
+    }
+}
+
 pub fn format_count_delta_text(
     delta: i64,
     prev: i64,
@@ -2302,9 +2325,14 @@ mod tests {
             assert!(!vk_label(0x20, loc).is_empty());
             assert!(!vk_label(0xA0, loc).is_empty());
             assert!(!vk_label(0x61, loc).is_empty());
-            for ime_vk in [0x15, 0x19, 0x1C, 0x1D, 0xE2, 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5] {
+            for ime_vk in [
+                0x15, 0x19, 0x1C, 0x1D, 0xE2, 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5,
+            ] {
                 let lbl = vk_label(ime_vk, loc);
-                assert!(!lbl.is_empty() && !lbl.starts_with("VK 0x"), "vk=0x{ime_vk:02X} loc={loc:?} got={lbl}");
+                assert!(
+                    !lbl.is_empty() && !lbl.starts_with("VK 0x"),
+                    "vk=0x{ime_vk:02X} loc={loc:?} got={lbl}"
+                );
             }
             assert_eq!(vk_label_for_layout(0xC0, loc, KeyboardLayout::Jis109), "@");
             assert_eq!(vk_label_for_layout(0xDE, loc, KeyboardLayout::Jis109), "^");
@@ -2406,10 +2434,24 @@ mod tests {
             assert_eq!(format_widget_keys_delta_text(500, 0, loc), None);
             assert!(format_widget_keys_delta_text(500, 300, loc).is_some());
             assert!(format_widget_keys_delta_text(300, 300, loc).is_some());
-            assert_eq!(format_widget_keys_delta_text_for_day(500, 0, false, loc), None);
+            assert_eq!(
+                format_widget_keys_delta_text_for_day(500, 0, false, loc),
+                None
+            );
             assert!(format_widget_keys_delta_text_for_day(500, 300, false, loc).is_some());
             assert!(format_widget_keys_delta_text_for_day(300, 300, false, loc).is_some());
+            assert!(!format_delta_compact_text(0, loc).is_empty());
+            assert!(!format_delta_compact_text(4500, loc).is_empty());
+            assert!(!format_delta_compact_text(-1200, loc).is_empty());
         }
+        assert_eq!(format_delta_compact_text(0, Locale::ZhCn), "持平");
+        assert_eq!(
+            format_delta_compact_text(4500, Locale::ZhCn),
+            "多 1小时15分"
+        );
+        assert_eq!(format_delta_compact_text(-1200, Locale::ZhCn), "少 20分");
+        assert_eq!(format_delta_compact_text(4500, Locale::EnUs), "+1h 15m");
+        assert_eq!(format_delta_compact_text(-1200, Locale::EnUs), "-20m");
         assert_eq!(
             format_widget_week_delta_text(30 * 60, Some(12 * 60), Locale::EnUs).as_deref(),
             Some("+18m")
@@ -2424,7 +2466,10 @@ mod tests {
         );
         assert_eq!(format_widget_streak_text(14, Locale::ZhCn), "14 天");
         assert_eq!(format_widget_streak_text(14, Locale::EnUs), "14d");
-        assert_eq!(format_widget_total_days_text(42, Locale::ZhCn), "累计 42 天");
+        assert_eq!(
+            format_widget_total_days_text(42, Locale::ZhCn),
+            "累计 42 天"
+        );
         assert_eq!(format_widget_total_days_text(42, Locale::EnUs), "42 days");
     }
 }

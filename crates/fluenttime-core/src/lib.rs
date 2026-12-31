@@ -20,7 +20,6 @@ pub mod paths;
 pub mod reminder;
 pub mod report;
 pub mod stats;
-pub mod update;
 
 #[cfg(test)]
 pub(crate) mod testutil;

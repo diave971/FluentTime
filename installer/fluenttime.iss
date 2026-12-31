@@ -1,8 +1,8 @@
-﻿; FluentTime 安装脚本（Inno Setup 6.3+）
+﻿; FluentTime 安装脚本（Inno Setup 6.3+ / 7.x）
 ;
 ; 一般不直接编译这个文件，而是运行 scripts/package.ps1：
-;   它先执行 Native AOT Release 发布，再调用 ISCC.exe /DAppVersion=<版本> /DPublishDir=<发布目录> installer\fluenttime.iss
-; 手动编译：ISCC.exe /DAppVersion=0.1.0 installer\fluenttime.iss
+;   它先执行 Native AOT Release 发布，再调用 ISCC.exe /DAppVersion=<版本> /DTargetArch=<x64|arm64> /DPublishDir=<发布目录> installer\fluenttime.iss
+; 手动编译：ISCC.exe /DAppVersion=1.2612.2 /DTargetArch=x64 installer\fluenttime.iss
 ;
 ; 本文件必须保存为 UTF-8（带 BOM，CRLF），否则中文会乱码。
 ; 路径均相对于本文件所在目录（installer\）。
@@ -11,8 +11,24 @@
   #define AppVersion "0.0.0-dev"
 #endif
 
+#ifndef TargetArch
+  #define TargetArch "x64"
+#endif
+
+#if LowerCase(TargetArch) == "arm64"
+  #define NormalizedArch    "arm64"
+  #define ArchAllowed       "arm64"
+  #define DefaultPublishDir "..\src\FluentTime.App\bin\ARM64\Release\net10.0-windows10.0.22621.0\win-arm64\publish"
+#elif LowerCase(TargetArch) == "x64"
+  #define NormalizedArch    "x64"
+  #define ArchAllowed       "x64compatible"
+  #define DefaultPublishDir "..\src\FluentTime.App\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\publish"
+#else
+  #error Unsupported TargetArch: must be x64 or arm64
+#endif
+
 #ifndef PublishDir
-  #define PublishDir "..\src\FluentTime.App\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\publish"
+  #define PublishDir DefaultPublishDir
 #endif
 
 #define AppName       "FluentTime"
@@ -48,14 +64,14 @@ UsePreviousAppDir=yes
 UsePreviousTasks=yes
 UsedUserAreasWarning=no
 
-; Windows 10 1903+，x64
+; Windows 10 1903+（按 TargetArch 自动切换 x64compatible / arm64）
 MinVersion=10.0.18362
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#ArchAllowed}
 
-; 输出 → dist\FluentTime-Setup-<版本>.exe
+; 输出 → dist\FluentTime-Setup-<版本>-<架构>.exe
 OutputDir=..\dist
-OutputBaseFilename=FluentTime-Setup-{#AppVersion}
+OutputBaseFilename=FluentTime-Setup-{#AppVersion}-{#NormalizedArch}
 Compression=lzma2/max
 SolidCompression=yes
 
@@ -120,7 +136,7 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppAumid}"; ValueType: dw
 Filename: "{app}\{#DaemonExe}"; WorkingDir: "{app}"; Flags: nowait
 ; 可选：立即打开界面
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
-; 从应用内更新触发的静默安装（带 /relaunch=1）：装完重新打开界面
+; 静默安装并带 /relaunch=1 时：装完重新打开界面
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallRun]

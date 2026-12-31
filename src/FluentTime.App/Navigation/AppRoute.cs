@@ -48,7 +48,9 @@ internal abstract record AppRoute
             "主页" => "home",
             "键盘与鼠标" => "keyboard",
             "周期报告" => "reports",
+            "里程碑" => "achievements",
             "提醒与通知" => "notifications",
+            "设置" => "settings",
             _ => "screen"
         },
         Keyboard => "keyboard",

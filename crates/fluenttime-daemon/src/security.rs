@@ -115,17 +115,12 @@ pub struct SecurityAttrs {
 }
 
 impl SecurityAttrs {
-    /// 允许 SYSTEM、管理员组及当前用户完全访问，并将强制完整性标签设为 Medium，
-    /// 使标准权限的 `FluentTime.exe` / `FluentTimeDaemon.exe --quit` 能与提权后台通信，同时拦截其他用户和低完整性沙箱。
-    pub fn current_user_medium() -> Option<Self> {
-        let sid = current_user_sid()?;
-        let sddl = wide(format!(
-            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})S:(ML;;NW;;;ME)"
-        ));
+    fn from_sddl(sddl: &str) -> Option<Self> {
+        let wide_sddl = wide(sddl);
         let mut sd: *mut c_void = std::ptr::null_mut();
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
+                wide_sddl.as_ptr(),
                 SDDL_REVISION_1,
                 &mut sd,
                 std::ptr::null_mut(),
@@ -140,6 +135,30 @@ impl SecurityAttrs {
             bInheritHandle: FALSE,
         };
         Some(SecurityAttrs { sd, sa })
+    }
+
+    /// 仅允许 SYSTEM、管理员组及当前用户访问（Owner-Only DACL，适用于非提权进程）。
+    pub fn current_user_only() -> Option<Self> {
+        let sid = current_user_sid()?;
+        Self::from_sddl(&format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"))
+    }
+
+    /// 允许 SYSTEM、管理员组及当前用户完全访问，并将强制完整性标签设为 Medium，
+    /// 使标准权限的 `FluentTime.exe` / `FluentTimeDaemon.exe --quit` 能与提权后台通信，同时拦截其他用户和低完整性沙箱。
+    pub fn current_user_medium() -> Option<Self> {
+        let sid = current_user_sid()?;
+        Self::from_sddl(&format!(
+            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})S:(ML;;NW;;;ME)"
+        ))
+    }
+
+    /// 按当前进程提权状态返回对应安全描述符：提权附加 Medium 完整性标签，非提权使用 Owner-Only DACL。
+    pub fn for_current_process() -> Option<Self> {
+        if is_elevated() {
+            Self::current_user_medium()
+        } else {
+            Self::current_user_only()
+        }
     }
 
     pub fn as_ptr(&self) -> *const SECURITY_ATTRIBUTES {
@@ -180,7 +199,56 @@ pub fn relaunch_elevated(hwnd: HWND) -> bool {
     ret as usize > 32
 }
 
-/// 仅后台需要管理员权限。界面、仪式卡片和更新程序使用同一用户的普通令牌。
+/// 按 Windows `CommandLineToArgvW` 规则转义单个命令行参数。
+fn quote_windows_arg(arg: &str, force_quote: bool) -> String {
+    let needs_quote = force_quote
+        || arg.is_empty()
+        || arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'));
+    if !needs_quote {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// 构造传给 `CreateProcessWithTokenW` 的安全 Windows 命令行字符串。
+fn format_windows_command_line(program: &Path, args: &[&str]) -> String {
+    let mut cmd = quote_windows_arg(&program.to_string_lossy(), true);
+    for arg in args {
+        cmd.push(' ');
+        cmd.push_str(&quote_windows_arg(arg, false));
+    }
+    cmd
+}
+
+/// 仅后台需要管理员权限。界面与仪式卡片使用同一用户的普通令牌。
 pub fn spawn_ui(exe: &Path, args: &[&str]) -> io::Result<()> {
     if !is_elevated() {
         return std::process::Command::new(exe)
@@ -210,8 +278,7 @@ pub fn spawn_ui(exe: &Path, args: &[&str]) -> io::Result<()> {
         ..Default::default()
     };
     let mut child = PROCESS_INFORMATION::default();
-    // 参数仅包含内部开关、卡片类型、日期和成就 ID。完整路径单独传递。
-    let mut command = wide(format!("FluentTime.exe {}", args.join(" ")));
+    let mut command = wide(format_windows_command_line(exe, args));
     if unsafe {
         CreateProcessWithTokenW(
             limited.0,
@@ -238,10 +305,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_medium_security_attrs_for_current_user() {
+    fn builds_owner_only_and_medium_security_attrs_for_current_user() {
         let sid = current_user_sid().expect("能取到当前用户 SID");
         assert!(sid.starts_with("S-1-"));
-        let sa = SecurityAttrs::current_user_medium().expect("能生成跨完整性安全描述符");
-        assert!(!sa.as_ptr().is_null());
+        let owner_only = SecurityAttrs::current_user_only().expect("能生成 Owner-Only 安全描述符");
+        assert!(!owner_only.as_ptr().is_null());
+        let medium = SecurityAttrs::current_user_medium().expect("能生成跨完整性安全描述符");
+        assert!(!medium.as_ptr().is_null());
+        let auto = SecurityAttrs::for_current_process().expect("按当前提权状态生成安全描述符");
+        assert!(!auto.as_ptr().is_null());
+    }
+
+    #[test]
+    fn windows_command_line_quotes_spaces_quotes_and_trailing_backslashes() {
+        let exe = Path::new(r"C:\Program Files\FluentTime\FluentTime.exe");
+        assert_eq!(
+            format_windows_command_line(exe, &[]),
+            r#""C:\Program Files\FluentTime\FluentTime.exe""#
+        );
+        assert_eq!(
+            format_windows_command_line(
+                exe,
+                &[
+                    "--uri",
+                    "fluenttime://open/screen?q=hello world",
+                    "",
+                    r#"a\"b"#,
+                    r"C:\Data Dir\"
+                ]
+            ),
+            r#""C:\Program Files\FluentTime\FluentTime.exe" --uri "fluenttime://open/screen?q=hello world" "" "a\\\"b" "C:\Data Dir\\""#
+        );
     }
 }
