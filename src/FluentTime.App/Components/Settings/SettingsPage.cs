@@ -2375,7 +2375,7 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
 
     private static Element BuildAboutCard(string version, bool expanded, Action<bool> setExpanded)
     {
-        const string fallbackVersion = "1.2701.1";
+        const string fallbackVersion = "1.2701.1.0";
         var logoElement = BuildAppLogo(28);
         var packageVersion = PackageIdentity.TryGetPackageVersion();
         var versionText = !string.IsNullOrWhiteSpace(packageVersion)
