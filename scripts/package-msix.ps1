@@ -41,19 +41,22 @@ function Format-Size([long]$bytes) {
     if ($bytes -ge 1MB) { '{0:N2} MB' -f ($bytes / 1MB) } else { '{0:N0} KB' -f ($bytes / 1KB) }
 }
 
-function ConvertTo-MsixVersion([string]$raw) {
+function ConvertTo-MsixVersion([string]$raw, [bool]$requireZeroRevision = $false) {
     $clean = ($raw -replace '^[vV]', '').Split('+')[0].Split('-')[0]
     $parts = $clean.Split('.')
     if ($parts.Length -lt 3 -or $parts.Length -gt 4) {
-        throw "无法将版本号转换为 MSIX 四段格式（Major.Minor.Build.0）：$raw"
+        throw "无法将版本号转换为 MSIX 四段格式（Major.YYMM.Build.Revision）：$raw"
     }
     foreach ($p in $parts) {
         if ($p -notmatch '^\d+$') {
             throw "版本号包含非数字段：$raw"
         }
     }
-    # Microsoft Store 要求第四位 Revision 为 0（由商店保留自用）
-    return "$($parts[0]).$($parts[1]).$($parts[2]).0"
+    $revision = if ($parts.Length -eq 4) { [int]$parts[3] } else { 0 }
+    if ($requireZeroRevision -and $revision -ne 0) {
+        throw "Microsoft Store 要求 MSIX 第 4 位 Revision 必须为 0（当前为 $raw）。第 4 位非 0 的小版本仅用于 GitHub Release 或本地侧载；如需上架商店，请递增第 3 位并将第 4 位归 0。"
+    }
+    return "$($parts[0]).$($parts[1]).$($parts[2]).$revision"
 }
 
 # ---- 1. 校验 winapp CLI
@@ -63,20 +66,29 @@ if (-not $winappCmd) {
     exit 1
 }
 
-# ---- 2. 读取 Cargo.toml 版本号与 store.config.json
-$cargoVersion = $null
-$inSection = $false
-foreach ($line in Get-Content (Join-Path $repoRoot 'Cargo.toml') -Encoding UTF8) {
-    $t = $line.Trim()
-    if ($t -match '^\[.*\]$') { $inSection = ($t -eq '[workspace.package]'); continue }
-    if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') { $cargoVersion = $Matches[1]; break }
+# ---- 2. 优先读取 FluentTime.App.csproj 的四段版本号（回退 Cargo.toml）与 store.config.json
+$projectVersion = $null
+$csprojPath = Join-Path $repoRoot 'src\FluentTime.App\FluentTime.App.csproj'
+if (Test-Path -LiteralPath $csprojPath -PathType Leaf) {
+    $csprojRaw = Get-Content -LiteralPath $csprojPath -Raw -Encoding UTF8
+    if ($csprojRaw -match '<Version\b[^>]*>([^<]+)</Version>') {
+        $projectVersion = $Matches[1].Trim()
+    }
 }
-if (-not $cargoVersion) {
-    throw '没能从 Cargo.toml 的 [workspace.package] 读到 version'
+if (-not $projectVersion) {
+    $inSection = $false
+    foreach ($line in Get-Content (Join-Path $repoRoot 'Cargo.toml') -Encoding UTF8) {
+        $t = $line.Trim()
+        if ($t -match '^\[.*\]$') { $inSection = ($t -eq '[workspace.package]'); continue }
+        if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') { $projectVersion = $Matches[1]; break }
+    }
+}
+if (-not $projectVersion) {
+    throw '没能从 FluentTime.App.csproj 或 Cargo.toml 读到版本号'
 }
 
-$semver = if ([string]::IsNullOrWhiteSpace($Version)) { $cargoVersion } else { $Version.Trim() -replace '^[vV]', '' }
-$msixVersion = ConvertTo-MsixVersion $semver
+$semver = if ([string]::IsNullOrWhiteSpace($Version)) { $projectVersion } else { $Version.Trim() -replace '^[vV]', '' }
+$msixVersion = ConvertTo-MsixVersion $semver ([bool]$Store)
 
 $configPath = Join-Path $repoRoot 'packaging\store.config.json'
 if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {

@@ -1,9 +1,10 @@
 # 发版：推送 v* 标签 → 双架构（x64 + ARM64）Native AOT + Rust Release 构建 → Inno Setup 打包 → 创建 GitHub Release 并上传双架构安装包与 SHA256SUMS.txt。
 #
-#   1. 运行 scripts/release.ps1 <版本>（原子同步全仓版本号、更新 Cargo.lock、提交并打标签）
-#   2. git push origin main v<版本>
+# 版本号规则：v大版本.年份|月份.递增版本.递增小版本（四段式，如 v1.2701.1.0；Cargo.toml 自动对应前三段 1.2701.1）。
+#   1. 运行 scripts/release.ps1 <四段版本>（原子同步全仓版本号、更新 Cargo.lock、提交并打标签）
+#   2. git push origin main v<四段版本>
 #
-# 标签里带 `-`（例如 v1.2612.3-beta.1）会发成预发布版本。
+# 标签里带 `-`（例如 v1.2701.1.0-beta.1）会发成预发布版本。
 name: release
 
 on:
@@ -37,6 +38,11 @@ jobs:
           $tag = '${{ github.ref_name }}'
           $ver = $tag -replace '^v', ''
 
+          if ($ver -notmatch '^(\d+)\.(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') {
+            throw "标签 $tag 不符合四段版本规范（v大版本.YYMM.递增版本.递增小版本，例如 v1.2701.1.0）"
+          }
+          $expectedCargo = "$($Matches[1]).$($Matches[2]).$($Matches[3])$($Matches[5])"
+
           $cargo = $null
           $inSection = $false
           foreach ($line in Get-Content -LiteralPath 'Cargo.toml' -Encoding UTF8) {
@@ -45,13 +51,14 @@ jobs:
             if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') { $cargo = $Matches[1]; break }
           }
           if (-not $cargo) { throw '未能从 Cargo.toml 的 [workspace.package] 读取版本号' }
-          if ($cargo -ne $ver) { throw "标签 $tag 与 Cargo.toml 的版本 $cargo 不一致" }
+          if ($cargo -ne $expectedCargo) { throw "标签 $tag 对应的 Cargo 三段版本 ($expectedCargo) 与 Cargo.toml 的版本 ($cargo) 不一致" }
 
           $csprojRaw = Get-Content -LiteralPath 'src/FluentTime.App/FluentTime.App.csproj' -Raw -Encoding UTF8
-          if ($csprojRaw -match '<Version\b[^>]*>([^<]+)</Version>') {
-            $csprojVer = $Matches[1].Trim()
-            if ($csprojVer -ne $ver) { throw "标签 $tag 与 FluentTime.App.csproj 的 <Version> ($csprojVer) 不一致" }
+          if ($csprojRaw -notmatch '<Version\b[^>]*>([^<]+)</Version>') {
+            throw '未能从 FluentTime.App.csproj 读取 <Version>'
           }
+          $csprojVer = $Matches[1].Trim()
+          if ($csprojVer -ne $ver) { throw "标签 $tag 与 FluentTime.App.csproj 的 <Version> ($csprojVer) 不一致" }
 
           "version=$ver" >> $env:GITHUB_OUTPUT
           "prerelease=$($ver.Contains('-').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT

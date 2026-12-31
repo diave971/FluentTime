@@ -1,11 +1,16 @@
 ﻿# 准备发版：一键原子同步全仓版本号 → 更新 Cargo.lock → 提交 → 打标签。
+# 版本号规范：v大版本.年份|月份.递增版本.递增小版本（四段式，例如 1.2701.1.0 或 1.2701.1.1）。
+#   - Git Tag / GitHub Release / .csproj / Package.appxmanifest / 应用内关于页：完整四段版本（如 1.2701.1.0）
+#   - Cargo.toml / Cargo.lock：受 Cargo SemVer 限制，自动取前三段（如 1.2701.1）
+#   - Microsoft Store 要求第 4 位为 0；非 0 小版本仅用于 GitHub Release 或本地侧载。
 # 不会自动推送，确认无误后推送标签即由 GitHub Actions 自动构建双架构安装包并发布。
 #
 # 用法：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2612.3
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2612.3-beta.1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2612.3 -DryRun
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2612.3 -NoCommit
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2701.1.0
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2701.1.1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2701.1.0-beta.1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2701.1.0 -DryRun
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 1.2701.1.0 -NoCommit
 
 [CmdletBinding()]
 param(
@@ -21,21 +26,24 @@ $root = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 Set-Location -LiteralPath $root
 
 $Version = $Version.Trim() -replace '^[vV]', ''
-if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') {
-    Write-Host "版本号格式不对：$Version（例如 1.2612.3 或 1.2612.3-beta.1）" -ForegroundColor Red
+if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') {
+    Write-Host "版本号格式不对：$Version（请使用四段式：大版本.YYMM.递增版本.递增小版本，例如 1.2701.1.0 或 1.2701.1.0-beta.1）" -ForegroundColor Red
     exit 1
 }
 
 $major = [int]$Matches[1]
 $minor = [int]$Matches[2]
 $patch = [int]$Matches[3]
-foreach ($seg in @($major, $minor, $patch)) {
+$revision = [int]$Matches[4]
+$prerelease = if ($Matches[5]) { $Matches[5] } else { '' }
+foreach ($seg in @($major, $minor, $patch, $revision)) {
     if ($seg -lt 0 -or $seg -gt 65535) {
         Write-Host "版本号数值段超出 Windows AssemblyVersion / MSIX 限制（0..65535）：$Version" -ForegroundColor Red
         exit 1
     }
 }
-$fourPartVersion = "$major.$minor.$patch.0"
+$fourPartVersion = "$major.$minor.$patch.$revision"
+$cargoVersion = "$major.$minor.$patch$prerelease"
 
 if (-not $DryRun -and -not $NoCommit) {
     $dirty = & git status --porcelain
@@ -170,11 +178,11 @@ function Add-PlannedWrite([string]$relPath, [hashtable]$meta, [string]$newText, 
     }
 }
 
-# 1.1 Cargo.toml
+# 1.1 Cargo.toml（受 Cargo SemVer 语法限制，取前三段 + 可选预发布后缀）
 $cargoRel = 'Cargo.toml'
 $cargoMeta = Read-Utf8FileWithMeta (Join-Path $root $cargoRel)
-$cargoRes = Update-CargoWorkspaceVersion $cargoMeta.Text $Version
-Add-PlannedWrite $cargoRel $cargoMeta $cargoRes.Content "$($cargoRes.OldValue) -> $Version"
+$cargoRes = Update-CargoWorkspaceVersion $cargoMeta.Text $cargoVersion
+Add-PlannedWrite $cargoRel $cargoMeta $cargoRes.Content "$($cargoRes.OldValue) -> $cargoVersion"
 
 # 1.2 src/FluentTime.App/FluentTime.App.csproj
 $csprojRel = 'src/FluentTime.App/FluentTime.App.csproj'
@@ -205,7 +213,7 @@ $settingsRel = 'src/FluentTime.App/Components/Settings/SettingsPage.cs'
 $settingsFull = Join-Path $root $settingsRel
 if (Test-Path -LiteralPath $settingsFull -PathType Leaf) {
     $settingsMeta = Read-Utf8FileWithMeta $settingsFull
-    $settingsRes = Update-RegexMatch -Content $settingsMeta.Text -Pattern '(string\.IsNullOrWhiteSpace\(version\)\s*\?\s*")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)("\s*:\s*version)' -NewValue $Version -Label $settingsRel -Required $false
+    $settingsRes = Update-RegexMatch -Content $settingsMeta.Text -Pattern '(const\s+string\s+fallbackVersion\s*=\s*")(\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)(";)' -NewValue $Version -Label $settingsRel -Required $false
     if ($settingsRes.Matched) {
         Add-PlannedWrite $settingsRel $settingsMeta $settingsRes.Content "$($settingsRes.OldValue) -> $Version"
     }
@@ -213,9 +221,9 @@ if (Test-Path -LiteralPath $settingsFull -PathType Leaf) {
 
 $storeDocRel = 'packaging/STORE_SUBMISSION.md'
 $storeDocFull = Join-Path $root $storeDocRel
-if (Test-Path -LiteralPath $storeDocFull -PathType Leaf) {
+if ($revision -eq 0 -and (Test-Path -LiteralPath $storeDocFull -PathType Leaf)) {
     $storeDocMeta = Read-Utf8FileWithMeta $storeDocFull
-    $storeDocRes = Update-RegexMatch -Content $storeDocMeta.Text -Pattern '(FluentTime-)(\d+\.\d+\.\d+\.0)(-x64\.msix)' -NewValue $fourPartVersion -Label $storeDocRel -Required $false
+    $storeDocRes = Update-RegexMatch -Content $storeDocMeta.Text -Pattern '(FluentTime-)(\d+\.\d+\.\d+\.\d+)(-x64\.msix)' -NewValue $fourPartVersion -Label $storeDocRel -Required $false
     if ($storeDocRes.Matched) {
         Add-PlannedWrite $storeDocRel $storeDocMeta $storeDocRes.Content "$($storeDocRes.OldValue) -> $fourPartVersion"
     }
@@ -230,7 +238,10 @@ if (-not (Test-Path -LiteralPath $lockFull -PathType Leaf)) {
 $backups.Add($lockFull, [System.IO.File]::ReadAllBytes($lockFull))
 $stagedRelPaths.Add($lockRel)
 
-Write-Host "==> 目标版本：$Version（MSIX / Assembly 四段版本：$fourPartVersion）" -ForegroundColor Cyan
+Write-Host "==> 目标发布版本：v$Version（四段 Assembly/MSIX：$fourPartVersion；Cargo SemVer：$cargoVersion）" -ForegroundColor Cyan
+if ($revision -ne 0) {
+    Write-Host "注意：第 4 段小版本为 $revision（非 0），仅适用于 GitHub Release / 本地侧载，不可直接提交 Microsoft Store。" -ForegroundColor Yellow
+}
 foreach ($note in $changeNotes) {
     Write-Host $note
 }

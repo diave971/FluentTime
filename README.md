@@ -8,7 +8,19 @@
   Windows 11 本地屏幕使用时间与键鼠统计工具。
 </p>
 
+<p align="center">
+  <a href="https://apps.microsoft.com/detail/9P89SFC9F6VB">Microsoft Store 下载</a> ·
+  <a href="https://github.com/diave971/FluentTime/releases">GitHub Releases</a>
+</p>
+
 基于 [Mystic-Stars/echo](https://github.com/Mystic-Stars/echo) 重构，保留了 Rust 后台采集与统计核心，界面换成纯 C# 写的 WinUI 3（`Microsoft.UI.Reactor` + `.NET 10 Native AOT` + Win2D），样式跟着 Windows 11 的 Mica 和系统主题色走。
+
+## 下载与安装
+
+| 渠道 | 地址 | 说明 |
+| :--- | :--- | :--- |
+| **Microsoft Store（推荐）** | [前往 Microsoft Store 获取 FluentTime](https://apps.microsoft.com/detail/9P89SFC9F6VB) | 支持 Windows 11 桌面小组件、自动更新，采用系统托管运行时（Store ID：`9P89SFC9F6VB`） |
+| **GitHub Releases** | [下载单用户安装包（x64 / ARM64）](https://github.com/diave971/FluentTime/releases) | 提供免管理员权限的 Inno Setup 安装程序与 `SHA256SUMS.txt` 校验文件（不含 Windows 11 桌面小组件） |
 
 ## 能做什么
 

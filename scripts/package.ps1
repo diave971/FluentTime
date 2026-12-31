@@ -24,26 +24,36 @@ function ConvertTo-FourPartVersion([string]$raw) {
     $clean = ($raw -replace '^[vV]', '').Split('+')[0].Split('-')[0]
     $parts = $clean.Split('.')
     if ($parts.Length -lt 3 -or $parts.Length -gt 4) {
-        throw "无法将版本号转换为四段格式（Major.Minor.Build.0）：$raw"
+        throw "无法将版本号转换为四段格式（Major.YYMM.Build.Revision）：$raw"
     }
     foreach ($p in $parts) {
         if ($p -notmatch '^\d+$') {
             throw "版本号包含非数字段：$raw"
         }
     }
-    return "$($parts[0]).$($parts[1]).$($parts[2]).0"
+    $revision = if ($parts.Length -eq 4) { $parts[3] } else { '0' }
+    return "$($parts[0]).$($parts[1]).$($parts[2]).$revision"
 }
 
-# ---- 1. 从根 Cargo.toml 的 [workspace.package] 读版本号
+# ---- 1. 优先从 FluentTime.App.csproj 读取四段完整版本号（回退 Cargo.toml）
 $version = $null
-$inSection = $false
-foreach ($line in Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Encoding UTF8) {
-    $t = $line.Trim()
-    if ($t -match '^\[.*\]$') { $inSection = ($t -eq '[workspace.package]'); continue }
-    if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
+$csprojPath = Join-Path $root 'src\FluentTime.App\FluentTime.App.csproj'
+if (Test-Path -LiteralPath $csprojPath -PathType Leaf) {
+    $csprojRaw = Get-Content -LiteralPath $csprojPath -Raw -Encoding UTF8
+    if ($csprojRaw -match '<Version\b[^>]*>([^<]+)</Version>') {
+        $version = $Matches[1].Trim()
+    }
 }
 if (-not $version) {
-    Write-Host '错误：没能从 Cargo.toml 的 [workspace.package] 读到 version' -ForegroundColor Red
+    $inSection = $false
+    foreach ($line in Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Encoding UTF8) {
+        $t = $line.Trim()
+        if ($t -match '^\[.*\]$') { $inSection = ($t -eq '[workspace.package]'); continue }
+        if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
+    }
+}
+if (-not $version) {
+    Write-Host '错误：没能从 FluentTime.App.csproj 或 Cargo.toml 读到版本号' -ForegroundColor Red
     exit 1
 }
 $fourPartVersion = ConvertTo-FourPartVersion $version

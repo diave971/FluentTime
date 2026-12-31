@@ -2375,11 +2375,14 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
 
     private static Element BuildAboutCard(string version, bool expanded, Action<bool> setExpanded)
     {
+        const string fallbackVersion = "1.2701.1";
         var logoElement = BuildAppLogo(28);
         var packageVersion = PackageIdentity.TryGetPackageVersion();
         var versionText = !string.IsNullOrWhiteSpace(packageVersion)
             ? packageVersion
-            : (string.IsNullOrWhiteSpace(version) ? "1.2701.1" : version);
+            : (string.IsNullOrWhiteSpace(version) || fallbackVersion.StartsWith(version + ".", StringComparison.Ordinal)
+                ? fallbackVersion
+                : version);
 
         var versionBadge = PackageIdentity.IsPackaged ? $"v{versionText} · Store" : $"v{versionText}";
 

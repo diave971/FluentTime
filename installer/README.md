@@ -23,10 +23,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -Arch x6
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -Arch arm64
 ```
 
-流程：读取根目录 `Cargo.toml` 的 `[workspace.package].version` → 执行 `dotnet publish`（按 `-Arch` 切换 `win-x64` / `win-arm64` Release Native AOT，校验 0 条 `IL2*`/`IL3*` 警告且不含 `fluenttime_ffi.pdb`）→ 调用 `ISCC.exe /DAppVersion=<版本> /DTargetArch=<x64|arm64> /DPublishDir=<发布目录> installer\fluenttime.iss` → 输出 `dist\FluentTime-Setup-<版本>-x64.exe` 或 `dist\FluentTime-Setup-<版本>-arm64.exe`。
+流程：优先读取 `src\FluentTime.App\FluentTime.App.csproj` 的四段 `<Version>`（遵循 `大版本.年份|月份.递增版本.递增小版本`，如 `1.2701.1.0`）→ 执行 `dotnet publish`（按 `-Arch` 切换 `win-x64` / `win-arm64` Release Native AOT，校验 0 条 `IL2*`/`IL3*` 警告且不含 `fluenttime_ffi.pdb`）→ 调用 `ISCC.exe /DAppVersion=<版本> /DTargetArch=<x64|arm64> /DPublishDir=<发布目录> installer\fluenttime.iss` → 输出 `dist\FluentTime-Setup-<版本>-x64.exe` 或 `dist\FluentTime-Setup-<版本>-arm64.exe`。
 
 > 若需直接手动调用编译器，也可显式传入架构宏：
-> `ISCC.exe /DAppVersion=1.2612.2 /DTargetArch=arm64 installer\fluenttime.iss`
+> `ISCC.exe /DAppVersion=1.2701.1.0 /DTargetArch=arm64 installer\fluenttime.iss`
 
 ### 简体中文向导
 
