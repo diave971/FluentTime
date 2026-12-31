@@ -63,6 +63,50 @@ pub fn focus_spans(conn: &Connection, range: TimeRange) -> Result<Vec<FocusSpan>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 与区间相交的前台区间（含指定 `include_app_id` 即使其已被排除，供单应用详情保留历史只读记录）。
+pub fn focus_spans_including_app(
+    conn: &Connection,
+    range: TimeRange,
+    include_app_id: AppId,
+) -> Result<Vec<FocusSpan>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.app_id, MAX(f.start_ts, ?1), MIN(f.end_ts, ?2)
+         FROM focus_span f JOIN app a ON a.id = f.app_id
+         WHERE (a.excluded = 0 OR f.app_id = ?3) AND f.start_ts < ?2 AND f.end_ts > ?1
+         ORDER BY f.start_ts",
+    )?;
+    let rows = stmt.query_map(params![range.start, range.end, include_app_id], |r| {
+        Ok(FocusSpan {
+            app_id: r.get(0)?,
+            start_ts: r.get(1)?,
+            end_ts: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 单个应用与区间相交的前台区间（不按 `excluded` 过滤，直接命中 `idx_focus_app_end` 覆盖索引）。
+pub fn focus_spans_for_app(
+    conn: &Connection,
+    app_id: AppId,
+    range: TimeRange,
+) -> Result<Vec<FocusSpan>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT app_id, MAX(start_ts, ?2), MIN(end_ts, ?3)
+         FROM focus_span
+         WHERE app_id = ?1 AND start_ts < ?3 AND end_ts > ?2
+         ORDER BY start_ts",
+    )?;
+    let rows = stmt.query_map(params![app_id, range.start, range.end], |r| {
+        Ok(FocusSpan {
+            app_id: r.get(0)?,
+            start_ts: r.get(1)?,
+            end_ts: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// 屏幕时长（秒）：前台区间与查询区间求交后求和。
 pub fn screen_secs(conn: &Connection, range: TimeRange) -> Result<i64> {
     Ok(conn.query_row(
@@ -185,6 +229,18 @@ pub fn input_by_app(conn: &Connection, range: TimeRange) -> Result<Vec<(AppId, I
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 单个应用的键鼠计数（不按 `excluded` 过滤，供单应用详情展示历史只读记录）。
+pub fn input_for_app(conn: &Connection, app_id: AppId, range: TimeRange) -> Result<InputCounts> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT {INPUT_SUMS} FROM input_minute i
+             WHERE i.app_id = ?1 AND i.minute_ts >= ?2 AND i.minute_ts < ?3"
+        ),
+        params![app_id, range.start, range.end],
+        |r| row_to_counts(r, 0),
+    )?)
+}
+
 /// 各虚拟键码的按下次数（键盘热力图），按次数降序。
 pub fn key_counts(conn: &Connection, range: TimeRange) -> Result<Vec<(u16, i64)>> {
     let mut stmt = conn.prepare_cached(
@@ -231,23 +287,82 @@ pub fn shortcut_counts(conn: &Connection, first: Date, last: Date) -> Result<Vec
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// 每个逻辑日的屏幕时长。
+/// 每个逻辑日的屏幕时长（对任意非空日期集合仅执行单次 `[min_start, max_end)` 查询并在内存单趟累加）。
+#[optimize(speed)]
 pub fn daily_totals(
     conn: &Connection,
     days: &[Date],
     start: DayStart,
     tz: &dyn TimeZone,
 ) -> Result<Vec<DayTotal>> {
-    days.iter()
-        .map(|&day| {
-            let range = TimeRange::from(daytime::day_range(day, start, tz));
-            Ok(DayTotal {
-                day,
-                range,
-                secs: screen_secs(conn, range)?,
-            })
-        })
-        .collect()
+    if days.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ranges: Vec<(Date, TimeRange)> = days
+        .iter()
+        .map(|&day| (day, TimeRange::from(daytime::day_range(day, start, tz))))
+        .collect();
+    let min_start = ranges.iter().map(|(_, r)| r.start).min().unwrap_or(0);
+    let max_end = ranges.iter().map(|(_, r)| r.end).max().unwrap_or(min_start);
+    let spans = focus_spans(conn, TimeRange::new(min_start, max_end))?;
+
+    let is_sorted_disjoint = ranges.windows(2).all(|w| w[0].1.end <= w[1].1.start);
+    let mut totals = vec![0i64; ranges.len()];
+
+    if is_sorted_disjoint {
+        let mut day_idx = 0usize;
+        for s in &spans {
+            while day_idx < ranges.len() && ranges[day_idx].1.end <= s.start_ts {
+                day_idx += 1;
+            }
+            let mut i = day_idx;
+            while i < ranges.len() && ranges[i].1.start < s.end_ts {
+                totals[i] += ranges[i].1.overlap(s.start_ts, s.end_ts);
+                i += 1;
+            }
+        }
+    } else {
+        // 兼容非连续、乱序或含重复日期的调用方：按区间起点排序合并后单趟扫完再回填。
+        let mut order: Vec<(TimeRange, usize)> = ranges
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, r))| (*r, idx))
+            .collect();
+        order.sort_by_key(|(r, _)| (r.start, r.end));
+
+        let mut unique_ranges: Vec<(TimeRange, Vec<usize>)> = Vec::with_capacity(order.len());
+        for (r, idx) in order {
+            match unique_ranges.last_mut() {
+                Some((last_r, indices)) if *last_r == r => indices.push(idx),
+                _ => unique_ranges.push((r, vec![idx])),
+            }
+        }
+
+        let mut unique_totals = vec![0i64; unique_ranges.len()];
+        let mut day_idx = 0usize;
+        for s in &spans {
+            while day_idx < unique_ranges.len() && unique_ranges[day_idx].0.end <= s.start_ts {
+                day_idx += 1;
+            }
+            let mut i = day_idx;
+            while i < unique_ranges.len() && unique_ranges[i].0.start < s.end_ts {
+                unique_totals[i] += unique_ranges[i].0.overlap(s.start_ts, s.end_ts);
+                i += 1;
+            }
+        }
+
+        for ((_, indices), secs) in unique_ranges.into_iter().zip(unique_totals) {
+            for idx in indices {
+                totals[idx] = secs;
+            }
+        }
+    }
+
+    Ok(ranges
+        .into_iter()
+        .zip(totals)
+        .map(|((day, range), secs)| DayTotal { day, range, secs })
+        .collect())
 }
 
 /// `date` 所在周（周一到周日）每天的屏幕时长。
@@ -526,6 +641,56 @@ mod tests {
         assert_eq!(week[0].day, date!(2026 - 12 - 07));
         let secs: Vec<i64> = week.iter().map(|d| d.secs / 60).collect();
         assert_eq!(secs, vec![120, 0, 0, 30, 230, 60, 0]);
+    }
+
+    #[test]
+    fn daily_totals_handles_empty_disjoint_unsorted_and_duplicates() {
+        let (db, ..) = setup();
+        assert!(
+            daily_totals(db.conn(), &[], DayStart::default(), &TZ)
+                .unwrap()
+                .is_empty()
+        );
+        let arbitrary = [
+            date!(2026 - 12 - 12),
+            date!(2026 - 12 - 07),
+            date!(2026 - 12 - 11),
+            date!(2026 - 12 - 10),
+            date!(2026 - 12 - 11),
+        ];
+        let got = daily_totals(db.conn(), &arbitrary, DayStart::default(), &TZ).unwrap();
+        assert_eq!(got.len(), arbitrary.len());
+        for (item, &day) in got.iter().zip(arbitrary.iter()) {
+            assert_eq!(item.day, day);
+            let expected = screen_secs(db.conn(), day_range(day)).unwrap();
+            assert_eq!(item.secs, expected);
+        }
+    }
+
+    #[test]
+    fn app_scoped_queries_retain_excluded_app_history() {
+        let (db, _a, _b, x) = setup();
+        let r = day_range(date!(2026 - 12 - 11));
+        // 全局统计排除 x
+        assert!(
+            focus_spans(db.conn(), r)
+                .unwrap()
+                .iter()
+                .all(|s| s.app_id != x)
+        );
+        // 单应用视图查询能保留 x 的历史 focus_span 和 input_minute
+        let with_x = focus_spans_including_app(db.conn(), r, x).unwrap();
+        let x_secs: i64 = with_x
+            .iter()
+            .filter(|s| s.app_id == x)
+            .map(|s| s.end_ts - s.start_ts)
+            .sum();
+        assert_eq!(x_secs, 60 * 60);
+        let only_x = focus_spans_for_app(db.conn(), x, r).unwrap();
+        assert_eq!(only_x.len(), 1);
+        assert_eq!(only_x[0].end_ts - only_x[0].start_ts, 60 * 60);
+        let x_inp = input_for_app(db.conn(), x, r).unwrap();
+        assert_eq!((x_inp.keys, x_inp.lclick), (99, 9));
     }
 
     #[test]

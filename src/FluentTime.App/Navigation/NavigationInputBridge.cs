@@ -7,12 +7,14 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
 using Windows.UI.Core;
+using FluentTime.App.State;
 
 namespace FluentTime.App.Navigation;
 
 /// <summary>
-/// 窗口级后退/前进输入桥接：统一监听鼠标侧键（XButton1 / XButton2）与
-/// Alt+Left / Alt+Right / 浏览器多媒体返回与前进键，并自动避让模态对话框。
+/// 窗口级后退/前进与键盘快捷输入桥接：统一监听鼠标侧键（XButton1 / XButton2）、
+/// Alt+Left / Alt+Right / 浏览器多媒体返回与前进键、Ctrl+F 聚焦搜索与 Esc 关闭 Toast / 二级页快捷返回，
+/// 并自动避让模态对话框与下拉弹窗。
 /// </summary>
 internal static class NavigationInputBridge
 {
@@ -20,18 +22,24 @@ internal static class NavigationInputBridge
     private static Func<bool>? _goBack;
     private static Func<bool>? _goForward;
     private static Action? _focusSearch;
+    private static Func<bool>? _escapeBack;
     private static uint _lastPointerFrameId;
 
-    internal static IDisposable Register(Func<bool> goBack, Func<bool> goForward, Action? focusSearch = null)
+    internal static IDisposable Register(
+        Func<bool> goBack,
+        Func<bool> goForward,
+        Action? focusSearch = null,
+        Func<bool>? escapeBack = null)
     {
         lock (Gate)
         {
             _goBack = goBack;
             _goForward = goForward;
             _focusSearch = focusSearch;
+            _escapeBack = escapeBack;
         }
 
-        return new Registration(goBack, goForward, focusSearch);
+        return new Registration(goBack, goForward, focusSearch, escapeBack);
     }
 
     internal static bool TryGoBack(XamlRoot? xamlRoot = null)
@@ -167,6 +175,29 @@ internal static class NavigationInputBridge
                 return;
             }
 
+            if (key == VirtualKey.Escape)
+            {
+                if (HasAnyOpenPopup(root.XamlRoot)) return;
+
+                if (ToastStore.Current is { } activeToast)
+                {
+                    ToastStore.Dismiss(activeToast.Id);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (!IsTextInputFocused(root.XamlRoot))
+                {
+                    Func<bool>? escapeHandler;
+                    lock (Gate) { escapeHandler = _escapeBack; }
+                    if (escapeHandler is not null && escapeHandler())
+                    {
+                        e.Handled = true;
+                    }
+                }
+                return;
+            }
+
             if (key is VirtualKey.Left or VirtualKey.Right)
             {
                 var altDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) & CoreVirtualKeyStates.Down) != 0;
@@ -203,7 +234,50 @@ internal static class NavigationInputBridge
         return false;
     }
 
-    private sealed class Registration(Func<bool> goBack, Func<bool> goForward, Action? focusSearch) : IDisposable
+    private static bool HasAnyOpenPopup(XamlRoot? xamlRoot)
+    {
+        if (xamlRoot is null) return false;
+        try
+        {
+            var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
+            foreach (var popup in popups)
+            {
+                if (popup.IsOpen) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsTextInputFocused(XamlRoot? xamlRoot)
+    {
+        if (xamlRoot is null) return false;
+        try
+        {
+            var focused = FocusManager.GetFocusedElement(xamlRoot);
+            if (focused is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or NumberBox or ComboBox { IsEditable: true })
+            {
+                return true;
+            }
+
+            if (focused is DependencyObject dep)
+            {
+                var cur = VisualTreeHelper.GetParent(dep);
+                for (var depth = 0; cur is not null && depth < 8; depth++)
+                {
+                    if (cur is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or NumberBox or ComboBox { IsEditable: true })
+                    {
+                        return true;
+                    }
+                    cur = VisualTreeHelper.GetParent(cur);
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private sealed class Registration(Func<bool> goBack, Func<bool> goForward, Action? focusSearch, Func<bool>? escapeBack) : IDisposable
     {
         public void Dispose()
         {
@@ -212,6 +286,7 @@ internal static class NavigationInputBridge
                 if (ReferenceEquals(_goBack, goBack)) _goBack = null;
                 if (ReferenceEquals(_goForward, goForward)) _goForward = null;
                 if (ReferenceEquals(_focusSearch, focusSearch)) _focusSearch = null;
+                if (ReferenceEquals(_escapeBack, escapeBack)) _escapeBack = null;
             }
         }
     }

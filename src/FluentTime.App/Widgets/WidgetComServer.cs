@@ -25,6 +25,9 @@ internal static partial class WidgetComServer
     internal const int CLASS_E_NOAGGREGATION = unchecked((int)0x80040110);
     internal const int E_UNEXPECTED = unchecked((int)0x8000FFFF);
 
+    private const long MaxLogBytes = 1024 * 1024;
+    private static readonly Lock LogGate = new();
+
     internal static bool IsRunningAsComServer { get; private set; }
 
     internal static bool IsComServerLaunch(string[] args)
@@ -123,8 +126,26 @@ internal static partial class WidgetComServer
             var logsDir = Path.Combine(AppDataPaths.DataDir, "logs");
             Directory.CreateDirectory(logsDir);
             var logPath = Path.Combine(logsDir, "widget.log");
+            var oldLogPath = Path.Combine(logsDir, "widget.old.log");
             var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] [PID {Environment.ProcessId}] {message}{Environment.NewLine}";
-            File.AppendAllText(logPath, line);
+
+            lock (LogGate)
+            {
+                try
+                {
+                    var info = new FileInfo(logPath);
+                    if (info.Exists && info.Length >= MaxLogBytes)
+                    {
+                        File.Move(logPath, oldLogPath, overwrite: true);
+                    }
+                }
+                catch
+                {
+                    // 单次轮转失败时继续追加，绝不中断小组件宿主回调
+                }
+
+                File.AppendAllText(logPath, line);
+            }
         }
         catch
         {

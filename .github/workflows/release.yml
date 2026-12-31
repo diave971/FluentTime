@@ -1,9 +1,9 @@
-# 发版：推送 v* 标签 → Native AOT + Rust Release 构建 → Inno Setup 打包 → 创建 GitHub Release 并上传安装包与 SHA256SUMS.txt。
+# 发版：推送 v* 标签 → 双架构（x64 + ARM64）Native AOT + Rust Release 构建 → Inno Setup 打包 → 创建 GitHub Release 并上传双架构安装包与 SHA256SUMS.txt。
 #
-#   1. 修改根 Cargo.toml 的 [workspace.package] version（或运行 scripts/release.ps1 <版本>）
-#   2. git tag v<版本> && git push origin v<版本>
+#   1. 运行 scripts/release.ps1 <版本>（原子同步全仓版本号、更新 Cargo.lock、提交并打标签）
+#   2. git push origin main v<版本>
 #
-# 标签里带 `-`（例如 v0.2.0-beta.1）会发成预发布版本。
+# 标签里带 `-`（例如 v1.2612.3-beta.1）会发成预发布版本。
 name: release
 
 on:
@@ -19,28 +19,50 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
 
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      - name: 校验标签与 Cargo.toml 版本一致
+      - name: 校验标签与项目版本号一致
         id: ver
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = '${{ github.ref_name }}'
           $ver = $tag -replace '^v', ''
-          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+
+          $cargo = $null
+          $inSection = $false
+          foreach ($line in Get-Content -LiteralPath 'Cargo.toml' -Encoding UTF8) {
+            $t = $line.Trim()
+            if ($t -match '^\[.*\]$') { $inSection = ($t -eq '[workspace.package]'); continue }
+            if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') { $cargo = $Matches[1]; break }
+          }
+          if (-not $cargo) { throw '未能从 Cargo.toml 的 [workspace.package] 读取版本号' }
           if ($cargo -ne $ver) { throw "标签 $tag 与 Cargo.toml 的版本 $cargo 不一致" }
+
+          $csprojRaw = Get-Content -LiteralPath 'src/FluentTime.App/FluentTime.App.csproj' -Raw -Encoding UTF8
+          if ($csprojRaw -match '<Version\b[^>]*>([^<]+)</Version>') {
+            $csprojVer = $Matches[1].Trim()
+            if ($csprojVer -ne $ver) { throw "标签 $tag 与 FluentTime.App.csproj 的 <Version> ($csprojVer) 不一致" }
+          }
+
           "version=$ver" >> $env:GITHUB_OUTPUT
-          "prerelease=$($ver.Contains('-').ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          "prerelease=$($ver.Contains('-').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.101.0"
+
+      - name: 安装 ARM64 Rust 编译目标
+        run: rustup target add aarch64-pc-windows-msvc
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
@@ -52,34 +74,96 @@ jobs:
       - name: 准备 Inno Setup 与简体中文语言文件
         shell: pwsh
         run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          $lang = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\Languages\ChineseSimplified.isl'
-          if (-not (Test-Path $lang)) {
-            Invoke-WebRequest -UseBasicParsing -OutFile installer/ChineseSimplified.isl `
-              -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl'
+          $ErrorActionPreference = 'Stop'
+
+          function Find-Iscc {
+            $bases = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Programs')) | Where-Object { $_ }
+            foreach ($dirName in @('Inno Setup 7', 'Inno Setup 6')) {
+              foreach ($base in $bases) {
+                $candidate = Join-Path (Join-Path $base $dirName) 'ISCC.exe'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+              }
+            }
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            return $null
           }
 
-      - name: 构建并打包
-        shell: pwsh
-        run: ./scripts/package.ps1
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup 失败（exit $LASTEXITCODE）" }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw '安装后仍未找到 ISCC.exe' }
+          Write-Host "Using ISCC: $iscc"
 
-      - name: 计算校验和
+          $bundledLang = Join-Path (Split-Path -Parent $iscc) 'Languages\ChineseSimplified.isl'
+          if (Test-Path -LiteralPath $bundledLang -PathType Leaf) {
+            Write-Host "Using bundled ChineseSimplified.isl: $bundledLang"
+          } else {
+            # 固定到 jrsoftware/issrc 确定性发行提交（tag: is-7_2_0_0）并校验 SHA-256，禁止无校验拉取 main 分支
+            $islCommit = '75c2dabe2ad63bb3960facb7c52fd5f0d53529d3'
+            $islUri = "https://raw.githubusercontent.com/jrsoftware/issrc/$islCommit/Files/Languages/ChineseSimplified.isl"
+            $expectedSha256 = 'e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d'
+            $outLang = Join-Path (Get-Location) 'installer\ChineseSimplified.isl'
+
+            Write-Host "Downloading pinned ChineseSimplified.isl ($islCommit)..."
+            Invoke-WebRequest -UseBasicParsing -Uri $islUri -OutFile $outLang
+            $actualSha256 = (Get-FileHash -LiteralPath $outLang -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha256 -ne $expectedSha256) {
+              Remove-Item -LiteralPath $outLang -Force -ErrorAction SilentlyContinue
+              throw "ChineseSimplified.isl SHA-256 校验失败：期望 $expectedSha256，实际 $actualSha256"
+            }
+            Write-Host "Verified ChineseSimplified.isl SHA-256: $actualSha256"
+          }
+
+      - name: 构建并打包 x64 安装包
+        shell: pwsh
+        run: ./scripts/package.ps1 -Arch x64
+
+      - name: 构建并打包 ARM64 安装包
+        shell: pwsh
+        run: ./scripts/package.ps1 -Arch arm64
+
+      - name: 计算双架构校验和
         id: files
         shell: pwsh
         run: |
-          $setup = "dist/FluentTime-Setup-${{ steps.ver.outputs.version }}.exe"
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-          "$hash  $(Split-Path $setup -Leaf)" | Out-File -Encoding ascii dist/SHA256SUMS.txt
-          "setup=$setup" >> $env:GITHUB_OUTPUT
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ steps.ver.outputs.version }}'
+          $setupX64 = "dist/FluentTime-Setup-$ver-x64.exe"
+          $setupArm64 = "dist/FluentTime-Setup-$ver-arm64.exe"
+
+          $lines = New-Object System.Collections.Generic.List[string]
+          foreach ($file in @($setupX64, $setupArm64)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "缺少安装包产物：$file"
+            }
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines.Add("$hash  $(Split-Path $file -Leaf)")
+          }
+
+          $sumsPath = Join-Path (Get-Location) 'dist\SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($sumsPath, (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
+          "setup_x64=$setupX64" >> $env:GITHUB_OUTPUT
+          "setup_arm64=$setupArm64" >> $env:GITHUB_OUTPUT
 
       - name: 创建 Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ghArgs = @('release', 'create', '${{ github.ref_name }}',
-                    '${{ steps.files.outputs.setup }}', 'dist/SHA256SUMS.txt',
-                    '--title', 'FluentTime ${{ steps.ver.outputs.version }}', '--generate-notes', '--verify-tag')
+          $ErrorActionPreference = 'Stop'
+          $ghArgs = @(
+            'release', 'create', '${{ github.ref_name }}',
+            '${{ steps.files.outputs.setup_x64 }}',
+            '${{ steps.files.outputs.setup_arm64 }}',
+            'dist/SHA256SUMS.txt',
+            '--title', 'FluentTime ${{ steps.ver.outputs.version }}',
+            '--generate-notes',
+            '--verify-tag'
+          )
           if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
           gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

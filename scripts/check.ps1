@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [switch]$SkipPublish
+    [switch]$SkipPublish,
+    [switch]$Locked,
+    [switch]$StrictBindings
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,11 +50,18 @@ function Invoke-NativeStep {
     }
 }
 
+$cargoLockedArgs = @()
+if ($Locked) {
+    $cargoLockedArgs = @('--locked')
+}
+
 # 1. Rust unit tests and FFI offline tests
-Invoke-NativeStep -Name 'cargo test --workspace' -Executable 'cargo' -Arguments @('test', '--workspace')
+$testArgs = @('test', '--workspace') + $cargoLockedArgs
+Invoke-NativeStep -Name ('cargo ' + ($testArgs -join ' ')) -Executable 'cargo' -Arguments $testArgs
 
 # 2. Rust clippy gate (-D warnings across all targets)
-Invoke-NativeStep -Name 'cargo clippy --workspace --all-targets -- -D warnings' -Executable 'cargo' -Arguments @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings')
+$clippyArgs = @('clippy', '--workspace', '--all-targets') + $cargoLockedArgs + @('--', '-D', 'warnings')
+Invoke-NativeStep -Name ('cargo ' + ($clippyArgs -join ' ')) -Executable 'cargo' -Arguments $clippyArgs
 
 if (-not $SkipPublish) {
     # 3. C# x64 Native AOT Release publish gate
@@ -116,6 +125,55 @@ if (-not $SkipPublish) {
         exit 1
     }
     Write-Host '  [PASS] Publish directory contains no fluenttime_ffi.pdb.' -ForegroundColor Green
+}
+
+# 4. csbindgen binding drift check (src/FluentTime.App/Interop/NativeMethods.g.cs)
+$bindingRelPath = 'src/FluentTime.App/Interop/NativeMethods.g.cs'
+$gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
+if ($gitCmd) {
+    $prevPref = $ErrorActionPreference
+    $inWorkTree = $false
+    try {
+        $ErrorActionPreference = 'Continue'
+        $wt = & git rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -eq 0 -and ($wt -join '').Trim() -eq 'true') {
+            $inWorkTree = $true
+        }
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+
+    if ($inWorkTree) {
+        Write-Host "==> csbindgen binding drift check ($bindingRelPath)" -ForegroundColor Cyan
+        $prevPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & git diff --quiet -- $bindingRelPath
+            $diffExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
+
+        if ($diffExit -eq 0) {
+            Write-Host '  [PASS] NativeMethods.g.cs has no uncommitted drift.' -ForegroundColor Green
+        } else {
+            $prevPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & git diff --stat -- $bindingRelPath
+            } finally {
+                $ErrorActionPreference = $prevPref
+            }
+
+            if ($StrictBindings) {
+                Write-Host "FAILED: $bindingRelPath drifted from the git index. Commit the regenerated binding or fix crates/fluenttime-ffi/src/ffi.rs." -ForegroundColor Red
+                exit 1
+            } else {
+                Write-Host "  [WARN] $bindingRelPath has uncommitted changes relative to the git index." -ForegroundColor Yellow
+                Write-Host '         Stage/commit it if FFI exports changed, or pass -StrictBindings to fail on drift (enforced in CI).' -ForegroundColor Yellow
+            }
+        }
+    }
 }
 
 Write-Host 'All checks passed.' -ForegroundColor Green

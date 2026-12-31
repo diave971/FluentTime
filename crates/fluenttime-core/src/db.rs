@@ -181,7 +181,17 @@ impl Db {
         conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         let mut db = Db { conn };
         db.migrate()?;
+        db.ensure_indexes()?;
         Ok(db)
+    }
+
+    /// 幂等补齐查询覆盖索引（不递增 SCHEMA_VERSION，确保跨版本降级兼容）。
+    fn ensure_indexes(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_focus_end_start ON focus_span(end_ts, start_ts, app_id);
+             CREATE INDEX IF NOT EXISTS idx_focus_app_end ON focus_span(app_id, end_ts, start_ts);",
+        )?;
+        Ok(())
     }
 
     pub fn conn(&self) -> &Connection {
@@ -615,7 +625,20 @@ mod tests {
         assert!(db.installed_at().unwrap().is_some());
         let mut db = db;
         db.migrate().unwrap();
+        db.ensure_indexes().unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='focus_span'")
+            .unwrap();
+        let indexes: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(indexes.iter().any(|n| n == "idx_focus_end_start"));
+        assert!(indexes.iter().any(|n| n == "idx_focus_app_end"));
     }
 
     #[test]

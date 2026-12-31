@@ -14,6 +14,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 using FluentTime.App.Components.Achievements;
 using FluentTime.App.Components.Common;
 using FluentTime.App.Components.Home;
@@ -36,57 +38,52 @@ internal sealed class MainShell : ResponsiveComponent
 {
     private sealed record SearchEntry(string Display, string[] Keywords, Func<string, int, AppRoute> BuildRoute);
 
-    // 统一搜索索引：页面入口 + 具体设置项 / 提醒项（支持滚动到位并短暂高亮，沿用全部既有关键词）
+    // 统一搜索索引：页面入口 + 具体设置项 / 提醒项（支持 6 语言母语高频同义词检索、滚动到位并短暂高亮）
     private static readonly SearchEntry[] AnchorSearchEntries =
     [
         // 设置项定位
-        new("设置 · 界面语言", ["语言", "多语言", "中文", "english", "language", "日本語", "한국어", "русский", "locale"], (_, n) => new AppRoute.Settings("language", n)),
-        new("设置 · 应用主题", ["主题", "深色", "浅色", "外观", "theme", "dark", "light"], (_, n) => new AppRoute.Settings("theme", n)),
-        new("设置 · 窗口背景材质", ["材质", "窗口背景", "背景材质", "mica", "mica alt", "acrylic", "亚克力", "纯色", "无材质", "backdrop"], (_, n) => new AppRoute.Settings("backdrop", n)),
-        new("设置 · 主题色", ["主题色", "强调色", "颜色", "配色", "取色", "accent", "color"], (_, n) => new AppRoute.Settings("accent", n)),
-        new("设置 · 键盘热力图布局", ["键盘热力图布局", "键盘布局", "全键盘", "104", "87", "tkl", "小键盘", "keyboard layout"], (_, n) => new AppRoute.Settings("keyboard-layout", n)),
-        new("设置 · 开机自动启动", ["自启", "开机", "启动", "startup", "autostart"], (_, n) => new AppRoute.Settings("autostart", n)),
-        new("设置 · 后台记录", ["后台记录", "后台", "暂停", "守护", "daemon", "background", "pause"], (_, n) => new AppRoute.Settings("daemon", n)),
-        new("设置 · 统计与提醒时区", ["时区", "timezone", "utc"], (_, n) => new AppRoute.Settings("tz", n)),
-        new("设置 · 逻辑日切换起点", ["逻辑日", "起始时间", "分界", "daystart", "day start"], (_, n) => new AppRoute.Settings("daystart", n)),
-        new("设置 · 离开空闲判定", ["空闲", "离开", "idle"], (_, n) => new AppRoute.Settings("idle", n)),
-        new("设置 · 应用统计过滤模式", ["排除", "白名单", "过滤", "名单", "filter", "exclude", "allowlist"], (_, n) => new AppRoute.Settings("filter", n)),
-        new("设置 · 本地存储", ["本地存储", "数据目录", "日志", "数据库", "storage", "database", "logs"], (_, n) => new AppRoute.Settings("storage", n)),
-        new("设置 · 导出全部数据", ["导出", "csv", "json", "export"], (_, n) => new AppRoute.Settings("export", n)),
-        new("设置 · 清除全部记录", ["清除", "删除", "隐私", "privacy", "clear", "delete"], (_, n) => new AppRoute.Settings("clear", n)),
-        new("设置 · 关于", ["关于", "开源", "许可", "about", "license", "gpl"], (_, n) => new AppRoute.Settings("about", n)),
+        new("设置 · 界面语言", SearchSynonyms.For("设置 · 界面语言"), (_, n) => new AppRoute.Settings("language", n)),
+        new("设置 · 应用主题", SearchSynonyms.For("设置 · 应用主题"), (_, n) => new AppRoute.Settings("theme", n)),
+        new("设置 · 窗口背景材质", SearchSynonyms.For("设置 · 窗口背景材质"), (_, n) => new AppRoute.Settings("backdrop", n)),
+        new("设置 · 主题色", SearchSynonyms.For("设置 · 主题色"), (_, n) => new AppRoute.Settings("accent", n)),
+        new("设置 · 键盘热力图布局", SearchSynonyms.For("设置 · 键盘热力图布局"), (_, n) => new AppRoute.Settings("keyboard-layout", n)),
+        new("设置 · 开机自动启动", SearchSynonyms.For("设置 · 开机自动启动"), (_, n) => new AppRoute.Settings("autostart", n)),
+        new("设置 · 后台记录", SearchSynonyms.For("设置 · 后台记录"), (_, n) => new AppRoute.Settings("daemon", n)),
+        new("设置 · 统计与提醒时区", SearchSynonyms.For("设置 · 统计与提醒时区"), (_, n) => new AppRoute.Settings("tz", n)),
+        new("设置 · 逻辑日切换起点", SearchSynonyms.For("设置 · 逻辑日切换起点"), (_, n) => new AppRoute.Settings("daystart", n)),
+        new("设置 · 离开空闲判定", SearchSynonyms.For("设置 · 离开空闲判定"), (_, n) => new AppRoute.Settings("idle", n)),
+        new("设置 · 应用统计过滤模式", SearchSynonyms.For("设置 · 应用统计过滤模式"), (_, n) => new AppRoute.Settings("filter", n)),
+        new("设置 · 本地存储", SearchSynonyms.For("设置 · 本地存储"), (_, n) => new AppRoute.Settings("storage", n)),
+        new("设置 · 导出全部数据", SearchSynonyms.For("设置 · 导出全部数据"), (_, n) => new AppRoute.Settings("export", n)),
+        new("设置 · 清除全部记录", SearchSynonyms.For("设置 · 清除全部记录"), (_, n) => new AppRoute.Settings("clear", n)),
+        new("设置 · 关于", SearchSynonyms.For("设置 · 关于"), (_, n) => new AppRoute.Settings("about", n)),
         // 提醒项定位
-        new("提醒与通知 · 久坐提醒", ["久坐", "起身", "sedentary", "break"], (_, n) => new AppRoute.Notifications("sedentary", n)),
-        new("提醒与通知 · 护眼 20-20-20", ["护眼", "远眺", "eye", "20-20-20"], (_, n) => new AppRoute.Notifications("eye", n)),
-        new("提醒与通知 · 深夜使用提醒", ["深夜", "熬夜", "late", "night"], (_, n) => new AppRoute.Notifications("late", n)),
-        new("提醒与通知 · 早安概览", ["早安", "morning"], (_, n) => new AppRoute.Notifications("morning", n)),
-        new("提醒与通知 · 收工总结", ["收工", "总结", "wrap"], (_, n) => new AppRoute.Notifications("wrap", n)),
-        new("提醒与通知 · 里程碑达成通知", ["里程碑通知", "milestone"], (_, n) => new AppRoute.Notifications("milestone", n)),
-        new("提醒与通知 · 固定安静时段", ["免打扰", "安静", "勿扰", "dnd", "quiet"], (_, n) => new AppRoute.Notifications("quiet", n)),
-        new("提醒与通知 · 应用每日限额", ["限额", "额度", "上限", "limit"], (_, n) => new AppRoute.Notifications("limits", n)),
+        new("提醒与通知 · 久坐提醒", SearchSynonyms.For("提醒与通知 · 久坐提醒"), (_, n) => new AppRoute.Notifications("sedentary", n)),
+        new("提醒与通知 · 护眼 20-20-20", SearchSynonyms.For("提醒与通知 · 护眼 20-20-20"), (_, n) => new AppRoute.Notifications("eye", n)),
+        new("提醒与通知 · 深夜使用提醒", SearchSynonyms.For("提醒与通知 · 深夜使用提醒"), (_, n) => new AppRoute.Notifications("late", n)),
+        new("提醒与通知 · 早安概览", SearchSynonyms.For("提醒与通知 · 早安概览"), (_, n) => new AppRoute.Notifications("morning", n)),
+        new("提醒与通知 · 收工总结", SearchSynonyms.For("提醒与通知 · 收工总结"), (_, n) => new AppRoute.Notifications("wrap", n)),
+        new("提醒与通知 · 里程碑达成通知", SearchSynonyms.For("提醒与通知 · 里程碑达成通知"), (_, n) => new AppRoute.Notifications("milestone", n)),
+        new("提醒与通知 · 固定安静时段", SearchSynonyms.For("提醒与通知 · 固定安静时段"), (_, n) => new AppRoute.Notifications("quiet", n)),
+        new("提醒与通知 · 应用每日限额", SearchSynonyms.For("提醒与通知 · 应用每日限额"), (_, n) => new AppRoute.Notifications("limits", n)),
     ];
 
     private static readonly SearchEntry[] PageSearchEntries =
     [
-        new("主页", ["主页", "home"], (_, _) => new AppRoute.Home()),
-        new("屏幕使用", ["屏幕使用", "screen"], (_, _) => new AppRoute.Screen()),
-        new("键盘与鼠标", ["键盘与鼠标", "键盘", "鼠标", "keyboard"], (_, _) => new AppRoute.Keyboard()),
-        new("周期报告", ["周期报告", "报告", "周报", "月报", "年报", "年度", "分享", "脱敏", "report", "weekly", "monthly", "yearly"], (q, _) =>
-        {
-            var kind = q.Contains("年", StringComparison.OrdinalIgnoreCase) || q.Contains("year", StringComparison.OrdinalIgnoreCase) ? "year"
-                : q.Contains("月", StringComparison.OrdinalIgnoreCase) || q.Contains("month", StringComparison.OrdinalIgnoreCase) ? "month"
-                : "week";
-            return new AppRoute.Reports(kind);
-        }),
-        new("里程碑", ["里程碑", "成就", "徽章", "解锁", "achievements", "milestones"], (_, _) => new AppRoute.Achievements()),
-        new("提醒与通知", ["提醒与通知", "通知", "提醒", "notifications", "reminder"], (_, _) => new AppRoute.Notifications()),
-        new("设置", ["设置", "settings"], (_, _) => new AppRoute.Settings()),
+        new("主页", SearchSynonyms.For("主页"), (_, _) => new AppRoute.Home()),
+        new("屏幕使用", SearchSynonyms.For("屏幕使用"), (_, _) => new AppRoute.Screen()),
+        new("键盘与鼠标", SearchSynonyms.For("键盘与鼠标"), (_, _) => new AppRoute.Keyboard()),
+        new("周期报告", SearchSynonyms.For("周期报告"), (q, _) => new AppRoute.Reports(SearchSynonyms.ResolveReportKindFromQuery(q))),
+        new("里程碑", SearchSynonyms.For("里程碑"), (_, _) => new AppRoute.Achievements()),
+        new("提醒与通知", SearchSynonyms.For("提醒与通知"), (_, _) => new AppRoute.Notifications()),
+        new("设置", SearchSynonyms.For("设置"), (_, _) => new AppRoute.Settings()),
     ];
 
     private static readonly string? TitleBarLogoUri = ResolveTitleBarLogoUri();
     private static readonly IReadOnlyDictionary<string, int> EmptyRefreshEpochs =
         new Dictionary<string, int>(StringComparer.Ordinal);
     private const long StaleTabRefreshThresholdMs = 60_000;
+    private const long ResumeRefreshThresholdMs = 10_000;
     private const float EntranceOffsetY = 36f;
     private static readonly TimeSpan EntranceSlideDuration = TimeSpan.FromMilliseconds(220);
     private const float DrillInStartScale = 0.94f;
@@ -136,8 +133,36 @@ internal sealed class MainShell : ResponsiveComponent
             }
         }
     }
+    private sealed class SearchBoxEscapeState
+    {
+        public bool Hooked;
+        public Action? ClearAndReturnFocus;
+    }
+
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, TransitionTokenHolder> TransitionTokens = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AutoSuggestBox, SearchBoxEscapeState> SearchBoxEscStates = new();
     private static Microsoft.UI.Xaml.Media.SolidColorBrush? _transparentRootBrush;
+
+    private static void OnSearchBoxPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Escape) return;
+        if (sender is AutoSuggestBox box && SearchBoxEscStates.TryGetValue(box, out var state))
+        {
+            state.ClearAndReturnFocus?.Invoke();
+            e.Handled = true;
+        }
+    }
+
+    private static string ResolveCanonicalSourceLabel(AppRoute route) => route.ResolveNavTag() switch
+    {
+        "home" => "主页",
+        "keyboard" => "键盘与鼠标",
+        "reports" => "周期报告",
+        "achievements" => "里程碑",
+        "notifications" => "提醒与通知",
+        "settings" => "设置",
+        _ => "屏幕使用",
+    };
 
     private static void ClearPageReturnSnapshots()
     {
@@ -161,6 +186,8 @@ internal sealed class MainShell : ResponsiveComponent
     }
 
     private int _dataVersionCounter;
+    private int _routeResetCounter;
+    private int _detailRefreshEpochCounter;
 
     public override Element Render()
     {
@@ -171,6 +198,7 @@ internal sealed class MainShell : ResponsiveComponent
         var (backdropMode, setBackdropMode) = UseState(AppThemeStore.BackdropMode, threadSafe: true);
         var (appearanceVersion, setAppearanceVersion) = UseState(AppThemeStore.AppearanceRevision, threadSafe: true);
         var (dataVersion, setDataVersion) = UseState(0, threadSafe: true);
+        var (routeResetTick, setRouteResetTick) = UseState(0, threadSafe: true);
         var (paneOpen, setPaneOpen) = UseState(true);
         var (searchText, setSearchText) = UseState(string.Empty);
         var (highlightNonce, setHighlightNonce) = UseState(0);
@@ -190,6 +218,7 @@ internal sealed class MainShell : ResponsiveComponent
         var shellRevealAnimatedRef = UseRef(!initialShowSplash);
         var shellRevealSettledRef = UseRef(!initialShowSplash);
         var (staleRefreshEpochs, setStaleRefreshEpochs) = UseState(EmptyRefreshEpochs, threadSafe: true);
+        var (detailRefreshEpoch, setDetailRefreshEpoch) = UseState(0, threadSafe: true);
         var staleRefreshEpochsRef = UseRef(EmptyRefreshEpochs);
         staleRefreshEpochsRef.Current = staleRefreshEpochs;
         var renderedDaemonStatusRef = UseRef<DaemonStatusDto?>(null);
@@ -204,12 +233,18 @@ internal sealed class MainShell : ResponsiveComponent
 
         var daemonBtnRef = UseRef<DropDownButton?>(null);
         var searchBoxRef = UseRef<AutoSuggestBox?>(null);
+        var contentSurfaceRef = UseRef<Border?>(null);
+        var navViewRef = UseRef<NavigationView?>(null);
         var toastHoveredRef = UseRef(false);
         var toastFocusedRef = UseRef(false);
         var mountedTopTagsRef = UseRef(new List<string>(7));
         var lastRouteByTagRef = UseRef(new Dictionary<string, AppRoute>(StringComparer.Ordinal));
+        var liveRouteByTagRef = UseRef(new Dictionary<string, AppRoute>(StringComparer.Ordinal));
+        var scrollSaverByTagRef = UseRef(new Dictionary<string, Action>(StringComparer.Ordinal));
         var routeNonceByTagRef = UseRef(new Dictionary<string, int>(StringComparer.Ordinal));
         var lastActiveTickByTagRef = UseRef(new Dictionary<string, long>(StringComparer.Ordinal));
+        var lastRenderedRouteRef = UseRef<AppRoute?>(null);
+        var currentRouteRef = UseRef<AppRoute>(nav.CurrentRoute);
         var lastTransitionSlotKeyRef = UseRef<string?>(null);
         var transitionSeqRef = UseRef(0);
         var highlightNonceRef = UseRef(0);
@@ -224,8 +259,119 @@ internal sealed class MainShell : ResponsiveComponent
         var isMediumTitle = UseBreakpoint(880);
 
         var currentRoute = nav.CurrentRoute;
+        currentRouteRef.Current = currentRoute;
         var activeNavTag = currentRoute.ResolveNavTag();
         var activeTopTag = currentRoute.IsTopLevel ? activeNavTag : string.Empty;
+
+        void BumpRouteNonce(string tag)
+        {
+            routeNonceByTagRef.Current[tag] = routeNonceByTagRef.Current.TryGetValue(tag, out var cur) ? cur + 1 : 1;
+        }
+
+        void SyncLiveStateBeforeLeaving(bool replaceCurrentFrame)
+        {
+            var cur = nav.CurrentRoute;
+            if (!cur.IsTopLevel) return;
+            var curTag = cur.ResolveNavTag();
+            if (scrollSaverByTagRef.Current.TryGetValue(curTag, out var saveScroll))
+            {
+                try { saveScroll(); } catch { }
+            }
+            if (replaceCurrentFrame
+                && liveRouteByTagRef.Current.TryGetValue(curTag, out var live)
+                && AppRoute.IsSameTopLevel(cur, live)
+                && !Equals(cur, live))
+            {
+                lastRouteByTagRef.Current[curTag] = live;
+                nav.Replace(live);
+            }
+        }
+
+        bool GoBackSafely()
+        {
+            if (!nav.CanGoBack) return false;
+            if (hasInPageAnchorRef.Current)
+            {
+                hasInPageAnchorRef.Current = false;
+                setInPageAnchor(null);
+            }
+            SyncLiveStateBeforeLeaving(replaceCurrentFrame: false);
+            return nav.GoBack();
+        }
+
+        bool GoForwardSafely()
+        {
+            if (!nav.CanGoForward) return false;
+            if (hasInPageAnchorRef.Current)
+            {
+                hasInPageAnchorRef.Current = false;
+                setInPageAnchor(null);
+            }
+            SyncLiveStateBeforeLeaving(replaceCurrentFrame: false);
+            return nav.GoForward();
+        }
+
+        void ResetToTopLevelCore(AppRoute target)
+        {
+            if (hasInPageAnchorRef.Current)
+            {
+                hasInPageAnchorRef.Current = false;
+                setInPageAnchor(null);
+            }
+            var tag = target.ResolveNavTag();
+            var sameCurrent = Equals(nav.CurrentRoute, target);
+            var hasLiveDiff = liveRouteByTagRef.Current.TryGetValue(tag, out var live) && !Equals(live, target);
+            if (sameCurrent && !hasLiveDiff && !nav.CanGoBack && !nav.CanGoForward) return;
+            ClearPageReturnSnapshots();
+            BumpRouteNonce(tag);
+            lastRouteByTagRef.Current[tag] = target;
+            liveRouteByTagRef.Current[tag] = target;
+            nav.Reset(target);
+            if (sameCurrent)
+            {
+                setRouteResetTick(Interlocked.Increment(ref _routeResetCounter));
+            }
+        }
+
+        void PushRouteCore(AppRoute target)
+        {
+            if (hasInPageAnchorRef.Current)
+            {
+                hasInPageAnchorRef.Current = false;
+                setInPageAnchor(null);
+            }
+            SyncLiveStateBeforeLeaving(replaceCurrentFrame: true);
+            if (target.IsTopLevel)
+            {
+                var tag = target.ResolveNavTag();
+                lastRouteByTagRef.Current[tag] = target;
+                liveRouteByTagRef.Current[tag] = target;
+                if (Equals(nav.CurrentRoute, target))
+                {
+                    BumpRouteNonce(tag);
+                    setRouteResetTick(Interlocked.Increment(ref _routeResetCounter));
+                    return;
+                }
+            }
+            nav.Navigate(target);
+        }
+
+        void FocusContentArea()
+        {
+            try
+            {
+                if (contentSurfaceRef.Current is { } surface)
+                {
+                    var first = FocusManager.FindFirstFocusableElement(surface);
+                    if (first is Control ctrl && ctrl.Focus(FocusState.Programmatic))
+                    {
+                        return;
+                    }
+                }
+                navViewRef.Current?.Focus(FocusState.Programmatic);
+            }
+            catch { }
+        }
 
         if (currentRoute.IsTopLevel)
         {
@@ -279,15 +425,25 @@ internal sealed class MainShell : ResponsiveComponent
             };
         }, activeTopTag);
 
-        // 1. 绑定全局鼠标侧键、Alt+←/→ 返回/前进 与 Ctrl+F 聚焦搜索框
+        // 1. 绑定全局鼠标侧键、Alt+←/→ 返回/前进、Ctrl+F 聚焦搜索框与二级页 Esc 快捷返回
         UseEffect(() =>
         {
             var binding = NavigationInputBridge.Register(
-                goBack: () => nav.CanGoBack && nav.GoBack(),
-                goForward: () => nav.CanGoForward && nav.GoForward(),
+                goBack: GoBackSafely,
+                goForward: GoForwardSafely,
                 focusSearch: () =>
                 {
                     try { searchBoxRef.Current?.Focus(FocusState.Programmatic); } catch { }
+                },
+                escapeBack: () =>
+                {
+                    if (currentRouteRef.Current is AppRoute.AppDetail detail)
+                    {
+                        if (nav.CanGoBack) return GoBackSafely();
+                        ResetToTopLevelCore(AppRoute.FromNavTag(detail.ResolveNavTag()));
+                        return true;
+                    }
+                    return false;
                 });
             return () => binding.Dispose();
         });
@@ -513,6 +669,7 @@ internal sealed class MainShell : ResponsiveComponent
                 {
                     while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                     {
+                        if (WindowMetricsStore.ShouldSuspendBackgroundPolling) continue;
                         tickCount++;
                         var statusRes = await CoreBridge.GetDaemonStatusAsync(ct).ConfigureAwait(false);
                         if (!ct.IsCancellationRequested && statusRes.IsOk && statusRes.Data is not null)
@@ -538,22 +695,75 @@ internal sealed class MainShell : ResponsiveComponent
             };
         }, dataVersion);
 
-        // 4. 绑定 fluenttime://open/<route> 协议深链路由（支持子模块参数、分类视图与应用详情钻取）
+        // 3b. 窗口持续最小化/隐藏 ≥ 10 秒后恢复可见时静默补查守护状态并刷新当前统计页（跳过 home / settings / notifications）
         UseEffect(() =>
         {
-            void BumpRouteNonce(string tag)
-            {
-                routeNonceByTagRef.Current[tag] = routeNonceByTagRef.Current.TryGetValue(tag, out var cur) ? cur + 1 : 1;
-            }
+            var suspendedAtTick = 0L;
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
 
-            void ParseDeepLinkAndNavigate(string rawRoute)
+            void OnWindowSuspensionChanged(bool suspended)
             {
-                if (hasInPageAnchorRef.Current)
+                if (suspended)
                 {
-                    hasInPageAnchorRef.Current = false;
-                    setInPageAnchor(null);
+                    Interlocked.CompareExchange(ref suspendedAtTick, Math.Max(1L, Environment.TickCount64), 0L);
+                    return;
                 }
 
+                var leftAt = Interlocked.Exchange(ref suspendedAtTick, 0L);
+                if (leftAt <= 0 || Environment.TickCount64 - leftAt < ResumeRefreshThresholdMs)
+                {
+                    return;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var statusRes = await CoreBridge.GetDaemonStatusAsync(ct).ConfigureAwait(false);
+                        if (!ct.IsCancellationRequested && statusRes.IsOk && statusRes.Data is not null)
+                        {
+                            ApplyDaemonStatusIfChanged(statusRes.Data);
+                        }
+                    }
+                    catch (OperationCanceledException) { }
+                    catch { }
+                }, ct);
+
+                var route = currentRouteRef.Current;
+                if (route is AppRoute.AppDetail)
+                {
+                    setDetailRefreshEpoch(Interlocked.Increment(ref _detailRefreshEpochCounter));
+                    return;
+                }
+
+                if (route.IsTopLevel)
+                {
+                    var tag = route.ResolveNavTag();
+                    if (tag is "screen" or "keyboard" or "reports" or "achievements")
+                    {
+                        var next = new Dictionary<string, int>(staleRefreshEpochsRef.Current, StringComparer.Ordinal);
+                        next[tag] = next.TryGetValue(tag, out var cur) ? cur + 1 : 1;
+                        staleRefreshEpochsRef.Current = next;
+                        setStaleRefreshEpochs(next);
+                    }
+                }
+            }
+
+            WindowMetricsStore.WindowMinimizedOrHiddenChanged += OnWindowSuspensionChanged;
+            return () =>
+            {
+                WindowMetricsStore.WindowMinimizedOrHiddenChanged -= OnWindowSuspensionChanged;
+                cts.Cancel();
+                cts.Dispose();
+            };
+        });
+
+        // 4. 绑定 fluenttime://open/<route> 协议深链路由（冷启动 Reset，热唤醒压栈保留返回历史）
+        UseEffect(() =>
+        {
+            void ParseDeepLinkAndNavigate(string rawRoute, bool isColdStart)
+            {
                 var trimmed = (rawRoute ?? string.Empty).Trim();
                 var hashIdx = trimmed.IndexOf('#');
                 if (hashIdx >= 0)
@@ -575,32 +785,43 @@ internal sealed class MainShell : ResponsiveComponent
                     var anchor = ResolveDeepLinkDayAnchor(query);
                     if (long.TryParse(idPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out var appId) && appId > 0)
                     {
-                        ClearPageReturnSnapshots();
-                        var parentScreen = new AppRoute.Screen(mode, anchor);
-                        lastRouteByTagRef.Current["screen"] = parentScreen;
-                        BumpRouteNonce("screen");
-                        nav.Reset(parentScreen);
-                        nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用"));
+                        if (isColdStart)
+                        {
+                            var parentScreen = new AppRoute.Screen(mode, anchor);
+                            ResetToTopLevelCore(parentScreen);
+                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用"));
+                        }
+                        else
+                        {
+                            if (nav.CurrentRoute is AppRoute.AppDetail curDet
+                                && curDet.AppId == appId
+                                && string.Equals(curDet.Mode, mode, StringComparison.Ordinal)
+                                && string.Equals(curDet.Anchor, anchor, StringComparison.Ordinal))
+                            {
+                                return;
+                            }
+                            var sourceLabel = ResolveCanonicalSourceLabel(nav.CurrentRoute);
+                            PushRouteCore(new AppRoute.AppDetail(appId, mode, anchor, sourceLabel));
+                        }
                     }
                     else
                     {
                         var fallbackScreen = new AppRoute.Screen(mode, anchor);
-                        BumpRouteNonce("screen");
-                        lastRouteByTagRef.Current["screen"] = fallbackScreen;
-                        ClearPageReturnSnapshots();
-                        nav.Reset(fallbackScreen);
+                        if (isColdStart) ResetToTopLevelCore(fallbackScreen);
+                        else PushRouteCore(fallbackScreen);
                     }
                     return;
                 }
 
+                AppRoute target;
+                string? targetSection = null;
+                var targetNonce = 0;
+
                 switch (normalizedPath)
                 {
                     case "home":
-                    {
-                        ClearPageReturnSnapshots();
-                        nav.Reset(new AppRoute.Home());
+                        target = new AppRoute.Home();
                         break;
-                    }
 
                     case "screen":
                     {
@@ -609,11 +830,7 @@ internal sealed class MainShell : ResponsiveComponent
                         var q = ResolveDeepLinkTrimmedParam(query, "q");
                         var group = ResolveDeepLinkTrimmedParam(query, "group");
                         var groupByCategory = string.Equals(group, "category", StringComparison.OrdinalIgnoreCase);
-                        var target = new AppRoute.Screen(mode, anchor, q, groupByCategory);
-                        BumpRouteNonce("screen");
-                        lastRouteByTagRef.Current["screen"] = target;
-                        ClearPageReturnSnapshots();
-                        nav.Reset(target);
+                        target = new AppRoute.Screen(mode, anchor, q, groupByCategory);
                         break;
                     }
 
@@ -621,11 +838,7 @@ internal sealed class MainShell : ResponsiveComponent
                     {
                         var mode = ResolveDeepLinkPeriodMode(query);
                         var anchor = ResolveDeepLinkDayAnchor(query);
-                        var target = new AppRoute.Keyboard(mode, anchor);
-                        BumpRouteNonce("keyboard");
-                        lastRouteByTagRef.Current["keyboard"] = target;
-                        ClearPageReturnSnapshots();
-                        nav.Reset(target);
+                        target = new AppRoute.Keyboard(mode, anchor);
                         break;
                     }
 
@@ -644,61 +857,74 @@ internal sealed class MainShell : ResponsiveComponent
                         };
                         var kind = ResolveDeepLinkReportKind(query, defaultKind);
                         var anchor = ResolveDeepLinkDayAnchor(query);
-                        var target = new AppRoute.Reports(kind, anchor);
-                        BumpRouteNonce("reports");
-                        lastRouteByTagRef.Current["reports"] = target;
-                        ClearPageReturnSnapshots();
-                        nav.Reset(target);
+                        target = new AppRoute.Reports(kind, anchor);
                         break;
                     }
 
                     case "achievements":
                     case "milestones":
-                    {
-                        ClearPageReturnSnapshots();
-                        nav.Reset(new AppRoute.Achievements());
+                        target = new AppRoute.Achievements();
                         break;
-                    }
 
                     case "notifications":
                     {
-                        var section = ResolveDeepLinkTrimmedParam(query, "section");
-                        var nonce = 0;
-                        if (section is not null)
+                        targetSection = ResolveDeepLinkTrimmedParam(query, "section");
+                        if (targetSection is not null)
                         {
-                            nonce = ++highlightNonceRef.Current;
-                            setHighlightNonce(nonce);
+                            targetNonce = ++highlightNonceRef.Current;
+                            setHighlightNonce(targetNonce);
                         }
-                        var target = new AppRoute.Notifications(section, nonce);
-                        lastRouteByTagRef.Current["notifications"] = target;
-                        ClearPageReturnSnapshots();
-                        nav.Reset(target);
+                        target = new AppRoute.Notifications(targetSection, targetNonce);
                         break;
                     }
 
                     case "settings":
                     {
-                        var section = ResolveDeepLinkTrimmedParam(query, "section");
-                        var nonce = 0;
-                        if (section is not null)
+                        targetSection = ResolveDeepLinkTrimmedParam(query, "section");
+                        if (targetSection is not null)
                         {
-                            nonce = ++highlightNonceRef.Current;
-                            setHighlightNonce(nonce);
+                            targetNonce = ++highlightNonceRef.Current;
+                            setHighlightNonce(targetNonce);
                         }
-                        var target = new AppRoute.Settings(section, nonce);
-                        lastRouteByTagRef.Current["settings"] = target;
-                        ClearPageReturnSnapshots();
-                        nav.Reset(target);
+                        target = new AppRoute.Settings(targetSection, targetNonce);
                         break;
                     }
 
                     default:
-                    {
-                        ClearPageReturnSnapshots();
-                        nav.Reset(new AppRoute.Home());
+                        target = new AppRoute.Home();
                         break;
-                    }
                 }
+
+                if (isColdStart)
+                {
+                    ResetToTopLevelCore(target);
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(targetSection) && AppRoute.IsSameTopLevel(nav.CurrentRoute, target))
+                {
+                    hasInPageAnchorRef.Current = true;
+                    setInPageAnchor((nav.CurrentRoute.ResolveNavTag(), targetSection, targetNonce));
+                    return;
+                }
+
+                var cur = nav.CurrentRoute;
+                var curEffective = cur.IsTopLevel
+                    && liveRouteByTagRef.Current.TryGetValue(cur.ResolveNavTag(), out var liveCur)
+                    && AppRoute.IsSameTopLevel(cur, liveCur)
+                        ? liveCur
+                        : cur;
+
+                if (Equals(curEffective, target))
+                {
+                    if (!nav.CanGoBack)
+                    {
+                        ResetToTopLevelCore(target);
+                    }
+                    return;
+                }
+
+                PushRouteCore(target);
             }
 
             SingleInstanceGuard.SetPageRouteHandler(ParseDeepLinkAndNavigate);
@@ -779,13 +1005,7 @@ internal sealed class MainShell : ResponsiveComponent
 
         var isDark = themeMode == "dark" || (themeMode == "system" && systemIsDark);
 
-        void ResetToTopLevel(AppRoute target)
-        {
-            if (inPageAnchor is not null) setInPageAnchor(null);
-            if (Equals(nav.CurrentRoute, target) && !nav.CanGoBack && !nav.CanGoForward) return;
-            ClearPageReturnSnapshots();
-            nav.Reset(target);
-        }
+        void ResetToTopLevel(AppRoute target) => ResetToTopLevelCore(target);
 
         void NavigateToAnchor(AppRoute targetRoute, int nonce)
         {
@@ -798,29 +1018,27 @@ internal sealed class MainShell : ResponsiveComponent
 
             if (!string.IsNullOrEmpty(section) && AppRoute.IsSameTopLevel(nav.CurrentRoute, targetRoute))
             {
+                hasInPageAnchorRef.Current = true;
                 setInPageAnchor((nav.CurrentRoute.ResolveNavTag(), section, nonce));
                 return;
             }
 
-            if (inPageAnchor is not null) setInPageAnchor(null);
-            nav.Navigate(targetRoute);
+            PushRouteCore(targetRoute);
         }
 
         void NavigateIfChanged(AppRoute target)
         {
-            if (Equals(nav.CurrentRoute, target)) return;
-            nav.Navigate(target);
+            var cur = nav.CurrentRoute;
+            var curEffective = cur.IsTopLevel
+                && liveRouteByTagRef.Current.TryGetValue(cur.ResolveNavTag(), out var liveCur)
+                && AppRoute.IsSameTopLevel(cur, liveCur)
+                    ? liveCur
+                    : cur;
+            if (Equals(curEffective, target)) return;
+            PushRouteCore(target);
         }
 
-        void NavigateParameterized(AppRoute target)
-        {
-            if (target.IsTopLevel)
-            {
-                var tag = target.ResolveNavTag();
-                routeNonceByTagRef.Current[tag] = routeNonceByTagRef.Current.TryGetValue(tag, out var cur) ? cur + 1 : 1;
-            }
-            nav.Navigate(target);
-        }
+        void NavigateParameterized(AppRoute target) => PushRouteCore(target);
 
         void NotifyDataMutated() => setDataVersion(Interlocked.Increment(ref _dataVersionCounter));
 
@@ -913,15 +1131,8 @@ internal sealed class MainShell : ResponsiveComponent
             if (exactApp is not null)
             {
                 setSearchText(string.Empty);
-                var canonicalSource = currentRoute.ResolveNavTag() switch
-                {
-                    "home" => "主页",
-                    "keyboard" => "键盘与鼠标",
-                    "reports" => "周期报告",
-                    "notifications" => "提醒与通知",
-                    _ => "屏幕使用",
-                };
-                nav.Navigate(new AppRoute.AppDetail(
+                var canonicalSource = ResolveCanonicalSourceLabel(currentRoute);
+                PushRouteCore(new AppRoute.AppDetail(
                     exactApp.AppId,
                     Mode: "day",
                     Anchor: null,
@@ -937,7 +1148,7 @@ internal sealed class MainShell : ResponsiveComponent
         var mountShell = shellMounted || !showSplash;
         var reduceMotion = PageChrome.ShouldReduceMotion(reducedMotion);
         var activeSlotKey = currentRoute is AppRoute.AppDetail activeDetail
-            ? $"detail:{activeDetail.AppId}:{activeDetail.Mode}:{activeDetail.Anchor}"
+            ? $"detail:{activeDetail.AppId}"
             : $"top:{activeNavTag}";
         var shouldAnimateTransition = mountShell
             && lastTransitionSlotKeyRef.Current is not null
@@ -945,6 +1156,14 @@ internal sealed class MainShell : ResponsiveComponent
         var currentTransitionSeq = 0;
         if (mountShell)
         {
+            if (lastRenderedRouteRef.Current is not null
+                && !Equals(lastRenderedRouteRef.Current, currentRoute)
+                && currentRoute.IsTopLevel)
+            {
+                BumpRouteNonce(activeNavTag);
+            }
+            lastRenderedRouteRef.Current = currentRoute;
+
             lastTransitionSlotKeyRef.Current = activeSlotKey;
             if (shouldAnimateTransition)
             {
@@ -978,6 +1197,19 @@ internal sealed class MainShell : ResponsiveComponent
             {
                 searchBoxRef.Current = a;
                 AutoSuggestBoxHelper.SetKeepInteriorCornersSquare(a, false);
+                var escState = SearchBoxEscStates.GetOrCreateValue(a);
+                escState.ClearAndReturnFocus = () =>
+                {
+                    a.IsSuggestionListOpen = false;
+                    a.Text = string.Empty;
+                    setSearchText(string.Empty);
+                    FocusContentArea();
+                };
+                if (!escState.Hooked)
+                {
+                    escState.Hooked = true;
+                    a.PreviewKeyDown += OnSearchBoxPreviewKeyDown;
+                }
             });
 
             var daemonBadge = BuildDaemonStatusFlyoutButton(
@@ -1016,7 +1248,7 @@ internal sealed class MainShell : ResponsiveComponent
             .PreferredTheme(titleBarTheme)
             .BackButtonVisible(nav.CanGoBack)
             .BackButtonEnabled(nav.CanGoBack)
-            .BackRequested(() => nav.GoBack())
+            .BackRequested(() => GoBackSafely())
             .PaneToggleButtonVisible(true)
             .PaneToggleRequested(() => setPaneOpen(!paneOpen));
 
@@ -1045,7 +1277,7 @@ internal sealed class MainShell : ResponsiveComponent
                             DataVersion: dataVersion,
                             IsDark: isDark,
                             OnOpenScreen: (mode, day) => NavigateParameterized(new AppRoute.Screen(mode ?? "day", day)),
-                            OnOpenAppDetail: (appId, day) => nav.Navigate(new AppRoute.AppDetail(appId, "day", day, "主页")),
+                            OnOpenAppDetail: (appId, day) => PushRouteCore(new AppRoute.AppDetail(appId, "day", day, "主页")),
                             OnOpenKeyboard: () => NavigateIfChanged(new AppRoute.Keyboard()),
                             OnOpenReports: () => NavigateIfChanged(new AppRoute.Reports("week")),
                             OnOpenNotifications: () => NavigateIfChanged(new AppRoute.Notifications()),
@@ -1128,15 +1360,29 @@ internal sealed class MainShell : ResponsiveComponent
                                 SourceLabel: detail.SourceLabel,
                                 OnGoBack: () =>
                                 {
-                                    if (nav.CanGoBack) nav.GoBack();
+                                    if (nav.CanGoBack) GoBackSafely();
                                     else
                                     {
-                                        ClearPageReturnSnapshots();
-                                        nav.Reset(new AppRoute.Screen(detail.Mode, detail.Anchor));
+                                        var fallbackTag = detail.ResolveNavTag();
+                                        ResetToTopLevel(string.Equals(fallbackTag, "screen", StringComparison.Ordinal)
+                                            ? new AppRoute.Screen(detail.Mode, detail.Anchor)
+                                            : AppRoute.FromNavTag(fallbackTag));
                                     }
                                 },
-                                OnJumpToDay: dayKey => NavigateParameterized(new AppRoute.Screen("day", dayKey)),
-                                OnDataMutated: NotifyDataMutated)))
+                                OnJumpToDay: (dayKey, detailMode, detailAnchor) =>
+                                {
+                                    if (nav.CurrentRoute is AppRoute.AppDetail curDetail)
+                                    {
+                                        var syncedDetail = curDetail with { Mode = detailMode, Anchor = detailAnchor };
+                                        if (!Equals(curDetail, syncedDetail))
+                                        {
+                                            nav.Replace(syncedDetail);
+                                        }
+                                    }
+                                    NavigateParameterized(new AppRoute.Screen("day", dayKey));
+                                },
+                                OnDataMutated: NotifyDataMutated,
+                                RefreshEpoch: detailRefreshEpoch)))
                         .HAlign(HorizontalAlignment.Stretch)
                         .VAlign(VerticalAlignment.Stretch)
                         .Set(b =>
@@ -1160,7 +1406,7 @@ internal sealed class MainShell : ResponsiveComponent
                             }
                         })
                         .OnUnmount(ResetTransitionVisual)
-                        .WithKey($"page-slot-detail-{detail.AppId}-{detail.Mode}-{detail.Anchor}"));
+                        .WithKey($"page-slot-detail-{detail.AppId}"));
             }
 
             Element BuildScreenPage(AppRoute.Screen s, bool isSlotActive, int routeNonce, int refreshEpoch) =>
@@ -1172,13 +1418,20 @@ internal sealed class MainShell : ResponsiveComponent
                         Anchor: s.Anchor,
                         SearchQuery: s.SearchQuery,
                         OnOpenAppDetail: (appId, mode, anchor) =>
-                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用")),
+                            PushRouteCore(new AppRoute.AppDetail(appId, mode, anchor, "屏幕使用")),
                         OnOpenReports: (kind, anchor) =>
                             NavigateParameterized(new AppRoute.Reports(kind, anchor)),
                         IsActive: isSlotActive,
                         RouteNonce: routeNonce,
                         RefreshEpoch: refreshEpoch,
-                        GroupByCategory: s.GroupByCategory));
+                        GroupByCategory: s.GroupByCategory,
+                        OnLiveStateChanged: live => liveRouteByTagRef.Current["screen"] = live,
+                        OnRegisterScrollSaver: saver =>
+                        {
+                            if (saver is not null) scrollSaverByTagRef.Current["screen"] = saver;
+                            else scrollSaverByTagRef.Current.Remove("screen");
+                        },
+                        OnDataMutated: NotifyDataMutated));
 
             Element BuildKeyboardPage(AppRoute.Keyboard kb, bool isSlotActive, int routeNonce, int refreshEpoch) =>
                 Component<KeyboardPage, KeyboardPageProps>(
@@ -1188,10 +1441,16 @@ internal sealed class MainShell : ResponsiveComponent
                         Mode: kb.Mode,
                         Anchor: kb.Anchor,
                         OnOpenAppDetail: (appId, mode, anchor) =>
-                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "键盘与鼠标")),
+                            PushRouteCore(new AppRoute.AppDetail(appId, mode, anchor, "键盘与鼠标")),
                         IsActive: isSlotActive,
                         RouteNonce: routeNonce,
-                        RefreshEpoch: refreshEpoch));
+                        RefreshEpoch: refreshEpoch,
+                        OnLiveStateChanged: live => liveRouteByTagRef.Current["keyboard"] = live,
+                        OnRegisterScrollSaver: saver =>
+                        {
+                            if (saver is not null) scrollSaverByTagRef.Current["keyboard"] = saver;
+                            else scrollSaverByTagRef.Current.Remove("keyboard");
+                        }));
 
             Element BuildReportsPage(AppRoute.Reports rep, bool isSlotActive, int routeNonce, int refreshEpoch) =>
                 Component<ReportsPage, ReportsPageProps>(
@@ -1201,11 +1460,17 @@ internal sealed class MainShell : ResponsiveComponent
                         Kind: rep.Kind,
                         Anchor: rep.Anchor,
                         OnOpenAppDetail: (appId, mode, anchor) =>
-                            nav.Navigate(new AppRoute.AppDetail(appId, mode, anchor, "周期报告")),
+                            PushRouteCore(new AppRoute.AppDetail(appId, mode, anchor, "周期报告")),
                         OnOpenDay: dayKey => NavigateParameterized(new AppRoute.Screen("day", dayKey)),
                         IsActive: isSlotActive,
                         RouteNonce: routeNonce,
-                        RefreshEpoch: refreshEpoch));
+                        RefreshEpoch: refreshEpoch,
+                        OnLiveStateChanged: live => liveRouteByTagRef.Current["reports"] = live,
+                        OnRegisterScrollSaver: saver =>
+                        {
+                            if (saver is not null) scrollSaverByTagRef.Current["reports"] = saver;
+                            else scrollSaverByTagRef.Current.Remove("reports");
+                        }));
 
             Element BuildNotificationsPage(AppRoute.Notifications notif, bool isSlotActive, int refreshEpoch) =>
                 Component<NotificationsPage, NotificationsPageProps>(
@@ -1214,7 +1479,7 @@ internal sealed class MainShell : ResponsiveComponent
                         IsDark: isDark,
                         OnDataMutated: NotifyDataMutated,
                         OnOpenSettings: () => NavigateIfChanged(new AppRoute.Settings()),
-                        OnOpenAppDetail: appId => nav.Navigate(new AppRoute.AppDetail(appId, "day", null, "提醒与通知")),
+                        OnOpenAppDetail: appId => PushRouteCore(new AppRoute.AppDetail(appId, "day", null, "提醒与通知")),
                         TargetSection: inPageAnchor is { NavTag: "notifications" } notifIpa && notifIpa.Nonce >= notif.HighlightNonce
                             ? notifIpa.Section
                             : notif.TargetSection,
@@ -1288,14 +1553,17 @@ internal sealed class MainShell : ResponsiveComponent
 
             var contentSurface = Border(contentInner)
                 .HAlign(HorizontalAlignment.Stretch)
-                .VAlign(VerticalAlignment.Stretch);
+                .VAlign(VerticalAlignment.Stretch)
+                .Set(b => contentSurfaceRef.Current = b);
 
             var transparentBrush = _transparentRootBrush ??= new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
             // ── 左侧 NavigationView（单色官方矢量图标 + 动态 InfoBadge + 原生设置齿轮） ──
             var navView = (NavigationView(navMenuItems, contentSurface) with
             {
-                SelectedTag = currentRoute is AppRoute.Settings ? NavigationViewElement.SettingsTag : activeNavTag,
+                SelectedTag = string.Equals(activeNavTag, "settings", StringComparison.Ordinal)
+                    ? NavigationViewElement.SettingsTag
+                    : activeNavTag,
                 IsSettingsVisible = true,
                 IsPaneToggleButtonVisible = false,
                 IsTitleBarAutoPaddingEnabled = false,
@@ -1326,36 +1594,48 @@ internal sealed class MainShell : ResponsiveComponent
             .SelectedTagChanged(tag =>
             {
                 if (string.IsNullOrEmpty(tag)) return;
-                if (string.Equals(nav.CurrentRoute.ResolveNavTag(), tag, StringComparison.Ordinal)) return;
-                ClearPageReturnSnapshots();
-                nav.Reset(AppRoute.FromNavTag(tag));
+                var normalizedTag = string.Equals(tag, NavigationViewElement.SettingsTag, StringComparison.Ordinal)
+                    ? "settings"
+                    : tag;
+                if (string.Equals(nav.CurrentRoute.ResolveNavTag(), normalizedTag, StringComparison.Ordinal)) return;
+                ResetToTopLevel(AppRoute.FromNavTag(normalizedTag));
             })
             .SettingsSelected(() =>
             {
-                if (nav.CurrentRoute is not AppRoute.Settings)
-                {
-                    ClearPageReturnSnapshots();
-                    nav.Reset(new AppRoute.Settings());
-                }
+                if (string.Equals(nav.CurrentRoute.ResolveNavTag(), "settings", StringComparison.Ordinal)) return;
+                ResetToTopLevel(new AppRoute.Settings());
             })
             .ItemInvoked(tag =>
             {
                 if (string.IsNullOrEmpty(tag)) return;
-                if (string.Equals(tag, NavigationViewElement.SettingsTag, StringComparison.Ordinal))
+                var normalizedTag = string.Equals(tag, NavigationViewElement.SettingsTag, StringComparison.Ordinal)
+                    ? "settings"
+                    : tag;
+
+                if (nav.CurrentRoute is AppRoute.AppDetail
+                    && string.Equals(nav.CurrentRoute.ResolveNavTag(), normalizedTag, StringComparison.Ordinal)
+                    && nav.CanGoBack
+                    && nav.BackStack.Count > 0
+                    && nav.BackStack[^1].IsTopLevel
+                    && string.Equals(nav.BackStack[^1].ResolveNavTag(), normalizedTag, StringComparison.Ordinal))
                 {
-                    ResetToTopLevel(new AppRoute.Settings());
+                    GoBackSafely();
                     return;
                 }
 
-                ResetToTopLevel(AppRoute.FromNavTag(tag));
+                ResetToTopLevel(AppRoute.FromNavTag(normalizedTag));
             })
-            .Set(nv => NavIconDecorator.Sync(
-                nv,
-                activeNavTag,
-                isDark,
-                isHighContrast,
-                approachingLimitCount,
-                pendingCelebrations.Count));
+            .Set(nv =>
+            {
+                navViewRef.Current = nv;
+                NavIconDecorator.Sync(
+                    nv,
+                    activeNavTag,
+                    isDark,
+                    isHighContrast,
+                    approachingLimitCount,
+                    pendingCelebrations.Count);
+            });
 
             shellContent = Grid(
                     columns: [GridSize.Star()],
@@ -1422,10 +1702,26 @@ internal sealed class MainShell : ResponsiveComponent
                     .AutomationName(captured.ActionLabel));
             }
 
+            var dismissToastId = toast.Id;
+            pillItems.Add(
+                PageChrome.IconButton(
+                    FluentSystemIcons.Dismiss,
+                    () => ToastStore.Dismiss(dismissToastId),
+                    iconSize: 12)
+                    .SubtleButton()
+                    .Size(24, 24)
+                    .MinWidth(24)
+                    .MinHeight(24)
+                    .Padding(0)
+                    .CornerRadius(12)
+                    .VAlign(VerticalAlignment.Center)
+                    .ToolTip(L10n.T("关闭提示"))
+                    .AutomationName(L10n.T("关闭提示")));
+
             toastOverlay = Border(
-                HStack(10, pillItems.ToArray()).VAlign(VerticalAlignment.Center))
+                HStack(8, pillItems.ToArray()).VAlign(VerticalAlignment.Center))
                 .MinHeight(36)
-                .Padding(16, 4, string.IsNullOrWhiteSpace(toast.ActionLabel) ? 16 : 8, 4)
+                .Padding(16, 4, 8, 4)
                 .CornerRadius(18)
                 .Background(FluentThemeResources.ElevatedSurface)
                 .BorderBrush(FluentThemeResources.FlyoutStroke)
@@ -1549,6 +1845,7 @@ internal sealed class MainShell : ResponsiveComponent
             .WithKey("main-shell-host");
 
         _ = appearanceVersion;
+        _ = routeResetTick;
         var resolvedBackdrop = isHighContrast
             ? BackdropKind.None
             : BackdropPolicy.ResolveMode(backdropMode);

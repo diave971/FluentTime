@@ -148,6 +148,8 @@ pub fn export_csv(conn: &Connection, dir: &Path) -> Result<Vec<PathBuf>, ExportE
             Ok(writeln!(w, "{line}")?)
         })?;
         w.flush()?;
+        let file = w.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()?;
         out.push(path);
     }
     Ok(out)
@@ -188,12 +190,15 @@ pub fn export_json(
     let path = dir.join("fluenttime-export.json");
     let value = export_json_value(conn, exported_at)?;
     let text = serde_json::to_string_pretty(&value).map_err(io::Error::other)?;
-    std::fs::write(&path, text)?;
+    let mut file = std::fs::File::create(&path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
     Ok(path)
 }
 
 /// 清空所有数据表；保留 schema 和 [`KEPT_META_KEYS`]（成就游标等其余 meta 一并清掉）。
-/// 一个事务完成。调用后 daemon 需要清空内存中的 app_id 缓存。
+/// 删除事务提交后执行 `VACUUM` 与 `PRAGMA wal_checkpoint(TRUNCATE)`，彻底擦除磁盘页残留并收缩体积。
+/// 调用后 daemon 需要清空内存中的 app_id 缓存。
 pub fn delete_all_data(db: &Db) -> Result<(), DbError> {
     let tx = db.conn().unchecked_transaction()?;
     // 先删引用 app 的表，再删 app（外键）
@@ -206,6 +211,12 @@ pub fn delete_all_data(db: &Db) -> Result<(), DbError> {
         rusqlite::params_from_iter(KEPT_META_KEYS.iter()),
     )?;
     tx.commit()?;
+    // 在事务外自动提交模式下重建数据库文件页并截断 WAL，物理擦除明文残留。
+    db.conn().execute_batch("VACUUM;")?;
+    // 内存库 (:memory:) 无 WAL 文件，跳过其可能返回的错误即可。
+    let _ = db
+        .conn()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     Ok(())
 }
 

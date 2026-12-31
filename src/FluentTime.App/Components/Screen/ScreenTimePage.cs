@@ -16,6 +16,7 @@ using FluentTime.App.Components.Charts;
 using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
 using FluentTime.App.Localization;
+using FluentTime.App.Navigation;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
 
@@ -32,14 +33,19 @@ internal sealed record ScreenTimePageProps(
     bool IsActive = true,
     int RouteNonce = 0,
     int RefreshEpoch = 0,
-    bool GroupByCategory = false);
+    bool GroupByCategory = false,
+    Action<AppRoute.Screen>? OnLiveStateChanged = null,
+    Action<Action?>? OnRegisterScrollSaver = null,
+    Action? OnDataMutated = null);
 
 internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
 {
     private (int DataVersion, bool IsDark, string Mode, string? Anchor, string? SearchQuery, bool GroupByCategory, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
+    private volatile bool _isActive = true;
 
     protected override bool ShouldUpdate(ScreenTimePageProps? oldProps, ScreenTimePageProps? newProps)
     {
+        _isActive = newProps?.IsActive ?? false;
         if (newProps is null || !newProps.IsActive) return false;
         return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Mode, newProps.Anchor, newProps.SearchQuery, newProps.GroupByCategory, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
     }
@@ -50,7 +56,11 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
     private static readonly Dictionary<ScreenViewCacheKey, bool> GroupModeCache = new();
     private static readonly Dictionary<ScreenViewCacheKey, SavedViewState> ReturnSnapshotCache = new();
 
-    internal static void ClearReturnSnapshots() => ReturnSnapshotCache.Clear();
+    internal static void ClearReturnSnapshots()
+    {
+        ReturnSnapshotCache.Clear();
+        ScrollOffsetCache.Clear();
+    }
 
     private static ScreenViewCacheKey MakeCacheKey(string mode, string? anchor, string? search) =>
         new(mode, anchor ?? string.Empty, (search ?? string.Empty).Trim());
@@ -94,6 +104,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
 
     public override Element Render()
     {
+        _isActive = Props.IsActive;
         _lastRendered = (Props.DataVersion, Props.IsDark, Props.Mode, Props.Anchor, Props.SearchQuery, Props.GroupByCategory, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
 
         var routeKey = MakeCacheKey(NormalizeMode(Props.Mode), Props.Anchor, Props.SearchQuery);
@@ -126,6 +137,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
         var (periodLoading, setPeriodLoading) = UseState(cachedPeriod is null, threadSafe: true);
         var (periodError, setPeriodError) = UseState<string?>(null, threadSafe: true);
         var (refreshTick, setRefreshTick) = UseState(0);
+        var (scrollRestoreSeq, setScrollRestoreSeq) = UseState(0);
 
         var lastPropModeRef = UseRef(Props.Mode);
         var lastPropAnchorRef = UseRef(Props.Anchor);
@@ -136,20 +148,42 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
         var initialCacheFreshRef = UseRef(cachedPeriod is not null && cacheFresh);
         var loadedRequestRef = UseRef<(string Mode, string? Anchor)?>(
             cachedPeriod is not null ? (initialMode, initialAnchor) : null);
+        var loadedDataVersionRef = UseRef(Props.DataVersion);
         var scrollViewerRef = UseRef<ScrollViewer?>(null);
         var currentViewKeyRef = UseRef(initialKey);
-        var pendingRestoreOffsetRef = UseRef<double?>(
+        var pendingRestoreRef = UseRef<(ScreenViewCacheKey Key, double Offset)?>(
             ScrollOffsetCache.TryGetValue(initialKey, out var cachedOffset) && cachedOffset > 0.5
-                ? cachedOffset
+                ? (initialKey, cachedOffset)
                 : null);
         var dataLoadedRef = UseRef(false);
+        var periodReadyRef = UseRef(false);
         var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
         var isMedium = UseBreakpoint(PageChrome.MediumBreakpoint);
 
-        currentViewKeyRef.Current = MakeCacheKey(mode, anchor, searchText);
+        var normalizedLiveSearch = string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim();
+        currentViewKeyRef.Current = MakeCacheKey(mode, anchor, normalizedLiveSearch);
         dataLoadedRef.Current = period is not null;
+        if (Props.IsActive)
+        {
+            Props.OnLiveStateChanged?.Invoke(new AppRoute.Screen(mode, anchor, normalizedLiveSearch, groupByCategory));
+        }
 
-        // 外部路由状态同步到本地 state
+        // 注册离页前即时滚动偏移保存回调，供 MainShell 任何导航路径（搜索/深链/返回/钻取）统一调用
+        UseEffect(() =>
+        {
+            void SaveCurrentScroll()
+            {
+                if (scrollViewerRef.Current is { } sv)
+                {
+                    SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
+                }
+            }
+
+            Props.OnRegisterScrollSaver?.Invoke(SaveCurrentScroll);
+            return () => Props.OnRegisterScrollSaver?.Invoke(null);
+        });
+
+        // 外部路由状态同步到本地 state（支持保活页二次返回时精确还原筛选与滚动偏移）
         UseEffect(() =>
         {
             var routeForced = Props.RouteNonce != lastRouteNonceRef.Current;
@@ -158,29 +192,35 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                 lastRouteNonceRef.Current = Props.RouteNonce;
             }
 
+            var nextMode = mode;
+            var nextAnchor = anchor;
+            var nextSearch = searchText;
+            var nextGroup = groupByCategory;
+
             if (routeForced || !string.Equals(Props.Mode, lastPropModeRef.Current, StringComparison.Ordinal))
             {
                 lastPropModeRef.Current = Props.Mode;
-                var normalized = NormalizeMode(Props.Mode);
-                if (!string.Equals(normalized, mode, StringComparison.Ordinal))
+                nextMode = NormalizeMode(Props.Mode);
+                if (!string.Equals(nextMode, mode, StringComparison.Ordinal))
                 {
-                    setMode(normalized);
+                    setMode(nextMode);
                 }
             }
 
             if (routeForced || !string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
             {
                 lastPropAnchorRef.Current = Props.Anchor;
-                if (!string.Equals(Props.Anchor, anchor, StringComparison.Ordinal))
+                nextAnchor = Props.Anchor;
+                if (!string.Equals(nextAnchor, anchor, StringComparison.Ordinal))
                 {
-                    setAnchor(Props.Anchor);
+                    setAnchor(nextAnchor);
                 }
             }
 
             if (routeForced || !string.Equals(Props.SearchQuery, lastExternalSearch.Current, StringComparison.Ordinal))
             {
                 lastExternalSearch.Current = Props.SearchQuery;
-                var nextSearch = Props.SearchQuery ?? string.Empty;
+                nextSearch = Props.SearchQuery ?? string.Empty;
                 if (!string.Equals(nextSearch, searchText, StringComparison.Ordinal))
                 {
                     setSearchText(nextSearch);
@@ -190,11 +230,33 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
             if (routeForced || Props.GroupByCategory != lastGroupByCatRef.Current)
             {
                 lastGroupByCatRef.Current = Props.GroupByCategory;
-                if (Props.GroupByCategory != groupByCategory)
+                nextGroup = Props.GroupByCategory;
+                if (nextGroup != groupByCategory)
                 {
-                    setGroupByCategory(Props.GroupByCategory);
-                    SaveGroupMode(MakeCacheKey(NormalizeMode(Props.Mode), Props.Anchor, Props.SearchQuery), Props.GroupByCategory);
+                    setGroupByCategory(nextGroup);
+                    SaveGroupMode(MakeCacheKey(nextMode, nextAnchor, nextSearch), nextGroup);
                 }
+            }
+
+            if (routeForced)
+            {
+                if (loadedRequestRef.Current is not { } loaded
+                    || !string.Equals(loaded.Mode, nextMode, StringComparison.Ordinal)
+                    || !string.Equals(loaded.Anchor, nextAnchor, StringComparison.Ordinal))
+                {
+                    var cachedTarget = PageDataCache.TryGetScreenPeriod(nextMode, nextAnchor);
+                    if (cachedTarget is not null)
+                    {
+                        loadedRequestRef.Current = (nextMode, nextAnchor);
+                        setPeriod(cachedTarget);
+                        setPeriodLoading(false);
+                    }
+                }
+
+                var targetKey = MakeCacheKey(nextMode, nextAnchor, nextSearch);
+                var targetOffset = ScrollOffsetCache.TryGetValue(targetKey, out var savedOffset) ? savedOffset : 0.0;
+                pendingRestoreRef.Current = (targetKey, targetOffset);
+                setScrollRestoreSeq(scrollRestoreSeq + 1);
             }
         }, Props.Mode, Props.Anchor ?? string.Empty, Props.SearchQuery ?? string.Empty, Props.GroupByCategory, Props.RouteNonce);
 
@@ -235,6 +297,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
 
             var reqMode = mode;
             var reqAnchor = anchor;
+            var reqDataVersion = Props.DataVersion;
 
             _ = Task.Run(async () =>
             {
@@ -249,11 +312,13 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                         {
                             PageDataCache.SetScreenPeriod(reqMode, reqAnchor, res.Data);
                             loadedRequestRef.Current = (reqMode, reqAnchor);
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setPeriod(res.Data);
                             setPeriodError(null);
                         }
                         else
                         {
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setPeriodError(res.ErrorMessage ?? L10n.T("无法读取屏幕使用统计数据"));
                         }
                         setPeriodLoading(false);
@@ -266,6 +331,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                     {
                         Dispatch(() =>
                         {
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setPeriodError(ex.Message);
                             setPeriodLoading(false);
                         });
@@ -281,45 +347,58 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
             };
         }, mode, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
 
-        // 数据加载完成后，从缓存恢复返回时的垂直滚动位置（如从应用详情页后退）
+        var routeSynced = Props.RouteNonce == lastRouteNonceRef.Current;
+        var periodMatchesCurrent = period is not null
+            && loadedRequestRef.Current is { } loadedReq
+            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
+            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
+        var periodReadyForScroll = routeSynced && periodMatchesCurrent && loadedDataVersionRef.Current == Props.DataVersion;
+        periodReadyRef.Current = periodReadyForScroll;
+
+        // 数据与视图参数就绪后，从缓存恢复返回时的垂直滚动位置（如从应用详情页或跳转日视图后退）
         UseEffect(() =>
         {
             var cancelled = false;
 
-            if (period is not null)
+            if (Props.IsActive
+                && periodReadyForScroll
+                && pendingRestoreRef.Current is { } pending
+                && pending.Key == currentViewKeyRef.Current)
             {
-                if (pendingRestoreOffsetRef.Current is double targetOffset && targetOffset > 0.5)
+                var targetKey = pending.Key;
+                var targetOffset = pending.Offset;
+                var dispatcher = DispatcherQueue.GetForCurrentThread();
+
+                void ApplyScroll()
                 {
-                    var dispatcher = DispatcherQueue.GetForCurrentThread();
-
-                    void ApplyScroll()
+                    if (cancelled || currentViewKeyRef.Current != targetKey) return;
+                    if (scrollViewerRef.Current is { } sv)
                     {
-                        if (cancelled) return;
-                        if (scrollViewerRef.Current is { } sv && Math.Abs(sv.VerticalOffset - targetOffset) > 1.0)
+                        sv.UpdateLayout();
+                        var clamped = Math.Clamp(targetOffset, 0.0, sv.ScrollableHeight);
+                        if (Math.Abs(sv.VerticalOffset - clamped) > 1.0)
                         {
-                            sv.UpdateLayout();
-                            sv.ChangeView(null, targetOffset, null, disableAnimation: true);
+                            sv.ChangeView(null, clamped, null, disableAnimation: true);
                         }
-                        pendingRestoreOffsetRef.Current = null;
                     }
+                    if (pendingRestoreRef.Current is { } cur && cur.Key == targetKey)
+                    {
+                        pendingRestoreRef.Current = null;
+                    }
+                }
 
-                    if (dispatcher is not null)
-                    {
-                        dispatcher.TryEnqueue(DispatcherQueuePriority.Low, ApplyScroll);
-                    }
-                    else
-                    {
-                        ApplyScroll();
-                    }
+                if (dispatcher is not null)
+                {
+                    dispatcher.TryEnqueue(DispatcherQueuePriority.Low, ApplyScroll);
                 }
                 else
                 {
-                    pendingRestoreOffsetRef.Current = null;
+                    ApplyScroll();
                 }
             }
 
             return () => { cancelled = true; };
-        }, period is not null);
+        }, Props.IsActive, periodReadyForScroll, scrollRestoreSeq, mode, anchor ?? string.Empty, searchText, groupByCategory);
 
         var filteredApps = UseMemo<IReadOnlyList<AppUsageRowDto>>(() =>
         {
@@ -357,11 +436,6 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                 setMode(next);
             }
         }
-
-        var periodMatchesCurrent = period is not null
-            && loadedRequestRef.Current is { } loadedReq
-            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
-            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
 
         var logicalToday = PageChrome.ResolveLogicalToday(
             anchor,
@@ -509,11 +583,11 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                 headerBar,
                 isReady: period is not null || !string.IsNullOrWhiteSpace(periodError),
                 bodyChildren,
-                skipEntrance: pendingRestoreOffsetRef.Current is > 0.5)
+                skipEntrance: pendingRestoreRef.Current is { Offset: > 0.5 })
         )
         .ViewChanged(_ =>
         {
-            if (!dataLoadedRef.Current || pendingRestoreOffsetRef.Current is not null) return;
+            if (!_isActive || !dataLoadedRef.Current || !periodReadyRef.Current || pendingRestoreRef.Current is not null) return;
             if (scrollViewerRef.Current is { } sv)
             {
                 SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
@@ -539,8 +613,11 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
         var deltaValue = !string.IsNullOrWhiteSpace(period.DeltaText)
             ? period.DeltaText
             : L10n.T("暂无对比基准");
+        var prevDurationText = !string.IsNullOrWhiteSpace(period.PrevDurationText)
+            ? period.PrevDurationText
+            : FormatDurationZh(period.PrevSecs);
         var deltaSub = period.PrevSecs > 0
-            ? L10n.F("上一周期：{0}", FormatDurationZh(period.PrevSecs))
+            ? L10n.F("上一周期：{0}", prevDurationText)
             : L10n.T("上一周期无记录");
         var deltaTag = period.Mode == "day" ? L10n.T("日环比") : period.Mode == "week" ? L10n.T("周环比") : L10n.T("月环比");
 
@@ -911,6 +988,10 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                         .SubtleButton()
                         .Padding(8, 4, 8, 4)
                         .Flex(shrink: 0, minWidth: 0)
+                        .WithContextFlyout(AppQuickActions.BuildContextMenu(
+                            a,
+                            onViewDetail: () => onSelectApp(aid),
+                            onDataMutated: Props.OnDataMutated))
                         .AutomationName(L10n.F("查看 {0} 详情，{1}", a.Name, a.DurationText))
                         .WithKey($"cat-chip-{a.AppId}");
                 }).ToArray();
@@ -1140,6 +1221,10 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
                     .PositionInSet(i + 1, filteredApps.Count)
+                    .WithContextFlyout(AppQuickActions.BuildContextMenu(
+                        app,
+                        onViewDetail: () => onSelectApp(capturedId),
+                        onDataMutated: Props.OnDataMutated))
                     .AutomationName(L10n.F("第 {0} 名：{1}，{2}，占比 {3}，点击进入应用详情", i + 1, app.Name, app.DurationText, pctText))
                     .WithKey($"app-row-{app.AppId}"));
         }

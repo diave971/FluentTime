@@ -1,13 +1,28 @@
-# 轻量 CI：只在 Rust 代码变动时运行；fmt → clippy → workspace 单测。
-# 不做 Native AOT 打包（打包在 release.yml 里做）。
+# 全栈 CI 门禁：Rust 格式/单测/Clippy + .NET 10 Native AOT 0 警告 + 发布产物完整性 + csbindgen 绑定防漂移。
 name: ci
 
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "assets/**", "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml"]
+    paths:
+      - "crates/**"
+      - "src/**"
+      - "assets/**"
+      - "packaging/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci.yml"
   pull_request:
-    paths: ["crates/**", "assets/**", "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml"]
+    paths:
+      - "crates/**"
+      - "src/**"
+      - "assets/**"
+      - "packaging/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 permissions:
@@ -20,21 +35,37 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
 
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.101.0"
           components: rustfmt, clippy
+
       - uses: Swatinem/rust-cache@v2
         with:
           # 只在 main 上写缓存，PR 复用
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Rust 格式检查
+        run: cargo fmt --all -- --check
+
+      - name: 全栈门禁（Rust 测试/Clippy + Native AOT 0 警告 + 产物完整性）
+        shell: pwsh
+        run: ./scripts/check.ps1 -Locked -StrictBindings
+
+      - name: 校验 csbindgen 绑定无未提交漂移
+        shell: pwsh
+        run: git diff --exit-code -- src/FluentTime.App/Interop/NativeMethods.g.cs

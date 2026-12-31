@@ -155,3 +155,60 @@ fn exclude_by_exe_and_sync_with_config() {
     assert!(db.app(b).unwrap().unwrap().excluded);
     assert_eq!(crate::stats::screen_secs(db.conn(), range).unwrap(), 3600);
 }
+
+#[test]
+fn delete_all_vacuums_and_truncates_wal_on_disk() {
+    let dir = tmp("vacuum-wipe");
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("fluenttime.db");
+    let marker = "PRIVATE_WIPE_MARKER_8F3A2B1C";
+
+    {
+        let mut db = Db::open(&db_path).unwrap();
+        let a = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: format!(r"C:\Secret\{marker}.exe"),
+                    exe_name: format!("{marker}.exe"),
+                    display_name: Some(format!("Sensitive {marker}")),
+                    icon: Some(vec![0xAB; 16 * 1024]),
+                },
+                100,
+            )
+            .unwrap();
+        write(
+            &mut db,
+            FlushBatch {
+                focus: vec![focus(
+                    a,
+                    datetime!(2026-12-11 09:00),
+                    datetime!(2026-12-11 10:00),
+                )],
+                shortcuts: vec![ShortcutCount {
+                    day: "2026-12-11".into(),
+                    combo: marker.into(),
+                    count: 5,
+                }],
+                ..Default::default()
+            },
+        );
+        delete_all_data(&db).unwrap();
+    }
+
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes
+            .windows(marker.len())
+            .any(|w| w == marker.as_bytes()),
+        "VACUUM 后主库磁盘页中不应残留已删除记录的明文"
+    );
+    let wal_path = dir.join("fluenttime.db-wal");
+    if let Ok(wal_bytes) = std::fs::read(&wal_path) {
+        assert_eq!(
+            wal_bytes.len(),
+            0,
+            "PRAGMA wal_checkpoint(TRUNCATE) 应截断 WAL"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

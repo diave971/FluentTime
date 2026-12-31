@@ -892,5 +892,15 @@ internal static class StringsEnUs
             ["无转换"] = "NonConvert",
             ["转换"] = "Convert",
             ["平假名/片假名"] = "Hiragana / Katakana",
+            ["关闭提示"] = "Dismiss notification",
+            ["已排除此应用"] = "App excluded",
+            ["已停止记录此应用并从全局统计中隐藏；以下为保留的历史只读记录，取消排除后恢复参与汇总"] = "Tracking is stopped for this app and it is hidden from global statistics. Preserved historical records are shown below as read-only; unexclude to include it in totals again.",
+            ["已排除，不计入全局汇总"] = "Excluded from global totals",
+            ["快速分类"] = "Quick category",
+            ["排除此应用"] = "Exclude this app",
+            ["修改应用分类失败：{0}"] = "Failed to update app category: {0}",
+            ["撤销分类修改失败：{0}"] = "Failed to undo category change: {0}",
+            ["排除应用失败：{0}"] = "Failed to exclude app: {0}",
+            ["已恢复 {0} 的分类为「{1}」"] = "Restored {0}'s category to \"{1}\"",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 }

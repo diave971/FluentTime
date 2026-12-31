@@ -279,6 +279,23 @@ impl Daemon {
         fluenttime_core::log_info!("数据已重置，清空内存缓存");
     }
 
+    /// 单写者清库：在 daemon 唯一长连接内完成删表、VACUUM 与 WAL 截断，并同步重置内存状态。
+    pub fn clear_all_data(&mut self) -> Result<(), String> {
+        let now = now_unix();
+        fluenttime_core::export::delete_all_data(&self.db).map_err(|e| e.to_string())?;
+        self.apps.clear();
+        self.rec.reset_data(now);
+        self.input.reset();
+        self.scheduler = crate::scheduler::Scheduler::default();
+        if let Some(until) = self.paused_until.filter(|&u| u > now) {
+            let _ = self.db.meta_set(META_PAUSE, &until.to_string());
+        }
+        self.sync_foreground();
+        self.refresh_tray(now);
+        fluenttime_core::log_info!("单写者清库完成（含 VACUUM 与 WAL 截断），已重置内存缓存");
+        Ok(())
+    }
+
     pub fn on_time_change(&mut self) {
         self.tz.system.reload();
         self.rec.invalidate_time();
@@ -382,6 +399,25 @@ impl Daemon {
                 self.data_reset();
                 (Response::Ok, false)
             }
+            Request::ClearAllData => match self.clear_all_data() {
+                Ok(()) => (Response::Ok, false),
+                Err(message) => (Response::Error { message }, false),
+            },
+            Request::SetHomeIntro { dismissed } => {
+                let val = if dismissed { "1" } else { "0" };
+                match self
+                    .db
+                    .meta_set(fluenttime_core::export::META_HOME_INTRO_DISMISSED, val)
+                {
+                    Ok(()) => (Response::Ok, false),
+                    Err(e) => (
+                        Response::Error {
+                            message: e.to_string(),
+                        },
+                        false,
+                    ),
+                }
+            }
             Request::TestNotification => {
                 if self.send_test_notification(now) {
                     (Response::Ok, false)
@@ -476,17 +512,6 @@ pub fn close_ui_windows() {
     let exe = exe.to_string_lossy().into_owned();
     // SAFETY: 回调只在 EnumWindows 期间使用 exe 的引用
     unsafe { EnumWindows(Some(each), (&raw const exe) as LPARAM) };
-}
-
-/// 后台检查更新：启动 `FluentTime.exe --update-check`。
-pub fn spawn_update_check() {
-    let Some(exe) = sibling_exe("FluentTime.exe").filter(|p| p.exists()) else {
-        return;
-    };
-    match crate::security::spawn_ui(&exe, &["--update-check"]) {
-        Ok(_) => fluenttime_core::log_info!("已启动后台检查更新"),
-        Err(e) => fluenttime_core::log_warn!("启动检查更新失败：{e}"),
-    }
 }
 
 pub fn open_echo() {

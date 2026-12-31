@@ -28,6 +28,7 @@ using FluentTime.App.Components.Charts;
 using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
 using FluentTime.App.Localization;
+using FluentTime.App.Navigation;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Advanced.Factories;
 using static Microsoft.UI.Reactor.Factories;
@@ -42,14 +43,18 @@ internal sealed record KeyboardPageProps(
     Action<long, string, string?> OnOpenAppDetail,
     bool IsActive = true,
     int RouteNonce = 0,
-    int RefreshEpoch = 0);
+    int RefreshEpoch = 0,
+    Action<AppRoute.Keyboard>? OnLiveStateChanged = null,
+    Action<Action?>? OnRegisterScrollSaver = null);
 
 internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
 {
     private (int DataVersion, bool IsDark, string Mode, string? Anchor, int RouteNonce, int RefreshEpoch, AppLocale Locale) _lastRendered;
+    private volatile bool _isActive = true;
 
     protected override bool ShouldUpdate(KeyboardPageProps? oldProps, KeyboardPageProps? newProps)
     {
+        _isActive = newProps?.IsActive ?? false;
         if (newProps is null || !newProps.IsActive) return false;
         return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.Mode, newProps.Anchor, newProps.RouteNonce, newProps.RefreshEpoch, L10n.Locale);
     }
@@ -58,9 +63,26 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
     private readonly record struct KeyboardRouteKey(string Mode, string Anchor);
     private readonly record struct SavedKeyboardState(string Mode, string? Anchor);
 
+    private static readonly Dictionary<KeyboardRouteKey, double> ScrollOffsetCache = new();
     private static readonly Dictionary<KeyboardRouteKey, SavedKeyboardState> ReturnSnapshotCache = new();
 
-    internal static void ClearReturnSnapshots() => ReturnSnapshotCache.Clear();
+    internal static void ClearReturnSnapshots()
+    {
+        ReturnSnapshotCache.Clear();
+        ScrollOffsetCache.Clear();
+    }
+
+    private static KeyboardRouteKey MakeCacheKey(string mode, string? anchor) =>
+        new(mode, anchor ?? string.Empty);
+
+    private static void SaveScrollOffset(KeyboardRouteKey key, double offset)
+    {
+        if (ScrollOffsetCache.Count >= 32 && !ScrollOffsetCache.ContainsKey(key))
+        {
+            ScrollOffsetCache.Clear();
+        }
+        ScrollOffsetCache[key] = Math.Max(0.0, offset);
+    }
 
     private static void SaveReturnSnapshot(KeyboardRouteKey key, SavedKeyboardState state)
     {
@@ -350,6 +372,7 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
 
     public override Element Render()
     {
+        _isActive = Props.IsActive;
         _lastRendered = (Props.DataVersion, Props.IsDark, Props.Mode, Props.Anchor, Props.RouteNonce, Props.RefreshEpoch, L10n.Locale);
 
         var routeKey = new KeyboardRouteKey(NormalizeMode(Props.Mode), Props.Anchor ?? string.Empty);
@@ -377,6 +400,7 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
         var (errorText, setErrorText) = UseState<string?>(null, threadSafe: true);
         var (selectedVk, setSelectedVk) = UseState<int?>(null);
         var (refreshTick, setRefreshTick) = UseState(0);
+        var (scrollRestoreSeq, setScrollRestoreSeq) = UseState(0);
 
         var lastPropModeRef = UseRef(Props.Mode);
         var lastPropAnchorRef = UseRef(Props.Anchor);
@@ -385,6 +409,16 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
         var initialCacheFreshRef = UseRef(cachedPeriod is not null && cacheFresh);
         var loadedRequestRef = UseRef<(string Mode, string? Anchor)?>(
             cachedPeriod is not null ? (initialMode, initialAnchor) : null);
+        var loadedDataVersionRef = UseRef(Props.DataVersion);
+        var scrollViewerRef = UseRef<ScrollViewer?>(null);
+        var initialKey = MakeCacheKey(initialMode, initialAnchor);
+        var currentViewKeyRef = UseRef(initialKey);
+        var pendingRestoreRef = UseRef<(KeyboardRouteKey Key, double Offset)?>(
+            ScrollOffsetCache.TryGetValue(initialKey, out var cachedOffset) && cachedOffset > 0.5
+                ? (initialKey, cachedOffset)
+                : null);
+        var dataLoadedRef = UseRef(false);
+        var periodReadyRef = UseRef(false);
 
         var isUltraWide = UseBreakpoint(1040);
         var isWide = UseBreakpoint(PageChrome.WideBreakpoint);
@@ -392,7 +426,28 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
         var isHighContrast = UseHighContrast();
         var reduceMotion = PageChrome.ShouldReduceMotion(UseReducedMotion());
 
-        // 外部路由状态变化时同步本地 mode / anchor
+        currentViewKeyRef.Current = MakeCacheKey(mode, anchor);
+        dataLoadedRef.Current = period is not null;
+        if (Props.IsActive)
+        {
+            Props.OnLiveStateChanged?.Invoke(new AppRoute.Keyboard(mode, anchor));
+        }
+
+        UseEffect(() =>
+        {
+            void SaveCurrentScroll()
+            {
+                if (scrollViewerRef.Current is { } sv)
+                {
+                    SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
+                }
+            }
+
+            Props.OnRegisterScrollSaver?.Invoke(SaveCurrentScroll);
+            return () => Props.OnRegisterScrollSaver?.Invoke(null);
+        });
+
+        // 外部路由状态变化时同步本地 mode / anchor（支持保活页二次返回恢复状态与滚动偏移）
         UseEffect(() =>
         {
             var routeForced = Props.RouteNonce != lastRouteNonceRef.Current;
@@ -401,23 +456,48 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
                 lastRouteNonceRef.Current = Props.RouteNonce;
             }
 
+            var nextMode = mode;
+            var nextAnchor = anchor;
+
             if (routeForced || !string.Equals(Props.Mode, lastPropModeRef.Current, StringComparison.Ordinal))
             {
                 lastPropModeRef.Current = Props.Mode;
-                var normalized = NormalizeMode(Props.Mode);
-                if (!string.Equals(normalized, mode, StringComparison.Ordinal))
+                nextMode = NormalizeMode(Props.Mode);
+                if (!string.Equals(nextMode, mode, StringComparison.Ordinal))
                 {
-                    setMode(normalized);
+                    setMode(nextMode);
                 }
             }
 
             if (routeForced || !string.Equals(Props.Anchor, lastPropAnchorRef.Current, StringComparison.Ordinal))
             {
                 lastPropAnchorRef.Current = Props.Anchor;
-                if (!string.Equals(Props.Anchor, anchor, StringComparison.Ordinal))
+                nextAnchor = Props.Anchor;
+                if (!string.Equals(nextAnchor, anchor, StringComparison.Ordinal))
                 {
-                    setAnchor(Props.Anchor);
+                    setAnchor(nextAnchor);
                 }
+            }
+
+            if (routeForced)
+            {
+                if (loadedRequestRef.Current is not { } loaded
+                    || !string.Equals(loaded.Mode, nextMode, StringComparison.Ordinal)
+                    || !string.Equals(loaded.Anchor, nextAnchor, StringComparison.Ordinal))
+                {
+                    var cachedTarget = PageDataCache.TryGetKeyboardPeriod(nextMode, nextAnchor);
+                    if (cachedTarget is not null)
+                    {
+                        loadedRequestRef.Current = (nextMode, nextAnchor);
+                        setPeriod(cachedTarget);
+                        setLoading(false);
+                    }
+                }
+
+                var targetKey = MakeCacheKey(nextMode, nextAnchor);
+                var targetOffset = ScrollOffsetCache.TryGetValue(targetKey, out var savedOffset) ? savedOffset : 0.0;
+                pendingRestoreRef.Current = (targetKey, targetOffset);
+                setScrollRestoreSeq(scrollRestoreSeq + 1);
             }
         }, Props.Mode, Props.Anchor ?? string.Empty, Props.RouteNonce);
 
@@ -457,6 +537,7 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
 
             var reqMode = mode;
             var reqAnchor = anchor;
+            var reqDataVersion = Props.DataVersion;
 
             _ = Task.Run(async () =>
             {
@@ -471,11 +552,13 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
                         {
                             PageDataCache.SetKeyboardPeriod(reqMode, reqAnchor, res.Data);
                             loadedRequestRef.Current = (reqMode, reqAnchor);
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setPeriod(res.Data);
                             setErrorText(null);
                         }
                         else
                         {
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setErrorText(res.ErrorMessage ?? L10n.T("无法读取键鼠统计数据"));
                         }
                         setLoading(false);
@@ -488,6 +571,7 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
                     {
                         Dispatch(() =>
                         {
+                            loadedDataVersionRef.Current = reqDataVersion;
                             setErrorText(ex.Message);
                             setLoading(false);
                         });
@@ -502,6 +586,50 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
                 cts.Dispose();
             };
         }, mode, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
+
+        var routeSynced = Props.RouteNonce == lastRouteNonceRef.Current;
+        var periodMatchesCurrent = period is not null
+            && loadedRequestRef.Current is { } loadedReq
+            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
+            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
+        var periodReadyForScroll = routeSynced && periodMatchesCurrent && loadedDataVersionRef.Current == Props.DataVersion;
+        periodReadyRef.Current = periodReadyForScroll;
+
+        UseEffect(() =>
+        {
+            var cancelled = false;
+            if (Props.IsActive
+                && periodReadyForScroll
+                && pendingRestoreRef.Current is { } pending
+                && pending.Key == currentViewKeyRef.Current)
+            {
+                var targetKey = pending.Key;
+                var targetOffset = pending.Offset;
+                var dispatcher = DispatcherQueue.GetForCurrentThread();
+                void ApplyScroll()
+                {
+                    if (cancelled || currentViewKeyRef.Current != targetKey) return;
+                    if (scrollViewerRef.Current is { } sv)
+                    {
+                        sv.UpdateLayout();
+                        var clamped = Math.Clamp(targetOffset, 0.0, sv.ScrollableHeight);
+                        if (Math.Abs(sv.VerticalOffset - clamped) > 1.0)
+                        {
+                            sv.ChangeView(null, clamped, null, disableAnimation: true);
+                        }
+                    }
+                    if (pendingRestoreRef.Current is { } cur && cur.Key == targetKey)
+                    {
+                        pendingRestoreRef.Current = null;
+                    }
+                }
+
+                if (dispatcher is not null) dispatcher.TryEnqueue(DispatcherQueuePriority.Low, ApplyScroll);
+                else ApplyScroll();
+            }
+
+            return () => { cancelled = true; };
+        }, Props.IsActive, periodReadyForScroll, scrollRestoreSeq, mode, anchor ?? string.Empty);
 
         var keyMap = UseMemo<IReadOnlyDictionary<int, KeyHeatDto>>(() =>
         {
@@ -540,11 +668,6 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
             }
         }
 
-        var periodMatchesCurrent = period is not null
-            && loadedRequestRef.Current is { } loadedReq
-            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
-            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
-
         var logicalToday = PageChrome.ResolveLogicalToday(
             anchor,
             periodMatchesCurrent ? period?.Anchor : null);
@@ -579,6 +702,10 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
 
         void OpenAppDetail(long appId, string detailMode, string? detailAnchor)
         {
+            if (scrollViewerRef.Current is { } sv)
+            {
+                SaveScrollOffset(MakeCacheKey(mode, anchor), sv.VerticalOffset);
+            }
             SaveReturnSnapshot(routeKey, new SavedKeyboardState(mode, anchor));
             Props.OnOpenAppDetail(appId, detailMode, detailAnchor);
         }
@@ -676,8 +803,18 @@ internal sealed class KeyboardPage : ResponsiveComponent<KeyboardPageProps>
                 pageInset,
                 headerBar,
                 isReady: period is not null || !string.IsNullOrWhiteSpace(errorText),
-                bodyChildren)
-        );
+                bodyChildren,
+                skipEntrance: pendingRestoreRef.Current is { Offset: > 0.5 })
+        )
+        .ViewChanged(_ =>
+        {
+            if (!_isActive || !dataLoadedRef.Current || !periodReadyRef.Current || pendingRestoreRef.Current is not null) return;
+            if (scrollViewerRef.Current is { } sv)
+            {
+                SaveScrollOffset(currentViewKeyRef.Current, sv.VerticalOffset);
+            }
+        })
+        .Set(sv => scrollViewerRef.Current = sv);
     }
 
     /// <summary>

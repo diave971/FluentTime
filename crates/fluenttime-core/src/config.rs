@@ -352,9 +352,7 @@ pub struct Appearance {
 
 impl Appearance {
     pub fn normalized_accent_color(&self) -> Option<String> {
-        self.accent_color
-            .as_deref()
-            .and_then(normalize_hex_color)
+        self.accent_color.as_deref().and_then(normalize_hex_color)
     }
 
     pub fn normalized_recent_accent_colors(&self) -> Vec<String> {
@@ -908,16 +906,16 @@ mod tests {
         assert!(text.contains("accent = \"graphite\""));
         assert!(text.contains("keyboard_layout = \"tkl87\""));
         assert!(text.contains("after = \"00:30\""));
-        assert_eq!(
-            Config::from_toml(&text).unwrap(),
-            c
-        );
+        assert_eq!(Config::from_toml(&text).unwrap(), c);
 
         let mut jis = Config::default();
         jis.appearance.keyboard_layout = KeyboardLayout::Jis109;
         assert!(jis.appearance.keyboard_layout.is_jis());
         assert_eq!(KeyboardLayout::parse("jis"), Some(KeyboardLayout::Jis109));
-        assert_eq!(KeyboardLayout::parse("JIS109"), Some(KeyboardLayout::Jis109));
+        assert_eq!(
+            KeyboardLayout::parse("JIS109"),
+            Some(KeyboardLayout::Jis109)
+        );
         let jis_toml = jis.to_toml();
         assert!(jis_toml.contains("keyboard_layout = \"jis109\""));
         assert_eq!(Config::from_toml(&jis_toml).unwrap(), jis);
@@ -1037,10 +1035,9 @@ mod tests {
         );
 
         // 未知值应平滑回落到默认值
-        let fallback = Config::from_toml(
-            "[appearance]\nbackdrop = \"glass\"\naccent_mode = \"rainbow\"",
-        )
-        .unwrap();
+        let fallback =
+            Config::from_toml("[appearance]\nbackdrop = \"glass\"\naccent_mode = \"rainbow\"")
+                .unwrap();
         assert_eq!(fallback.appearance.backdrop, BackdropMode::Mica);
         assert_eq!(fallback.appearance.accent_mode, AccentMode::System);
     }

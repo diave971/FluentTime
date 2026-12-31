@@ -28,8 +28,9 @@ internal sealed record AppDetailPageProps(
     string? Anchor,
     string SourceLabel,
     Action OnGoBack,
-    Action<string> OnJumpToDay,
-    Action OnDataMutated);
+    Action<string, string, string?> OnJumpToDay,
+    Action OnDataMutated,
+    int RefreshEpoch = 0);
 
 internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
 {
@@ -97,6 +98,9 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
 
         var lastPropModeRef = UseRef(Props.Mode);
         var lastPropAnchorRef = UseRef(Props.Anchor);
+        var loadedRequestRef = UseRef<(long AppId, string Mode, string? Anchor)?>(
+            cachedDetail is not null ? (Props.AppId, initialMode, initialAnchor) : null);
+        var backendTodayRef = UseRef<DateOnly?>(null);
         var manageGateRef = UseRef(new SemaphoreSlim(1, 1));
         var mountedRef = UseRef(true);
 
@@ -175,6 +179,7 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
                         if (res.IsOk && res.Data is not null)
                         {
                             PageDataCache.SetAppDetail(reqAppId, reqMode, reqAnchor, res.Data);
+                            loadedRequestRef.Current = (reqAppId, reqMode, reqAnchor);
                             setDetail(res.Data);
                             setErrorText(null);
                         }
@@ -205,7 +210,7 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
                 try { cts.Cancel(); } catch { }
                 cts.Dispose();
             };
-        }, Props.AppId, mode, anchor ?? string.Empty, Props.DataVersion, refreshTick);
+        }, Props.AppId, mode, anchor ?? string.Empty, Props.DataVersion, Props.RefreshEpoch, refreshTick);
 
         var pageInset = PageChrome.PageInset(isWide, isMedium);
         var modeIndex = mode switch
@@ -229,9 +234,31 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
             }
         }
 
-        var detailTodayKey = detail?.Daily.FirstOrDefault(d => d.IsToday)?.Day;
-        var logicalToday = TryParseDayKey(detailTodayKey) ?? DateOnly.FromDateTime(DateTime.Today);
-        var selectedDate = TryParseDayKey(anchor) ?? logicalToday;
+        var detailMatchesCurrent = detail is not null
+            && loadedRequestRef.Current is { } loadedReq
+            && loadedReq.AppId == Props.AppId
+            && string.Equals(loadedReq.Mode, mode, StringComparison.Ordinal)
+            && string.Equals(loadedReq.Anchor, anchor, StringComparison.Ordinal);
+
+        if (detailMatchesCurrent && string.IsNullOrWhiteSpace(anchor) && TryParseDayKey(detail?.Anchor) is { } exactBackendToday)
+        {
+            backendTodayRef.Current = exactBackendToday;
+        }
+        else if (TryParseDayKey(detail?.Daily.FirstOrDefault(d => d.IsToday)?.Day) is { } dailyToday)
+        {
+            backendTodayRef.Current = dailyToday;
+        }
+
+        var logicalToday = backendTodayRef.Current
+            ?? PageChrome.ResolveLogicalToday(
+                anchor,
+                detailMatchesCurrent ? detail?.Anchor : null,
+                detail?.DayStartHour,
+                detail?.DayStartMinute);
+        var selectedDate = TryParseDayKey(
+            detailMatchesCurrent && !string.IsNullOrWhiteSpace(detail?.Anchor)
+                ? detail!.Anchor
+                : anchor) ?? logicalToday;
 
         void StepPeriod(int direction)
         {
@@ -260,13 +287,18 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
         void JumpToDay(string dayKey)
         {
             SaveReturnSnapshot(routeKey, new SavedDetailState(mode, anchor));
-            Props.OnJumpToDay(dayKey);
+            Props.OnJumpToDay(dayKey, mode, anchor);
         }
 
         void RefreshNow() => setRefreshTick(refreshTick + 1);
 
-        var canGoNext = !string.IsNullOrWhiteSpace(anchor);
-        var rangeLabel = PageChrome.FormatPeriodRangeLabel(mode, anchor);
+        var hasBackendRange = detailMatchesCurrent && !string.IsNullOrWhiteSpace(detail!.RangeLabel);
+        var rangeLabel = hasBackendRange
+            ? detail!.RangeLabel
+            : PageChrome.FormatPeriodRangeLabel(mode, anchor);
+        var canGoNext = hasBackendRange
+            ? detail!.CanGoNext
+            : !string.IsNullOrWhiteSpace(anchor);
 
         void RunManageAction(
             Action<AppDetailDto> applyOptimistic,
@@ -429,8 +461,25 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
         }
         else if (detail is not null)
         {
+            if (detail.Excluded)
+            {
+                children.Add(
+                    (InfoBar(
+                        L10n.T("已排除此应用"),
+                        L10n.T("已停止记录此应用并从全局统计中隐藏；以下为保留的历史只读记录，取消排除后恢复参与汇总")) with
+                    {
+                        IsOpen = true,
+                        IsClosable = false,
+                        Severity = InfoBarSeverity.Informational
+                    })
+                    .WithKey("detail-excluded-banner"));
+            }
+
             // 1. 4 列无框瑞士数值条（总时长 | 占比 | 首次记录 | 最长连续专注，严格左缘 x=0，28px SemiBold 等宽数字）
-            var pctText = $"{Math.Round(detail.PeriodShare * 100, 1):0.#}%";
+            var pctText = detail.Excluded ? "—" : $"{Math.Round(detail.PeriodShare * 100, 1):0.#}%";
+            var shareSub = detail.Excluded
+                ? L10n.T("已排除，不计入全局汇总")
+                : L10n.T("占这段时间的屏幕时间");
             var focusSub = !string.IsNullOrWhiteSpace(detail.LongestFocusAtLabel)
                 ? detail.LongestFocusAtLabel
                 : L10n.T("单次连续前台活跃");
@@ -453,7 +502,7 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
                 .WithKey(key);
 
             var m0 = MetricColumn(L10n.T("总时长"), detail.TotalDurationText, rangeLabel, "m-total");
-            var m1 = MetricColumn(L10n.T("占比"), pctText, L10n.T("占这段时间的屏幕时间"), "m-share");
+            var m1 = MetricColumn(L10n.T("占比"), pctText, shareSub, "m-share");
             var m2 = MetricColumn(L10n.T("首次记录"), detail.FirstSeenLabel ?? L10n.T("今天"), L10n.T("本机首次记录"), "m-first");
             var m3 = MetricColumn(L10n.T("最长连续专注"), detail.LongestFocusText, focusSub, "m-focus");
 
@@ -536,7 +585,7 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
                     UsageCharts.SwissSectionHeader(L10n.T("24 小时分布"), L10n.T("按逻辑日起点对齐展示活跃时段"))
                         .Margin(0, 0, 0, 16)
                         .Grid(row: 0),
-                    UsageCharts.HourlyBarChart(detail.HourlySecs, detail.ColorIndex, maxHeight: 140, dayStartHour: 4)
+                    UsageCharts.HourlyBarChart(detail.HourlySecs, detail.ColorIndex, maxHeight: 140, dayStartHour: detail.DayStartHour)
                         .VAlign(VerticalAlignment.Bottom)
                         .Grid(row: 1)))
                 .VAlign(VerticalAlignment.Stretch);
@@ -575,6 +624,11 @@ internal sealed class AppDetailPage : ResponsiveComponent<AppDetailPageProps>
     private static AppDetailDto CloneDetail(AppDetailDto src) => new()
     {
         AppId = src.AppId,
+        Anchor = src.Anchor,
+        RangeLabel = src.RangeLabel,
+        CanGoNext = src.CanGoNext,
+        DayStartHour = src.DayStartHour,
+        DayStartMinute = src.DayStartMinute,
         Name = src.Name,
         ExeName = src.ExeName,
         ExePath = src.ExePath,

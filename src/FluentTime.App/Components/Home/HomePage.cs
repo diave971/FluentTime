@@ -15,6 +15,7 @@ using FluentTime.App.Components.Charts;
 using FluentTime.App.Components.Common;
 using FluentTime.App.Interop;
 using FluentTime.App.Localization;
+using FluentTime.App.State;
 using FluentTime.App.Styling;
 using static Microsoft.UI.Reactor.Factories;
 
@@ -38,15 +39,18 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
     private static readonly TimeSpan AutoRefreshInterval = TimeSpan.FromSeconds(10);
 
     private (int DataVersion, bool IsDark, int RefreshEpoch, AppLocale Locale) _lastRendered;
+    private volatile bool _isActive = true;
 
     protected override bool ShouldUpdate(HomePageProps? oldProps, HomePageProps? newProps)
     {
+        _isActive = newProps?.IsActive ?? false;
         if (newProps is null || !newProps.IsActive) return false;
         return _lastRendered != (newProps.DataVersion, newProps.IsDark, newProps.RefreshEpoch, L10n.Locale);
     }
 
     public override Element Render()
     {
+        _isActive = Props.IsActive;
         _lastRendered = (Props.DataVersion, Props.IsDark, Props.RefreshEpoch, L10n.Locale);
 
         // 所有 Hooks 严格位于顶部无条件调用
@@ -156,6 +160,22 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
                 _ = LoadAsync(silent: !isManualRefresh && summary is not null);
             }
 
+            void OnPollingTick()
+            {
+                if (!_isActive || WindowMetricsStore.ShouldSuspendBackgroundPolling) return;
+                _ = LoadAsync(silent: true);
+            }
+
+            void OnWindowVisibilityChanged(bool suspended)
+            {
+                if (!suspended && _isActive)
+                {
+                    _ = LoadAsync(silent: true);
+                }
+            }
+
+            WindowMetricsStore.WindowMinimizedOrHiddenChanged += OnWindowVisibilityChanged;
+
             DispatcherQueueTimer? dqTimer = null;
             Timer? bgTimer = null;
 
@@ -164,23 +184,18 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
                 dqTimer = dispatcher.CreateTimer();
                 dqTimer.Interval = AutoRefreshInterval;
                 dqTimer.IsRepeating = true;
-                dqTimer.Tick += (_, _) =>
-                {
-                    if (Props.IsActive) _ = LoadAsync(silent: true);
-                };
+                dqTimer.Tick += (_, _) => OnPollingTick();
                 dqTimer.Start();
             }
             else
             {
-                bgTimer = new Timer(_ =>
-                {
-                    if (Props.IsActive) _ = LoadAsync(silent: true);
-                }, null, AutoRefreshInterval, AutoRefreshInterval);
+                bgTimer = new Timer(_ => OnPollingTick(), null, AutoRefreshInterval, AutoRefreshInterval);
             }
 
             return () =>
             {
                 disposed = true;
+                WindowMetricsStore.WindowMinimizedOrHiddenChanged -= OnWindowVisibilityChanged;
                 dqTimer?.Stop();
                 bgTimer?.Dispose();
                 try { cts.Cancel(); } catch { }
@@ -783,6 +798,10 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
                     .CornerRadius(4)
                     .HAlign(HorizontalAlignment.Stretch)
                     .HorizontalContentAlignment(HorizontalAlignment.Stretch)
+                    .WithContextFlyout(AppQuickActions.BuildContextMenu(
+                        app,
+                        onViewDetail: () => Props.OnOpenAppDetail(capturedAppId, data.Day),
+                        onDataMutated: Props.OnDataMutated))
                     .AutomationName(L10n.F("{0}，{1}，占比 {2}", app.Name, app.DurationText, pctText))
                     .WithKey($"top-app-{app.AppId}"));
         }
@@ -803,9 +822,13 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
         var avgSecs = activeDays.Count > 0 ? weekTotalSecs / activeDays.Count : 0L;
         var peakDay = activeDays.OrderByDescending(d => d.Secs).FirstOrDefault();
 
+        var weekTotalText = !string.IsNullOrWhiteSpace(data.WeekTotalText)
+            ? data.WeekTotalText
+            : FormatCompactDuration(weekTotalSecs);
+
         var totalBadge = weekTotalSecs > 0
             ? Border(
-                Caption(L10n.F("累计 {0}", FormatCompactDuration(weekTotalSecs)))
+                Caption(L10n.F("累计 {0}", weekTotalText))
                     .FontSize(12)
                     .Foreground(Theme.SecondaryText)
                     .Set(SetTabularNumerals)
@@ -835,12 +858,21 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
             maxBarHeight: 112,
             onSelectDay: day => Props.OnOpenScreen("day", day));
 
-        var avgText = avgSecs > 0 ? FormatCompactDuration(avgSecs) : "0m";
-        var peakText = peakDay is not null ? $"{peakDay.Label} {FormatCompactDuration(peakDay.Secs)}" : "—";
+        var avgText = !string.IsNullOrWhiteSpace(data.WeekAvgText)
+            ? data.WeekAvgText
+            : (avgSecs > 0 ? FormatCompactDuration(avgSecs) : L10n.T("0 分钟"));
+        var peakText = !string.IsNullOrWhiteSpace(data.WeekPeakText)
+            ? data.WeekPeakText!
+            : (peakDay is not null ? $"{peakDay.Label} · {FormatCompactDuration(peakDay.Secs)}" : "—");
 
         string thirdLabel;
         string thirdValue;
-        if (data.DeltaSecs is long delta)
+        if (!string.IsNullOrWhiteSpace(data.DeltaCompactText))
+        {
+            thirdLabel = L10n.T("较昨同时段");
+            thirdValue = data.DeltaCompactText!;
+        }
+        else if (data.DeltaSecs is long delta)
         {
             thirdLabel = L10n.T("较昨同时段");
             thirdValue = delta == 0
