@@ -17,7 +17,7 @@
   <Identity
     Name="diave971.FluentTime"
     Publisher="CN=FluentTimeDev"
-    Version="1.2612.2.0"
+    Version="1.2701.1.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

@@ -31,9 +31,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <CetCompat>false</CetCompat>
     <ApplicationIcon>Assets\appicon.ico</ApplicationIcon>
-    <Version Condition="'$(Version)' == ''">1.2612.2</Version>
-    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">1.2612.2.0</AssemblyVersion>
-    <FileVersion Condition="'$(FileVersion)' == ''">1.2612.2.0</FileVersion>
+    <Version Condition="'$(Version)' == ''">1.2701.1</Version>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">1.2701.1.0</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">1.2701.1.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

@@ -2379,7 +2379,7 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
         var packageVersion = PackageIdentity.TryGetPackageVersion();
         var versionText = !string.IsNullOrWhiteSpace(packageVersion)
             ? packageVersion
-            : (string.IsNullOrWhiteSpace(version) ? "1.2612.2" : version);
+            : (string.IsNullOrWhiteSpace(version) ? "1.2701.1" : version);
 
         var versionBadge = PackageIdentity.IsPackaged ? $"v{versionText} · Store" : $"v{versionText}";
 
