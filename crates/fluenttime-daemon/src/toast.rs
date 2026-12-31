@@ -445,7 +445,14 @@ mod tests {
 
         let (target, aumid) = read_shortcut_info(&lnk).unwrap();
         assert_eq!(aumid, AUMID);
-        assert!(target.eq_ignore_ascii_case(&normalize_reg_path(&fake_exe)));
+        let actual = std::fs::canonicalize(&target).unwrap();
+        let expected = std::fs::canonicalize(&fake_exe).unwrap();
+        assert!(
+            normalize_reg_path(&actual).eq_ignore_ascii_case(&normalize_reg_path(&expected)),
+            "expected {}, got {}",
+            expected.display(),
+            actual.display()
+        );
 
         // 目标文件移除后，应判定为失效快捷方式以便下次启动自动修复
         std::fs::remove_file(&fake_exe).unwrap();
