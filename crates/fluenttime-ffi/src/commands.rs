@@ -1058,6 +1058,13 @@ fn app_exe_of(apps: &HashMap<AppId, AppInfo>, id: AppId) -> String {
         .unwrap_or_default()
 }
 
+fn app_category_of(cfg: &Config, apps: &HashMap<AppId, AppInfo>, id: AppId) -> String {
+    match apps.get(&id) {
+        Some(info) => cfg.record.category_for_app(&info.exe_name, &info.exe_path),
+        None => cfg.record.category_for_app("", ""),
+    }
+}
+
 fn to_input_dto(c: &InputCounts, locale: Locale) -> InputSummaryDto {
     let clicks = c.clicks();
     InputSummaryDto {
@@ -1285,7 +1292,7 @@ fn handle_home_summary(data_dir: &Path, payload: &[u8]) -> Result<HomeSummaryDto
         .iter()
         .map(|a| {
             let exe_name = app_exe_of(&app_map, a.app_id);
-            let category = cfg.record.category_for(&exe_name);
+            let category = app_category_of(&cfg, &app_map, a.app_id);
             AppUsageRowDto {
                 app_id: a.app_id,
                 name: app_name_of(&app_map, a.app_id, locale),
@@ -1665,7 +1672,7 @@ fn handle_screen_period(data_dir: &Path, payload: &[u8]) -> Result<ScreenPeriodD
         .iter()
         .map(|a| {
             let exe_name = app_exe_of(&app_map, a.app_id);
-            let category = cfg.record.category_for(&exe_name);
+            let category = app_category_of(&cfg, &app_map, a.app_id);
             AppUsageRowDto {
                 app_id: a.app_id,
                 name: app_name_of(&app_map, a.app_id, locale),
@@ -1858,7 +1865,7 @@ fn handle_app_detail(data_dir: &Path, payload: &[u8]) -> Result<AppDetailDto, St
     });
 
     let exe_name = app_exe_of(&app_map, req.app_id);
-    let category = cfg.record.category_for(&exe_name);
+    let category = app_category_of(&cfg, &app_map, req.app_id);
     let existing_limit = cfg
         .reminders
         .app_limits
@@ -3585,7 +3592,7 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
             .take(5)
             .map(|r| {
                 let exe_name = app_exe_of(&app_map, r.app_id);
-                let category = cfg.record.category_for(&exe_name);
+                let category = app_category_of(&cfg, &app_map, r.app_id);
                 AppUsageRowDto {
                     app_id: r.app_id,
                     name: r.name.clone(),
@@ -3607,7 +3614,7 @@ fn handle_report_get(data_dir: &Path, payload: &[u8]) -> Result<ReportOverviewDt
             .zip(report.top_app_names.iter())
             .map(|(a, name)| {
                 let exe_name = app_exe_of(&app_map, a.app_id);
-                let category = cfg.record.category_for(&exe_name);
+                let category = app_category_of(&cfg, &app_map, a.app_id);
                 AppUsageRowDto {
                     app_id: a.app_id,
                     name: name.clone(),
@@ -3781,8 +3788,7 @@ fn build_widget_categories(
 ) -> Vec<WidgetCategoryRowDto> {
     let mut grouped: HashMap<String, (String, i32, i64)> = HashMap::new();
     for app in apps.iter().filter(|a| a.secs > 0) {
-        let exe_name = app_exe_of(app_map, app.app_id);
-        let raw_cat = cfg.record.category_for(&exe_name);
+        let raw_cat = app_category_of(cfg, app_map, app.app_id);
         let meta = l10n::widget_category_meta(&raw_cat, locale);
         grouped
             .entry(meta.key)
@@ -3797,11 +3803,11 @@ fn build_widget_categories(
         .collect();
     ranked.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
 
-    let top4: Vec<(String, String, i32, i64)> = if ranked.len() <= 4 {
+    let mut top4: Vec<(String, String, i32, i64)> = if ranked.len() <= 4 {
         ranked
-    } else if let Some(other_idx) = ranked[..3].iter().position(|c| c.0 == "other") {
+    } else if ranked[..3].iter().any(|c| c.0 == "other") {
         // 前 3 名已含 "other"：保留其余前 3 个非 other 分类，并将第 5+ 项合并进既有 other
-        let mut non_other = Vec::with_capacity(3);
+        let mut non_other = Vec::with_capacity(4);
         let mut other_secs = 0i64;
         for (key, label, color_index, secs) in ranked {
             if key != "other" && non_other.len() < 3 {
@@ -3811,15 +3817,12 @@ fn build_widget_categories(
             }
         }
         let other_meta = l10n::widget_other_category_meta(locale);
-        non_other.insert(
-            other_idx.min(non_other.len()),
-            (
-                other_meta.key,
-                other_meta.label,
-                other_meta.color_index,
-                other_secs,
-            ),
-        );
+        non_other.push((
+            other_meta.key,
+            other_meta.label,
+            other_meta.color_index,
+            other_secs,
+        ));
         non_other
     } else {
         let mut head: Vec<(String, String, i32, i64)> = ranked[..3].to_vec();
@@ -3833,22 +3836,65 @@ fn build_widget_categories(
         ));
         head
     };
+    // 折叠第 5+ 尾部进 other 后统一按 secs 降序重排，确保 categories[0] 与圆环首段对应真实最大分类
+    top4.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
 
     let total_secs: i64 = top4.iter().map(|c| c.3).sum();
+    let allocated_mins: Option<Vec<i64>> = if total_secs >= 60 {
+        let target_mins = total_secs.saturating_add(30) / 60;
+        let mut mins: Vec<i64> = top4.iter().map(|c| c.3 / 60).collect();
+        let sum_base: i64 = mins.iter().sum();
+        let deficit = (target_mins - sum_base).clamp(0, top4.len() as i64) as usize;
+        if deficit > 0 {
+            let mut order: Vec<usize> = (0..top4.len()).collect();
+            order.sort_by(|&i, &j| {
+                let ri = top4[i].3 % 60;
+                let rj = top4[j].3 % 60;
+                rj.cmp(&ri).then(top4[j].3.cmp(&top4[i].3)).then(i.cmp(&j))
+            });
+            for &idx in order.iter().take(deficit) {
+                mins[idx] += 1;
+            }
+        }
+        Some(mins)
+    } else {
+        None
+    };
+
     top4.into_iter()
-        .map(|(key, label, color_index, secs)| {
+        .enumerate()
+        .map(|(idx, (key, label, color_index, secs))| {
             let share = if total_secs > 0 {
                 (secs as f64 / total_secs as f64).clamp(0.0, 1.0)
             } else {
                 0.0
+            };
+            let (duration_text, short_duration_text) = match allocated_mins.as_ref() {
+                Some(mins) => {
+                    let alloc = mins[idx];
+                    if secs > 0 && alloc == 0 {
+                        let lt1 = format_duration_in(secs, locale);
+                        (lt1.clone(), lt1)
+                    } else {
+                        let alloc_secs = alloc * 60;
+                        (
+                            format_widget_duration(alloc_secs, locale),
+                            format_widget_short_duration(alloc_secs, locale),
+                        )
+                    }
+                }
+                None => (
+                    format_widget_duration(secs, locale),
+                    format_widget_short_duration(secs, locale),
+                ),
             };
             WidgetCategoryRowDto {
                 key,
                 label,
                 color_index,
                 secs,
-                duration_text: format_widget_duration(secs, locale),
-                short_duration_text: format_widget_short_duration(secs, locale),
+                duration_text,
+                short_duration_text,
                 share,
                 share_percent: (share * 100.0).round().clamp(0.0, 100.0) as u32,
             }
@@ -3868,8 +3914,7 @@ fn build_widget_hourly_bars(
             if let Some(entries) = hourly_app_secs.get(usize::from(hour)) {
                 for &(app_id, secs) in entries {
                     if secs > 0 {
-                        let exe_name = app_exe_of(app_map, app_id);
-                        let raw_cat = cfg.record.category_for(&exe_name);
+                        let raw_cat = app_category_of(cfg, app_map, app_id);
                         let color_index = l10n::widget_category_meta(&raw_cat, locale).color_index;
                         *by_color.entry(color_index).or_insert(0) += secs;
                     }
@@ -4053,7 +4098,7 @@ fn handle_widget_summary_for_offset_with_delta(
         .iter()
         .map(|a| {
             let exe_name = app_exe_of(&app_map, a.app_id);
-            let raw_cat = cfg.record.category_for(&exe_name);
+            let raw_cat = app_category_of(&cfg, &app_map, a.app_id);
             let cat_meta = l10n::widget_category_meta(&raw_cat, locale);
             WidgetAppRowDto {
                 app_id: a.app_id,
@@ -4719,7 +4764,7 @@ mod appearance_tests {
             assert!(!dto.top_apps[0].category_label.is_empty());
             assert_eq!(dto.top_apps[1].category_color_index, 1);
 
-            // Top 4 分类聚合（开发 80m, 浏览 30m, 效率 18m, 其他=沟通10+媒体7+其他5=22m）
+            // Top 4 分类聚合（开发 80m, 浏览 30m, 其他=沟通10+媒体7+其他5=22m, 效率 18m；折叠后按 secs 降序重排）
             assert_eq!(dto.categories.len(), 4);
             assert_eq!(dto.categories[0].key, "dev");
             assert_eq!(dto.categories[0].color_index, 0);
@@ -4727,12 +4772,12 @@ mod appearance_tests {
             assert_eq!(dto.categories[1].key, "browser");
             assert_eq!(dto.categories[1].color_index, 1);
             assert_eq!(dto.categories[1].secs, 30 * 60);
-            assert_eq!(dto.categories[2].key, "productivity");
-            assert_eq!(dto.categories[2].color_index, 2);
-            assert_eq!(dto.categories[2].secs, 18 * 60);
-            assert_eq!(dto.categories[3].key, "other");
-            assert_eq!(dto.categories[3].color_index, 7);
-            assert_eq!(dto.categories[3].secs, 22 * 60);
+            assert_eq!(dto.categories[2].key, "other");
+            assert_eq!(dto.categories[2].color_index, 7);
+            assert_eq!(dto.categories[2].secs, 22 * 60);
+            assert_eq!(dto.categories[3].key, "productivity");
+            assert_eq!(dto.categories[3].color_index, 2);
+            assert_eq!(dto.categories[3].secs, 18 * 60);
 
             // 24h 分时柱（10 时为 30m 浏览 + 20m 开发 = 50m，且 segments 按 color_index 升序 0, 1）
             assert_eq!(dto.hourly_bars.len(), 24);
@@ -5507,6 +5552,298 @@ mod appearance_tests {
             .filter(|n| n.starts_with('.'))
             .collect();
         assert!(leftover.is_empty(), "导出目录残留临时目录: {leftover:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn widget_categories_fold_resort_largest_remainder_and_rounding_regression() {
+        use fluenttime_core::model::AppUsage;
+
+        let cfg = Config::default();
+        let make_app = |id: i64, exe_name: &str, exe_path: &str| {
+            (
+                id,
+                AppInfo {
+                    id,
+                    exe_path: exe_path.to_string(),
+                    exe_name: exe_name.to_string(),
+                    display_name: None,
+                    first_seen: 0,
+                    excluded: false,
+                },
+            )
+        };
+
+        // (a) 真实复现场景：1444s(游戏) + 1440s(其他) + 792s(沟通) + 384s(浏览) + 29s(效率) = 4089s(68m09s -> 1小时8分)
+        let app_map: HashMap<AppId, AppInfo> = [
+            make_app(
+                1,
+                "Valorant-Win64-Shipping.exe",
+                "C:\\Riot Games\\VALORANT\\live\\ShooterGame\\Binaries\\Win64\\Valorant-Win64-Shipping.exe",
+            ),
+            make_app(2, "UnknownTool.exe", "C:\\Tools\\UnknownTool.exe"),
+            make_app(3, "WeChat.exe", "C:\\Apps\\WeChat.exe"),
+            make_app(4, "msedge.exe", "C:\\Apps\\msedge.exe"),
+            make_app(5, "Notion.exe", "C:\\Apps\\Notion.exe"),
+        ]
+        .into_iter()
+        .collect();
+
+        let usages = vec![
+            AppUsage {
+                app_id: 1,
+                secs: 1444,
+            }, // 游戏 (24m04s)
+            AppUsage {
+                app_id: 2,
+                secs: 1440,
+            }, // 其他 (24m00s)
+            AppUsage {
+                app_id: 3,
+                secs: 792,
+            }, // 沟通 (13m12s)
+            AppUsage {
+                app_id: 4,
+                secs: 384,
+            }, // 浏览 (6m24s)
+            AppUsage {
+                app_id: 5,
+                secs: 29,
+            }, // 效率 (29s -> 折叠进 other)
+        ];
+
+        assert_eq!(format_widget_duration(4089, Locale::ZhCn), "1 小时 8 分");
+        assert_eq!(format_widget_short_duration(4089, Locale::ZhCn), "1小时8分");
+        assert_eq!(format_widget_duration(237, Locale::ZhCn), "4 分钟");
+        assert_eq!(format_widget_short_duration(237, Locale::ZhCn), "4分");
+        assert_eq!(format_widget_duration(237, Locale::EnUs), "4 min");
+        assert_eq!(format_widget_short_duration(237, Locale::EnUs), "4m");
+
+        let cats = build_widget_categories(&usages, &app_map, &cfg, Locale::ZhCn);
+        assert_eq!(cats.len(), 4);
+
+        // 折叠后 other(1469s) 反超 game(1444s) 排第 1
+        assert_eq!(cats[0].key, "other");
+        assert_eq!(cats[0].color_index, 7);
+        assert_eq!(cats[0].secs, 1469);
+        assert_eq!(cats[0].duration_text, "25 分钟");
+        assert_eq!(cats[0].short_duration_text, "25分");
+
+        assert_eq!(cats[1].key, "game");
+        assert_eq!(cats[1].color_index, 5);
+        assert_eq!(cats[1].secs, 1444);
+        assert_eq!(cats[1].duration_text, "24 分钟");
+        assert_eq!(cats[1].short_duration_text, "24分");
+
+        assert_eq!(cats[2].key, "communication");
+        assert_eq!(cats[2].color_index, 3);
+        assert_eq!(cats[2].secs, 792);
+        assert_eq!(cats[2].duration_text, "13 分钟");
+        assert_eq!(cats[2].short_duration_text, "13分");
+
+        assert_eq!(cats[3].key, "browser");
+        assert_eq!(cats[3].color_index, 1);
+        assert_eq!(cats[3].secs, 384);
+        assert_eq!(cats[3].duration_text, "6 分钟");
+        assert_eq!(cats[3].short_duration_text, "6分");
+
+        // 4 分类整分钟之和严格等于 68
+        let sum_mins: i64 = cats
+            .iter()
+            .map(|c| {
+                c.short_duration_text
+                    .strip_suffix('分')
+                    .expect("zh-CN short duration under 1h ends with 分")
+                    .parse::<i64>()
+                    .unwrap()
+            })
+            .sum();
+        assert_eq!(sum_mins, 68);
+    }
+
+    #[test]
+    fn widget_categories_sub_minute_never_shows_zero_minutes() {
+        use fluenttime_core::model::AppUsage;
+
+        let cfg = Config::default();
+        let app_map: HashMap<AppId, AppInfo> = [
+            (
+                1,
+                AppInfo {
+                    id: 1,
+                    exe_path: "C:\\Apps\\Code.exe".into(),
+                    exe_name: "Code.exe".into(),
+                    display_name: None,
+                    first_seen: 0,
+                    excluded: false,
+                },
+            ),
+            (
+                2,
+                AppInfo {
+                    id: 2,
+                    exe_path: "C:\\Apps\\msedge.exe".into(),
+                    exe_name: "msedge.exe".into(),
+                    display_name: None,
+                    first_seen: 0,
+                    excluded: false,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        // (b1) total_secs < 60：不做最大余数分摊，均走原格式化且绝不出现 0分
+        let sub_total = vec![
+            AppUsage {
+                app_id: 1,
+                secs: 30,
+            },
+            AppUsage {
+                app_id: 2,
+                secs: 20,
+            },
+        ];
+        for loc in Locale::ALL {
+            let cats = build_widget_categories(&sub_total, &app_map, &cfg, loc);
+            assert_eq!(cats.len(), 2);
+            let zero_short = format_short_duration_in(0, loc);
+            let zero_full = format_zero_duration_in(loc);
+            let lt1 = format_duration_in(20, loc);
+            for c in &cats {
+                assert_eq!(c.duration_text, lt1);
+                assert_eq!(c.short_duration_text, lt1);
+                assert_ne!(c.short_duration_text, zero_short);
+                assert_ne!(c.duration_text, zero_full);
+            }
+        }
+
+        // (b2) total_secs >= 60 但某非零分类分配到 0 分钟：仍显示「不到 1 分钟」，绝不显示 0分
+        let mixed = vec![
+            AppUsage {
+                app_id: 1,
+                secs: 120,
+            }, // base=2, rem=0
+            AppUsage {
+                app_id: 2,
+                secs: 10,
+            }, // base=0, rem=10 -> total=130s -> target=2 -> alloc=0
+        ];
+        for loc in Locale::ALL {
+            let cats = build_widget_categories(&mixed, &app_map, &cfg, loc);
+            assert_eq!(cats.len(), 2);
+            assert_eq!(cats[0].duration_text, format_duration_in(120, loc));
+            assert_eq!(
+                cats[0].short_duration_text,
+                format_short_duration_in(120, loc)
+            );
+            let lt1 = format_duration_in(10, loc);
+            assert_eq!(cats[1].duration_text, lt1);
+            assert_eq!(cats[1].short_duration_text, lt1);
+            assert_ne!(
+                cats[1].short_duration_text,
+                format_short_duration_in(0, loc)
+            );
+        }
+    }
+
+    #[test]
+    fn path_heuristic_game_category_applies_across_all_ffi_views() {
+        use fluenttime_core::model::{FlushBatch, FocusSpan, NewApp};
+        use time::macros::datetime;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fluenttime-ffi-game-path-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.record.utc_offset_minutes = Some(8 * 60);
+        cfg.record.day_start_hour = 4;
+        cfg.record.day_start_minute = 0;
+        cfg.save(&dir.join(paths::CONFIG_FILE)).unwrap();
+
+        let local = |dt: time::PrimitiveDateTime| {
+            dt.assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
+                .unix_timestamp()
+        };
+        let now = local(datetime!(2026-12-29 14:00));
+
+        let mut db = Db::open(&dir.join(paths::DB_FILE)).unwrap();
+        let game_id = db
+            .ensure_app(
+                &NewApp {
+                    exe_path: "D:\\WeGameApps\\rail_apps\\LOL\\GameClient.exe".into(),
+                    exe_name: "GameClient.exe".into(),
+                    display_name: Some("GameClient".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        let blender_id = db
+            .ensure_app(
+                &NewApp {
+                    exe_path:
+                        "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Blender\\blender.exe"
+                            .into(),
+                    exe_name: "blender.exe".into(),
+                    display_name: Some("Blender".into()),
+                    icon: None,
+                },
+                0,
+            )
+            .unwrap();
+        db.write_batch(&FlushBatch {
+            focus: vec![
+                FocusSpan {
+                    app_id: game_id,
+                    start_ts: local(datetime!(2026-12-29 10:00)),
+                    end_ts: local(datetime!(2026-12-29 10:30)),
+                },
+                FocusSpan {
+                    app_id: blender_id,
+                    start_ts: local(datetime!(2026-12-29 11:00)),
+                    end_ts: local(datetime!(2026-12-29 11:20)),
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        drop(db);
+
+        // Widget summary（top_apps + categories + hourly_bars）
+        let widget = handle_widget_summary_at(&dir, Some(now), Some(Locale::ZhCn)).unwrap();
+        assert_eq!(widget.top_apps[0].category_label, "游戏");
+        assert_eq!(widget.top_apps[0].category_color_index, 5);
+        assert_eq!(widget.top_apps[1].category_label, "效率");
+        assert_eq!(widget.top_apps[1].category_color_index, 2);
+        assert_eq!(widget.categories[0].key, "game");
+        assert_eq!(widget.categories[0].color_index, 5);
+        assert_eq!(widget.hourly_bars[10].segments[0].color_index, 5);
+        assert_eq!(widget.hourly_bars[11].segments[0].color_index, 2);
+
+        // Home summary / Screen period / App detail / Report
+        let home = handle_home_summary(&dir, br#"{"day":"2026-12-29"}"#).unwrap();
+        assert_eq!(home.top_apps[0].category, "游戏");
+        assert_eq!(home.top_apps[1].category, "效率");
+
+        let screen =
+            handle_screen_period(&dir, br#"{"mode":"day","anchor":"2026-12-29"}"#).unwrap();
+        assert_eq!(screen.apps[0].category, "游戏");
+        assert_eq!(screen.apps[1].category, "效率");
+
+        let detail_payload =
+            format!(r#"{{"app_id":{game_id},"mode":"day","anchor":"2026-12-29"}}"#);
+        let detail = handle_app_detail(&dir, detail_payload.as_bytes()).unwrap();
+        assert_eq!(detail.category, "游戏");
+
+        let report = handle_report_get(&dir, br#"{"kind":"week","anchor":"2026-12-29"}"#).unwrap();
+        assert_eq!(report.top_apps[0].category, "游戏");
+        assert_eq!(report.top_apps[1].category, "效率");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

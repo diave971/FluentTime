@@ -137,9 +137,20 @@ fn trim_dot_zero(s: String) -> String {
     s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
 }
 
+/// 将秒数换算为展示用整分钟：`secs < 60` 保持为 0（维持「不到 1 分钟」/`0分` 契约），
+/// `secs >= 60` 采用四舍五入 `(secs + 30) / 60`。
+#[inline]
+fn rounded_minutes(secs: i64) -> i64 {
+    if secs < 60 {
+        0
+    } else {
+        secs.saturating_add(30) / 60
+    }
+}
+
 /// 完整时长格式化：如 `3 小时 12 分` / `3h 12m` / `3時間12分` / `3시간 12분` / `3 ч 12 мин`。
 pub fn format_duration_in(secs: i64, locale: Locale) -> String {
-    let mins = secs.max(0) / 60;
+    let mins = rounded_minutes(secs);
     let (h, m) = (mins / 60, mins % 60);
     match locale {
         Locale::ZhCn => match (h, m) {
@@ -195,7 +206,7 @@ pub fn format_zero_duration_in(locale: Locale) -> &'static str {
 
 /// 紧凑时长格式化（托盘提示与菜单）：如 `3小时12分` / `3h 12m` / `3 ч 12 мин`。
 pub fn format_short_duration_in(secs: i64, locale: Locale) -> String {
-    let mins = secs.max(0) / 60;
+    let mins = rounded_minutes(secs);
     let (h, m) = (mins / 60, mins % 60);
     match locale {
         Locale::ZhCn => {
@@ -642,5 +653,32 @@ mod tests {
             "3 ч 12 мин"
         );
         assert_eq!(format_distance_in(1_300_000, Locale::RuRu), "1.3 км");
+    }
+
+    #[test]
+    fn duration_rounding_preserves_sub_minute_contract_and_rounds_at_least_one_minute() {
+        // secs < 60 严格保持原有契约（mins = 0）
+        for s in [-10, 0, 1, 30, 59] {
+            assert_eq!(format_duration_in(s, Locale::ZhCn), "不到 1 分钟");
+            assert_eq!(format_duration_in(s, Locale::EnUs), "< 1 min");
+            assert_eq!(format_short_duration_in(s, Locale::ZhCn), "0分");
+            assert_eq!(format_short_duration_in(s, Locale::EnUs), "0m");
+        }
+
+        // secs >= 60 四舍五入：(secs + 30) / 60
+        assert_eq!(format_duration_in(60, Locale::ZhCn), "1 分钟");
+        assert_eq!(format_short_duration_in(60, Locale::ZhCn), "1分");
+        assert_eq!(format_duration_in(89, Locale::ZhCn), "1 分钟");
+        assert_eq!(format_short_duration_in(89, Locale::ZhCn), "1分");
+        assert_eq!(format_duration_in(90, Locale::ZhCn), "2 分钟");
+        assert_eq!(format_short_duration_in(90, Locale::ZhCn), "2分");
+        assert_eq!(format_duration_in(237, Locale::ZhCn), "4 分钟");
+        assert_eq!(format_short_duration_in(237, Locale::ZhCn), "4分");
+        assert_eq!(format_duration_in(237, Locale::EnUs), "4 min");
+        assert_eq!(format_short_duration_in(237, Locale::EnUs), "4m");
+        assert_eq!(format_duration_in(3570, Locale::ZhCn), "1 小时");
+        assert_eq!(format_short_duration_in(3570, Locale::ZhCn), "1小时0分");
+        assert_eq!(format_duration_in(4089, Locale::ZhCn), "1 小时 8 分");
+        assert_eq!(format_short_duration_in(4089, Locale::ZhCn), "1小时8分");
     }
 }

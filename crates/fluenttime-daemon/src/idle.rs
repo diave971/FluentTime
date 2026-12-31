@@ -7,35 +7,95 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback,
 };
 use windows::Media::MediaPlaybackType;
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows_sys::Win32::System::Power::{
     CallNtPowerInformation, ES_DISPLAY_REQUIRED, SystemExecutionState,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetShellWindow, GetWindowRect, IsIconic,
+    GetForegroundWindow, GetShellWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
 };
 
-/// 最后一次输入的 unix 秒（整个会话范围，包括管理员窗口的输入）。
-pub fn last_input_ts(now: i64) -> i64 {
+/// 系统最后一次输入的原始 `LASTINPUTINFO.dwTime`（毫秒 tick）。
+#[optimize(speed)]
+pub fn last_input_dw_time() -> Option<u32> {
     let mut lii = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
-    if unsafe { GetLastInputInfo(&mut lii) } == 0 {
-        return now;
+    (unsafe { GetLastInputInfo(&mut lii) } != 0).then_some(lii.dwTime)
+}
+
+/// 系统最后一次输入的 `(dwTime, 换算后的 unix 秒)`（整个会话范围，包括管理员窗口的输入）。
+pub fn last_input_info(now: i64) -> Option<(u32, i64)> {
+    let dw_time = last_input_dw_time()?;
+    let idle_ms = unsafe { GetTickCount() }.wrapping_sub(dw_time);
+    Some((dw_time, now - (idle_ms / 1000) as i64))
+}
+
+/// 最后一次输入的 unix 秒（整个会话范围，包括管理员窗口的输入）。
+pub fn last_input_ts(now: i64) -> i64 {
+    last_input_info(now).map_or(now, |(_, ts)| ts)
+}
+
+/// 判断前台窗口所属进程是否以管理员（提权）或受保护高权限身份运行。
+///
+/// 仅应在当前 daemon 自身未提权时调用，用于识别被 UIPI 屏蔽 `WM_INPUT` 的管理员前台窗口。
+pub fn is_foreground_elevated(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
     }
-    let idle_ms = unsafe { GetTickCount() }.wrapping_sub(lii.dwTime);
-    now - (idle_ms / 1000) as i64
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    is_process_elevated(pid)
+}
+
+fn is_process_elevated(pid: u32) -> bool {
+    let process =
+        crate::win::OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
+    if !process.is_valid() {
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let mut raw_token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut raw_token) } == 0 {
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let token = crate::win::OwnedHandle(raw_token);
+    if !token.is_valid() {
+        return false;
+    }
+    let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            (&raw mut elev).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    elev.TokenIsElevated != 0
 }
 
 // 仅取播放状态、媒体类型和应用标识，不请求曲名、网址或窗口标题。
@@ -193,5 +253,22 @@ mod tests {
             "host.exe",
             Some("Package!Player")
         ));
+    }
+
+    #[test]
+    fn foreground_elevation_handles_null_and_matches_current_process() {
+        assert!(!is_foreground_elevated(std::ptr::null_mut()));
+        assert_eq!(
+            is_process_elevated(std::process::id()),
+            crate::security::is_elevated()
+        );
+    }
+
+    #[test]
+    fn last_input_info_returns_consistent_timestamp() {
+        let now = crate::win::now_unix();
+        if let Some((_dw, ts)) = last_input_info(now) {
+            assert!(ts <= now);
+        }
     }
 }

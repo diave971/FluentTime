@@ -382,21 +382,29 @@ public static class CoreBridge
     public static Task<CoreResult<bool>> ClearAchievementCelebrationsAsync(CancellationToken ct = default) =>
         InvokeAsync("achievements.celebrate.clear", static c => c.FfiEnvelopeBoolean, ct);
 
-    public static Task<CoreResult<SettingsSaveResultDto>> ToggleAppRuleAsync(string exeName, bool excluded, CancellationToken ct = default) =>
-        InvokeAsync(
+    public static async Task<CoreResult<SettingsSaveResultDto>> ToggleAppRuleAsync(string exeName, bool excluded, CancellationToken ct = default)
+    {
+        var res = await InvokeAsync(
             "settings.toggle_app_rule",
             new ToggleAppRuleRequestDto { ExeName = exeName, Excluded = excluded },
             static c => c.ToggleAppRuleRequestDto,
             static c => c.FfiEnvelopeSettingsSaveResultDto,
-            ct);
+            ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
-    public static Task<CoreResult<SettingsSaveResultDto>> SetAppCategoryAsync(string exeName, string category, CancellationToken ct = default) =>
-        InvokeAsync(
+    public static async Task<CoreResult<SettingsSaveResultDto>> SetAppCategoryAsync(string exeName, string category, CancellationToken ct = default)
+    {
+        var res = await InvokeAsync(
             "settings.set_app_category",
             new SetAppCategoryRequestDto { ExeName = exeName, Category = category },
             static c => c.SetAppCategoryRequestDto,
             static c => c.FfiEnvelopeSettingsSaveResultDto,
-            ct);
+            ct).ConfigureAwait(false);
+        if (res.IsOk) WidgetRefreshHelper.NotifyDataChangedInBackground();
+        return res;
+    }
 
     public static Task<CoreResult<SettingsSaveResultDto>> SetAppLimitAsync(string exeName, bool enabled, uint minutesPerDay, CancellationToken ct = default) =>
         InvokeAsync(

@@ -831,7 +831,8 @@ pub struct WidgetCategoryMeta {
 }
 
 /// 分类映射：开发/Dev -> 0, 浏览/Browser -> 1, 效率/Productivity -> 2,
-/// 沟通/Communication -> 3, 媒体/Media -> 4, 其他/Other 或自定义 -> 7。
+/// 沟通/Communication -> 3, 媒体/Media -> 4, 游戏/Games -> 5, 设计/Design -> 6,
+/// 系统/其他/Other 或自定义 -> 7。
 pub fn widget_category_meta(raw_category: &str, locale: Locale) -> WidgetCategoryMeta {
     let trimmed = raw_category.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -912,7 +913,7 @@ pub fn widget_category_meta(raw_category: &str, locale: Locale) -> WidgetCategor
                 Locale::RuRu => "Дизайн",
             }
             .to_string(),
-            color_index: 7,
+            color_index: 6,
         },
         ("游戏" | "遊戲", _) | (_, "game" | "games") => WidgetCategoryMeta {
             key: "game".to_string(),
@@ -925,7 +926,7 @@ pub fn widget_category_meta(raw_category: &str, locale: Locale) -> WidgetCategor
                 Locale::RuRu => "Игры",
             }
             .to_string(),
-            color_index: 7,
+            color_index: 5,
         },
         ("系统" | "系統", _) | (_, "system") => WidgetCategoryMeta {
             key: "system".to_string(),
@@ -2422,6 +2423,14 @@ mod tests {
             assert_eq!(widget_category_meta("效率", loc).color_index, 2);
             assert_eq!(widget_category_meta("沟通", loc).color_index, 3);
             assert_eq!(widget_category_meta("媒体", loc).color_index, 4);
+            assert_eq!(widget_category_meta("游戏", loc).color_index, 5);
+            assert_eq!(widget_category_meta("遊戲", loc).color_index, 5);
+            assert_eq!(widget_category_meta("game", loc).color_index, 5);
+            assert_eq!(widget_category_meta("games", loc).color_index, 5);
+            assert_eq!(widget_category_meta("设计", loc).color_index, 6);
+            assert_eq!(widget_category_meta("設計", loc).color_index, 6);
+            assert_eq!(widget_category_meta("design", loc).color_index, 6);
+            assert_eq!(widget_category_meta("系统", loc).color_index, 7);
             assert_eq!(widget_category_meta("其他", loc).color_index, 7);
             assert_eq!(widget_category_meta("自定义分组", loc).color_index, 7);
             assert!(widget_heatmap_row_labels(loc).iter().all(|s| !s.is_empty()));

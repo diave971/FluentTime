@@ -832,7 +832,7 @@ internal sealed class ScreenTimePage : ResponsiveComponent<ScreenTimePageProps>
             period.DayStartHour,
             period.DayStartMinute,
             Props.IsDark,
-            barHeight: 34,
+            barHeight: 44,
             onSelectApp: onSelectApp);
 
         var dayLegendItems = period.Apps

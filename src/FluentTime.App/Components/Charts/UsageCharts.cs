@@ -710,7 +710,7 @@ internal static class UsageCharts
         byte dayStartHour,
         byte dayStartMinute,
         bool isDark,
-        double barHeight = 28,
+        double barHeight = 40,
         Action<long>? onSelectApp = null)
     {
         return Component<InteractiveTimelineRibbon, TimelineRibbonProps>(
@@ -1231,13 +1231,33 @@ internal sealed record TimelineRibbonProps(
     Action<long>? OnSelectApp);
 
 /// <summary>
-/// 独立隔离的可悬停/可点击 24h 时间轴组件：
-/// 游标、高亮与底部 22px 固定高度读数条全部在原生层就地更新（Win2D <c>CanvasControl.Invalidate()</c> +
-/// 持久读数控件文本/显隐切换），指针移动全程 0 次 Reactor 重渲染、0 次样式重置、0 次触发布局高度波动。
+/// 独立隔离的可缩放/可平移/可悬停/可点击 24h 时间轴组件：
+/// 缩放视口、游标、高亮、动态 7 刻度与底部 22px 固定高度读数条全部在原生层就地更新
+/// （Win2D <c>CanvasControl.Invalidate()</c> + 持久原生控件文本/显隐切换），
+/// 指针移动、滚轮缩放与拖拽平移全程 0 次 Reactor 重渲染、0 次样式重置、0 次触发布局高度波动。
 /// 内部所有垂直刻度线与色块边界均按实时 DPI 对齐物理像素网格，保证 100%~250% 缩放下锐利无虚边。
 /// </summary>
 internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
 {
+    private const double DaySeconds = 86400.0;
+    private const double MinViewSpan = 1.0 / 1440.0; // 1 分钟
+    private const double MaxViewSpan = 1.0;          // 完整 24 小时
+    private const double ZoomEpsilon = 0.9999;
+    private const double RealGapMinSeconds = 60.0;
+    private const double DatasetShiftTolerance = 60.0 / DaySeconds;
+    private const double DragThresholdPx = 4.0;
+    private const double BarClickVerticalMarginPx = 6.0;
+    private const long WheelHoverGuardMs = 150;
+    private const long ZoomOutDampingInitialMs = 600;
+    private const long ZoomOutDampingSlideMs = 350;
+    private const long DoubleClickWindowMs = 400;
+
+    private readonly record struct HitTestResult(
+        int Index,
+        bool IsBoundedBlank = false,
+        double BlankStartRatio = 0.0,
+        double BlankEndRatio = 0.0);
+
     private sealed class ReadoutHost
     {
         public StackPanel? SegmentRow;
@@ -1247,6 +1267,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         public TextBlock? SegmentDurationText;
         public TextBlock? PlainText;
         public SolidColorBrush? DotBrush;
+        public readonly TextBlock?[] TickTexts = new TextBlock?[7];
 
         public void AttachSegmentRow(StackPanel sp)
         {
@@ -1262,19 +1283,68 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
     private sealed class RibbonState
     {
         public TimelineRibbonProps Props = null!;
-        public ReadoutHost Readout = null!;
+        public readonly ReadoutHost Readout = new();
+        public CanvasControl? Canvas;
+        public Border? HitZone;
+
+        // 视口状态（0..1 归一化日坐标）
+        public double ViewStart = 0.0;
+        public double ViewSpan = MaxViewSpan;
+        public bool IsZoomed => ViewSpan < ZoomEpsilon;
+
+        // 悬停与命中状态
         public int HoveredIdx = -1;
         public int FocusedIdx = -1;
         public bool HasKeyboardFocus;
         public bool IsHighContrast;
         public Action<string>? Announce;
         public double HoverRatio = -1.0;
+        public bool HasBoundedBlank;
+        public double BlankStartRatio;
+        public double BlankEndRatio;
         public int LastCursorBucket = -1;
+
+        // 指针交互、防劫持与到头滑动惯性阻尼锁状态
+        public long PointerEnteredMs;
+        public long ZoomOutDampingUntilMs;
+        public bool IsLeftPressed;
+        public bool HasDragged;
+        public bool HasPointerCapture;
+        public double DragStartX;
+        public double DragStartViewStart;
+        public long LastBlankClickMs;
+
+        // 日期/数据集切换指纹（用于切换日期时自动复位，同时在同日 60s 尾部增量刷新时保留用户缩放视口）
+        public bool HasDatasetSnapshot;
+        public byte LastDayStartHour;
+        public byte LastDayStartMinute;
+        public int LastSegmentCount;
+        public long LastFirstAppId;
+        public double LastFirstStartRatio;
+        public double LastFirstEndRatio;
+        public long LastSecondAppId;
+        public double LastSecondStartRatio;
+        public double LastEndRatio;
+
+        // 刻度就地更新缓存
+        public double LastTicksViewStart = double.NaN;
+        public double LastTicksViewSpan = double.NaN;
+        public byte LastTicksDayStartHour = byte.MaxValue;
+        public byte LastTicksDayStartMinute = byte.MaxValue;
+
+        // 读数条就地更新缓存
         public int LastReadoutIdx = int.MinValue;
-        public int LastBlankMinute = int.MinValue;
-        public bool Bound;
+        public long LastReadoutCursorSlot = long.MinValue;
+        public bool LastReadoutBounded;
+        public double LastReadoutBlankStart = double.NaN;
+        public double LastReadoutBlankEnd = double.NaN;
+        public bool LastReadoutShowSec;
+        public bool LastReadoutSegShowSec;
+        public bool LastReadoutIsZoomed;
+        public long LastReadoutZoomMins = -1;
     }
 
+    private static readonly ConditionalWeakTable<Border, RibbonState> BoundHitZones = new();
     private static readonly ConditionalWeakTable<CanvasControl, RibbonState> BoundCanvases = new();
 
     private static void SetTabularNumerals(TextBlock tb) =>
@@ -1325,7 +1395,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
 
     private static string FormatSegmentSpokenText(TimelineSegmentDto seg)
     {
-        var durText = UsageCharts.FormatMinsShort(Math.Max(0, seg.Secs / 60));
+        var durText = FormatDurationForReadout(seg.Secs);
         return L10n.F("{0}，{1}，{2}", seg.AppName, $"{seg.StartLabel} – {seg.EndLabel}", durText);
     }
 
@@ -1336,13 +1406,187 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                 : L10n.T("悬停时间轴查看任意时段分布"))
             : L10n.T("当日暂无时间轴记录");
 
+    private static string FormatDurationForReadout(long secs)
+    {
+        if (secs < 60)
+        {
+            return L10n.F("{0} 秒", Math.Max(1L, secs));
+        }
+
+        var mins = (secs + 30) / 60;
+        return UsageCharts.FormatMinsShort(mins);
+    }
+
+    private static string FormatClockFromRatio(TimelineRibbonProps props, double ratio, bool includeSeconds)
+    {
+        var dayStartSecs = props.DayStartHour * 3600L + props.DayStartMinute * 60L;
+        var offsetSecs = (long)Math.Round(ratio * DaySeconds);
+        var clockSecs = ((dayStartSecs + offsetSecs) % 86400L + 86400L) % 86400L;
+        var hh = (int)(clockSecs / 3600L);
+        var mm = (int)((clockSecs % 3600L) / 60L);
+        if (includeSeconds)
+        {
+            var ss = (int)(clockSecs % 60L);
+            return $"{hh:D2}:{mm:D2}:{ss:D2}";
+        }
+
+        return $"{hh:D2}:{mm:D2}";
+    }
+
+    private static string FormatTickFromRatio(TimelineRibbonProps props, double ratio, bool includeSeconds)
+    {
+        if (includeSeconds)
+        {
+            return FormatClockFromRatio(props, ratio, includeSeconds: true);
+        }
+
+        var offsetMins = (long)Math.Round(ratio * 1440.0);
+        var totalMins = props.DayStartHour * 60L + props.DayStartMinute + offsetMins;
+        var clockMins = ((totalMins % 1440L) + 1440L) % 1440L;
+        var hh = (int)(clockMins / 60L);
+        var mm = (int)(clockMins % 60L);
+        return $"{hh:D2}:{mm:D2}";
+    }
+
+    private static bool DetectDatasetSwitch(RibbonState state, TimelineRibbonProps nextProps)
+    {
+        var segments = nextProps.Segments;
+        if (segments.Count == 0)
+        {
+            return true;
+        }
+
+        if (!state.HasDatasetSnapshot)
+        {
+            return false;
+        }
+
+        if (state.LastDayStartHour != nextProps.DayStartHour ||
+            state.LastDayStartMinute != nextProps.DayStartMinute)
+        {
+            return true;
+        }
+
+        if (state.LastSegmentCount == 0)
+        {
+            return true;
+        }
+
+        var first = segments[0];
+        var last = segments[^1];
+
+        // 切换日期或起点偏移超过容差（同日 60s 实时刷新仅延长尾部，不会改变首段起点）
+        if (Math.Abs(first.StartRatio - state.LastFirstStartRatio) > DatasetShiftTolerance ||
+            first.AppId != state.LastFirstAppId)
+        {
+            return true;
+        }
+
+        // 尾部明显倒退说明切到了其他日期（同日实时刷新尾部单调递增）
+        if (last.EndRatio + DatasetShiftTolerance < state.LastEndRatio)
+        {
+            return true;
+        }
+
+        // 若此前已存在多段，首段已收口不应再变动
+        if (state.LastSegmentCount > 1 && segments.Count > 1 &&
+            Math.Abs(first.EndRatio - state.LastFirstEndRatio) > DatasetShiftTolerance)
+        {
+            return true;
+        }
+
+        // 若此前已存在 3 段以上，第 2 段同样已收口不应变动
+        if (state.LastSegmentCount > 2 && segments.Count > 2 &&
+            (segments[1].AppId != state.LastSecondAppId ||
+             Math.Abs(segments[1].StartRatio - state.LastSecondStartRatio) > DatasetShiftTolerance))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void UpdateDatasetSnapshot(RibbonState state, TimelineRibbonProps props)
+    {
+        var segments = props.Segments;
+        state.HasDatasetSnapshot = true;
+        state.LastDayStartHour = props.DayStartHour;
+        state.LastDayStartMinute = props.DayStartMinute;
+        state.LastSegmentCount = segments.Count;
+        if (segments.Count > 0)
+        {
+            state.LastFirstAppId = segments[0].AppId;
+            state.LastFirstStartRatio = segments[0].StartRatio;
+            state.LastFirstEndRatio = segments[0].EndRatio;
+            state.LastEndRatio = segments[^1].EndRatio;
+        }
+        else
+        {
+            state.LastFirstAppId = 0;
+            state.LastFirstStartRatio = 0.0;
+            state.LastFirstEndRatio = 0.0;
+            state.LastEndRatio = 0.0;
+        }
+
+        if (segments.Count > 1)
+        {
+            state.LastSecondAppId = segments[1].AppId;
+            state.LastSecondStartRatio = segments[1].StartRatio;
+        }
+        else
+        {
+            state.LastSecondAppId = 0;
+            state.LastSecondStartRatio = 0.0;
+        }
+    }
+
+    private static void ClearHoverState(RibbonState state)
+    {
+        state.HoveredIdx = -1;
+        state.HoverRatio = -1.0;
+        state.HasBoundedBlank = false;
+        state.BlankStartRatio = 0.0;
+        state.BlankEndRatio = 0.0;
+        state.LastCursorBucket = -1;
+    }
+
+    private static void ResetViewport(CanvasControl ctrl, RibbonState state, double? cursorX = null)
+    {
+        state.ViewStart = 0.0;
+        state.ViewSpan = MaxViewSpan;
+        state.LastBlankClickMs = 0;
+        state.ZoomOutDampingUntilMs = 0;
+
+        var w = ctrl.ActualWidth;
+        if (cursorX.HasValue && w > 1 && state.Props.Segments.Count > 0)
+        {
+            var clampedX = Math.Clamp(cursorX.Value, 0.0, w);
+            var ratio = clampedX / w;
+            var hit = HitTestSegment(state.Props.Segments, ratio, state.ViewStart, state.ViewSpan, w);
+            state.HoveredIdx = hit.Index;
+            state.HoverRatio = ratio;
+            state.HasBoundedBlank = hit.IsBoundedBlank;
+            state.BlankStartRatio = hit.BlankStartRatio;
+            state.BlankEndRatio = hit.BlankEndRatio;
+            state.LastCursorBucket = (int)Math.Round(clampedX);
+        }
+        else if (!cursorX.HasValue)
+        {
+            ClearHoverState(state);
+        }
+
+        SyncTicks(state, force: false);
+        SyncReadoutVisual(state, force: true);
+        ctrl.Invalidate();
+    }
+
     public override Element Render()
     {
-        var canvasRef = UseRef<CanvasControl?>(null);
-        var readoutHostRef = UseRef(new ReadoutHost());
+        var stateRef = UseRef(new RibbonState());
+        var state = stateRef.Current;
+        var readoutHost = state.Readout;
         var isHighContrast = UseHighContrast();
         var announce = UseAnnounce();
-        var readoutHost = readoutHostRef.Current;
 
         var segments = Props.Segments;
         var isDark = Props.IsDark;
@@ -1381,6 +1625,7 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             Props.DayStartMinute,
             isDark,
             isHighContrast,
+            segments.Count > 0 ? segments[0].AppId : 0L,
             segments.Count > 0 ? segments[0].StartLabel : "",
             segments.Count > 0 ? segments[^1].EndLabel : "",
             segments.Count > 0 ? segments[^1].Secs : 0L);
@@ -1388,23 +1633,22 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         var ribbon = (Win2DCanvas(
             (session, _) =>
             {
-                var host = canvasRef.Current;
+                var host = state.Canvas;
                 var w = (float)(host?.ActualWidth ?? 0);
                 var h = (float)(host?.ActualHeight > 0 ? host.ActualHeight : barHeight);
                 if (w <= 2f || h <= 2f) return;
 
-                RibbonState? liveState = null;
-                if (host is not null)
-                {
-                    BoundCanvases.TryGetValue(host, out liveState);
-                }
+                var liveSegments = state.Props?.Segments ?? segments;
+                var viewStart = state.ViewStart;
+                var viewSpan = state.ViewSpan > 0.0 ? state.ViewSpan : MaxViewSpan;
+                var viewEnd = viewStart + viewSpan;
 
-                var liveRawIdx = ResolveActiveSegmentIndex(liveState);
-                var liveSafeActive = liveRawIdx >= 0 && liveRawIdx < segments.Count ? liveRawIdx : -1;
-                var liveRatio = liveState?.HoverRatio ?? -1.0;
+                var liveRawIdx = ResolveActiveSegmentIndex(state);
+                var liveSafeActive = liveRawIdx >= 0 && liveRawIdx < liveSegments.Count ? liveRawIdx : -1;
+                var liveRatio = state.HoverRatio;
                 if (liveSafeActive >= 0 && liveRatio < 0)
                 {
-                    var focusedSeg = segments[liveSafeActive];
+                    var focusedSeg = liveSegments[liveSafeActive];
                     liveRatio = (focusedSeg.StartRatio + focusedSeg.EndRatio) * 0.5;
                 }
 
@@ -1416,29 +1660,112 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                 session.Antialiasing = CanvasAntialiasing.Antialiased;
                 session.FillRoundedRectangle(trackRect, radius, radius, trackColor);
 
-                // 裁剪到圆角轨道内绘制像素对齐的刻度线、色块与游标
+                // 裁剪到圆角轨道内绘制像素对齐的刻度线、真实空白柔和背板、视口内色块与游标
                 using (var clipGeom = CanvasGeometry.CreateRoundedRectangle(session, trackRect, radius, radius))
                 using (session.CreateLayer(1f, clipGeom))
                 {
                     session.Antialiasing = CanvasAntialiasing.Aliased;
 
-                    // 4 小时垂直参考线（与下方 12 列刻度轴精确对齐）
+                    // 6 等分垂直参考线（与下方 12 列动态刻度轴精确对齐）
                     for (var i = 1; i < 6; i++)
                     {
                         var tickX = SnapStrokeCenter(w * (i / 6f), dpiScale);
                         session.DrawLine(new Vector2(tickX, 2f), new Vector2(tickX, h - 2f), tickColor, px);
                     }
 
+                    // 悬停真实有界空白段（>= 60s 且视口宽 >= 2px）时，绘制纯 Fluent 2 克制中性背板与淡边界
+                    if (liveRawIdx == -2 && state.HasBoundedBlank && state.BlankEndRatio > state.BlankStartRatio)
+                    {
+                        var blankRawX0 = (float)((state.BlankStartRatio - viewStart) / viewSpan * w);
+                        var blankRawX1 = (float)((state.BlankEndRatio - viewStart) / viewSpan * w);
+                        if (blankRawX1 > 0f && blankRawX0 < w)
+                        {
+                            var bx0 = SnapEdge(MathF.Max(0f, blankRawX0), dpiScale);
+                            var bx1 = SnapEdge(MathF.Min(w, blankRawX1), dpiScale);
+                            var bw = bx1 - bx0;
+                            if (bw >= px)
+                            {
+                                var blankFill = isDark
+                                    ? ColorHelper.FromArgb(28, 255, 255, 255)
+                                    : ColorHelper.FromArgb(22, 0, 0, 0);
+                                var blankEdge = isDark
+                                    ? ColorHelper.FromArgb(62, 255, 255, 255)
+                                    : ColorHelper.FromArgb(44, 0, 0, 0);
+                                session.FillRectangle(new Rect(bx0, 0, bw, h), blankFill);
+                                if (bw >= 3f * px)
+                                {
+                                    var leftEdgeX = SnapStrokeCenter(bx0, dpiScale);
+                                    var rightEdgeX = SnapStrokeCenter(bx1 - px, dpiScale);
+                                    session.DrawLine(new Vector2(leftEdgeX, 0f), new Vector2(leftEdgeX, h), blankEdge, px);
+                                    session.DrawLine(new Vector2(rightEdgeX, 0f), new Vector2(rightEdgeX, h), blankEdge, px);
+                                }
+                            }
+                        }
+                    }
+
                     var minSegW = MathF.Max(2f * px, 1.5f);
                     var hiBarH = MathF.Max(2f * px, SnapEdge(2.5f, dpiScale));
                     var hcSegStroke = MathF.Max(1.5f, 2f * px);
 
-                    for (var i = 0; i < segments.Count; i++)
+                    for (var i = 0; i < liveSegments.Count; i++)
                     {
-                        var seg = segments[i];
-                        var x0 = SnapEdge((float)(seg.StartRatio * w), dpiScale);
-                        var x1 = SnapEdge((float)(seg.EndRatio * w), dpiScale);
-                        var sw = MathF.Max(minSegW, x1 - x0);
+                        var seg = liveSegments[i];
+                        if (seg.EndRatio <= viewStart || seg.StartRatio >= viewEnd)
+                        {
+                            continue;
+                        }
+
+                        var rawX0 = (float)((seg.StartRatio - viewStart) / viewSpan * w);
+                        var rawX1 = (float)((seg.EndRatio - viewStart) / viewSpan * w);
+                        if (rawX1 <= 0f || rawX0 >= w)
+                        {
+                            continue;
+                        }
+
+                        var clampedRawX0 = MathF.Max(0f, rawX0);
+                        var clampedRawX1 = MathF.Min(w, rawX1);
+                        var x0 = SnapEdge(clampedRawX0, dpiScale);
+                        if (x0 >= w)
+                        {
+                            x0 = MathF.Max(0f, w - px);
+                        }
+
+                        var x1 = SnapEdge(clampedRawX1, dpiScale);
+                        var maxRight = w;
+
+                        if (i + 1 < liveSegments.Count)
+                        {
+                            var nextSeg = liveSegments[i + 1];
+                            var gapRatio = nextSeg.StartRatio - seg.EndRatio;
+                            var gapSecs = gapRatio * DaySeconds;
+                            var nextRawX0 = (float)((nextSeg.StartRatio - viewStart) / viewSpan * w);
+
+                            if (nextRawX0 < w)
+                            {
+                                var nextX0 = SnapEdge(MathF.Max(0f, nextRawX0), dpiScale);
+                                var gapScreenW = (float)(gapRatio / viewSpan * w);
+
+                                if (gapSecs >= RealGapMinSeconds && gapScreenW >= px)
+                                {
+                                    // 真实空白（>= 60s 且视口宽度 >= 1px）：绝不让 minSegW 盖死真实空隙
+                                    maxRight = MathF.Min(maxRight, MathF.Max(x0 + px, nextX0 - px));
+                                }
+                                else
+                                {
+                                    // minSegW 右边界不得越过下一段起点 x0
+                                    maxRight = MathF.Min(maxRight, MathF.Max(x0 + px, nextX0));
+                                }
+                            }
+                            else if (gapSecs >= RealGapMinSeconds && (w - clampedRawX1) >= px)
+                            {
+                                // 下一段在视口外但与本段之间的真实空白已进入视口右缘
+                                maxRight = MathF.Min(maxRight, MathF.Max(x0 + px, w - px));
+                            }
+                        }
+
+                        var expandedRight = MathF.Min(x0 + minSegW, maxRight);
+                        var right = MathF.Min(MathF.Max(x1, expandedRight), maxRight);
+                        var sw = MathF.Max(px, right - x0);
                         if (x0 + sw > w) sw = MathF.Max(px, w - x0);
 
                         if (isHighContrast)
@@ -1482,10 +1809,14 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                         }
                     }
 
-                    // 指针或键盘焦点纵向定位游标（1 物理像素锐利细线，仅当日有记录时显示）
-                    if (segments.Count > 0 && liveRatio >= 0 && liveRatio <= 1 && (liveSafeActive >= 0 || liveRawIdx == -2))
+                    // 指针或键盘焦点纵向定位游标（1 物理像素锐利细线，仅当日有记录且在当前视口内时显示）
+                    if (liveSegments.Count > 0 &&
+                        liveRatio >= viewStart &&
+                        liveRatio <= viewEnd &&
+                        (liveSafeActive >= 0 || liveRawIdx == -2))
                     {
-                        var cx = SnapStrokeCenter((float)(liveRatio * w), dpiScale);
+                        var cursorScreenX = (float)((liveRatio - viewStart) / viewSpan * w);
+                        var cx = SnapStrokeCenter(Math.Clamp(cursorScreenX, 0f, MathF.Max(0f, w - px)), dpiScale);
                         session.DrawLine(new Vector2(cx, 0f), new Vector2(cx, h), cursorColor, isHighContrast ? MathF.Max(1.5f, 2f * px) : px);
                     }
                 }
@@ -1510,31 +1841,65 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             [
                 ctrl =>
                 {
-                    canvasRef.Current = ctrl;
+                    var firstAttach = !ReferenceEquals(state.Canvas, ctrl);
+                    state.Canvas = ctrl;
                     ctrl.UseLayoutRounding = true;
                     ctrl.IsTabStop = true;
                     ctrl.UseSystemFocusVisuals = true;
 
-                    var state = BoundCanvases.GetOrCreateValue(ctrl);
+                    var datasetSwitched = DetectDatasetSwitch(state, Props);
                     state.Props = Props;
-                    state.Readout = readoutHost;
                     state.IsHighContrast = isHighContrast;
                     state.Announce = msg =>
                     {
                         try { announce.Announce(msg); } catch { }
                     };
+                    UpdateDatasetSnapshot(state, Props);
 
-                    if (Props.Segments.Count == 0 && (state.HoveredIdx != -1 || state.FocusedIdx != -1 || state.LastCursorBucket != -1))
+                    if (datasetSwitched)
                     {
-                        state.HoveredIdx = -1;
+                        if (state.HasPointerCapture)
+                        {
+                            state.HasPointerCapture = false;
+                            state.HitZone?.ReleasePointerCaptures();
+                        }
+                        state.IsLeftPressed = false;
+                        state.HasDragged = false;
+                        state.ViewStart = 0.0;
+                        state.ViewSpan = MaxViewSpan;
+                        state.LastBlankClickMs = 0;
+                        state.ZoomOutDampingUntilMs = 0;
                         state.FocusedIdx = -1;
-                        state.HoverRatio = -1.0;
-                        state.LastCursorBucket = -1;
+                        ClearHoverState(state);
+                    }
+                    else if (Props.Segments.Count == 0 && (state.HoveredIdx != -1 || state.FocusedIdx != -1 || state.LastCursorBucket != -1))
+                    {
+                        state.FocusedIdx = -1;
+                        ClearHoverState(state);
+                    }
+                    else if (Props.Segments.Count > 0 &&
+                             state.HoverRatio >= state.ViewStart &&
+                             state.HoverRatio <= state.ViewStart + state.ViewSpan &&
+                             ctrl.ActualWidth > 1)
+                    {
+                        var hit = HitTestSegment(Props.Segments, state.HoverRatio, state.ViewStart, state.ViewSpan, ctrl.ActualWidth);
+                        state.HoveredIdx = hit.Index;
+                        state.HasBoundedBlank = hit.IsBoundedBlank;
+                        state.BlankStartRatio = hit.BlankStartRatio;
+                        state.BlankEndRatio = hit.BlankEndRatio;
                     }
                     else if (state.FocusedIdx >= Props.Segments.Count)
                     {
                         state.FocusedIdx = Props.Segments.Count - 1;
                     }
+
+                    if (!BoundCanvases.TryGetValue(ctrl, out _))
+                    {
+                        ctrl.KeyDown += OnCanvasKeyDown;
+                        ctrl.GotFocus += OnCanvasGotFocus;
+                        ctrl.LostFocus += OnCanvasLostFocus;
+                    }
+                    BoundCanvases.AddOrUpdate(ctrl, state);
 
                     var activeIdx = ResolveActiveSegmentIndex(state);
                     AutomationProperties.SetName(
@@ -1543,29 +1908,25 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                             ? FormatSegmentSpokenText(Props.Segments[activeIdx])
                             : BuildIdleTimelineA11y(Props));
 
-                    if (!state.Bound)
+                    if (firstAttach || datasetSwitched)
                     {
-                        state.Bound = true;
-                        ctrl.PointerMoved += OnCanvasPointerMoved;
-                        ctrl.PointerExited += OnCanvasPointerExited;
-                        ctrl.PointerPressed += OnCanvasPointerPressed;
-                        ctrl.KeyDown += OnCanvasKeyDown;
-                        ctrl.GotFocus += OnCanvasGotFocus;
-                        ctrl.LostFocus += OnCanvasLostFocus;
                         ctrl.Invalidate();
                     }
 
+                    SyncTicks(state, force: true);
                     SyncReadoutVisual(state, force: true);
                 }
             ]
         })
         .Height(barHeight)
-        .HAlign(HorizontalAlignment.Stretch);
+        .HAlign(HorizontalAlignment.Stretch)
+        .IsHitTestVisible(false);
 
-        // 12 列精确刻度网格：首尾紧贴色带左右边缘（0/6 与 6/6），中间 5 个刻度精准居中在 1/6..5/6 竖线正下方
+        // 12 列精确动态刻度网格：首尾紧贴色带左右边缘（0/6 与 6/6），中间 5 个刻度精准居中在 1/6..5/6 竖线正下方
         var ticks = new Element[7];
         for (var i = 0; i < 7; i++)
         {
+            var tickIndex = i;
             var hour = (Props.DayStartHour + i * 4) % 24;
             var label = $"{hour:D2}:{Props.DayStartMinute:D2}";
             var align = i == 0
@@ -1577,7 +1938,16 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             ticks[i] = Caption(label)
                 .FontSize(12)
                 .Foreground(Theme.TertiaryText)
-                .Set(SetTabularNumerals)
+                .MaxLines(1)
+                .Set(tb =>
+                {
+                    SetTabularNumerals(tb);
+                    readoutHost.TickTexts[tickIndex] = tb;
+                    if (state.Props is not null)
+                    {
+                        SyncTicks(state, force: true);
+                    }
+                })
                 .HAlign(align)
                 .Grid(column: col, columnSpan: 2)
                 .WithKey($"tick-{i}");
@@ -1592,7 +1962,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             ],
             rows: [GridSize.Auto],
             ticks
-        ).Margin(0, 6, 0, 0);
+        )
+        .Margin(0, 6, 0, 0)
+        .IsHitTestVisible(false);
 
         // 严格定高 22px 持久读数槽：常态与悬停态共用同一组原生元素，仅就地更新 Text / Visibility，绝不触发子树重建或高度抖动
         var segmentRow = HStack(6,
@@ -1658,9 +2030,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             {
                 SetTabularNumerals(tb);
                 readoutHost.PlainText = tb;
-                if (canvasRef.Current is { } c && BoundCanvases.TryGetValue(c, out var st))
+                if (state.Props is not null)
                 {
-                    SyncReadoutVisual(st, force: true);
+                    SyncReadoutVisual(state, force: true);
                 }
             });
 
@@ -1672,37 +2044,121 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                     plainText))
             .Height(22)
             .Margin(0, 6, 0, 0)
-            .HAlign(HorizontalAlignment.Stretch);
+            .HAlign(HorizontalAlignment.Stretch)
+            .IsHitTestVisible(false);
 
         var timelineA11y = BuildIdleTimelineA11y(Props);
 
-        return VStack(0,
+        // 覆盖色带 + 刻度 + 读数槽整块图区（~100px+）的透明交互热区，零死角、零子元素进出抖动
+        return Border(VStack(0,
                 ribbon,
                 axisGrid,
                 readoutSlot,
-                Border(announce.Region).Height(0).IsHitTestVisible(false))
+                Border(announce.Region).Height(0).IsHitTestVisible(false)))
+            .Background(FluentThemeResources.SubtleTransparent)
+            .Padding(0, 4, 0, 4)
+            .HAlign(HorizontalAlignment.Stretch)
+            .Set(border =>
+            {
+                state.HitZone = border;
+                if (!BoundHitZones.TryGetValue(border, out _))
+                {
+                    border.PointerEntered += OnHitZonePointerEntered;
+                    border.PointerMoved += OnHitZonePointerMoved;
+                    border.PointerExited += OnHitZonePointerExited;
+                    border.PointerPressed += OnHitZonePointerPressed;
+                    border.PointerReleased += OnHitZonePointerReleased;
+                    border.PointerCanceled += OnHitZonePointerCanceled;
+                    border.PointerCaptureLost += OnHitZonePointerCaptureLost;
+                    border.PointerWheelChanged += OnHitZonePointerWheelChanged;
+                    border.Unloaded += OnHitZoneUnloaded;
+                }
+                BoundHitZones.AddOrUpdate(border, state);
+            })
             .AutomationName(timelineA11y);
+    }
+
+    private static void SyncTicks(RibbonState state, bool force)
+    {
+        var host = state.Readout;
+        var props = state.Props;
+        if (host is null || props is null) return;
+
+        if (!force &&
+            state.LastTicksDayStartHour == props.DayStartHour &&
+            state.LastTicksDayStartMinute == props.DayStartMinute &&
+            Math.Abs(state.LastTicksViewStart - state.ViewStart) < 1e-9 &&
+            Math.Abs(state.LastTicksViewSpan - state.ViewSpan) < 1e-9)
+        {
+            return;
+        }
+
+        state.LastTicksDayStartHour = props.DayStartHour;
+        state.LastTicksDayStartMinute = props.DayStartMinute;
+        state.LastTicksViewStart = state.ViewStart;
+        state.LastTicksViewSpan = state.ViewSpan;
+
+        var showSeconds = state.ViewSpan * DaySeconds < 15.0 * 60.0;
+        for (var i = 0; i < 7; i++)
+        {
+            var tb = host.TickTexts[i];
+            if (tb is null) continue;
+
+            var ratio = state.ViewStart + state.ViewSpan * (i / 6.0);
+            var text = FormatTickFromRatio(props, ratio, showSeconds);
+            if (tb.Text != text)
+            {
+                tb.Text = text;
+            }
+        }
     }
 
     private static void SyncReadoutVisual(RibbonState state, bool force)
     {
         var host = state.Readout;
-        if (host is null || host.PlainText is null || host.SegmentRow is null) return;
-
         var props = state.Props;
+        if (host is null || props is null || host.PlainText is null || host.SegmentRow is null) return;
+
         var segments = props.Segments;
         var safeIdx = ResolveActiveSegmentIndex(state);
-        var blankMinute = safeIdx == -2 && state.HoverRatio >= 0
-            ? (int)Math.Round(state.HoverRatio * 24 * 60)
-            : -1;
 
-        if (!force && state.LastReadoutIdx == safeIdx && state.LastBlankMinute == blankMinute)
+        var visibleSecs = state.ViewSpan * DaySeconds;
+        var blankShowSeconds = visibleSecs < 15.0 * 60.0;
+        var segShowSeconds = visibleSecs < 60.0 * 60.0;
+        var isZoomed = state.IsZoomed;
+        var zoomMins = isZoomed ? Math.Max(1L, ((long)Math.Round(visibleSecs) + 30) / 60) : 0L;
+
+        var isBoundedBlank = safeIdx == -2 && state.HasBoundedBlank;
+        long cursorSlot = -1;
+        if (safeIdx == -2 && !isBoundedBlank && state.HoverRatio >= 0)
+        {
+            cursorSlot = blankShowSeconds
+                ? (long)Math.Round(state.HoverRatio * DaySeconds)
+                : (long)Math.Round(state.HoverRatio * 1440.0);
+        }
+
+        if (!force &&
+            state.LastReadoutIdx == safeIdx &&
+            state.LastReadoutCursorSlot == cursorSlot &&
+            state.LastReadoutBounded == isBoundedBlank &&
+            (!isBoundedBlank || (state.LastReadoutBlankStart == state.BlankStartRatio && state.LastReadoutBlankEnd == state.BlankEndRatio)) &&
+            state.LastReadoutShowSec == blankShowSeconds &&
+            state.LastReadoutSegShowSec == segShowSeconds &&
+            state.LastReadoutIsZoomed == isZoomed &&
+            state.LastReadoutZoomMins == zoomMins)
         {
             return;
         }
 
         state.LastReadoutIdx = safeIdx;
-        state.LastBlankMinute = blankMinute;
+        state.LastReadoutCursorSlot = cursorSlot;
+        state.LastReadoutBounded = isBoundedBlank;
+        state.LastReadoutBlankStart = state.BlankStartRatio;
+        state.LastReadoutBlankEnd = state.BlankEndRatio;
+        state.LastReadoutShowSec = blankShowSeconds;
+        state.LastReadoutSegShowSec = segShowSeconds;
+        state.LastReadoutIsZoomed = isZoomed;
+        state.LastReadoutZoomMins = zoomMins;
 
         if (safeIdx >= 0)
         {
@@ -1710,8 +2166,11 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             var dotColor = state.IsHighContrast
                 ? ResolveHighContrastColor("SystemColorHighlightColor", "SystemColorHighlightColorBrush", Colors.Yellow)
                 : DataVizPalette.ColorAt(seg.ColorIndex);
-            var mins = Math.Max(0, seg.Secs / 60);
-            var durText = UsageCharts.FormatMinsShort(mins);
+            var durText = FormatDurationForReadout(seg.Secs);
+            var exactRange = segShowSeconds || seg.Secs < 60;
+            var rangeStr = exactRange
+                ? $"{FormatClockFromRatio(props, seg.StartRatio, includeSeconds: true)} – {FormatClockFromRatio(props, seg.EndRatio, includeSeconds: true)}"
+                : $"{seg.StartLabel} – {seg.EndLabel}";
 
             if (host.DotBrush is not null && host.DotBrush.Color != dotColor)
             {
@@ -1721,7 +2180,6 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
             {
                 host.SegmentAppText.Text = seg.AppName;
             }
-            var rangeStr = $"{seg.StartLabel} – {seg.EndLabel}";
             if (host.SegmentRangeText is not null && host.SegmentRangeText.Text != rangeStr)
             {
                 host.SegmentRangeText.Text = rangeStr;
@@ -1740,12 +2198,48 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
                 host.PlainText.Visibility = Visibility.Collapsed;
             }
         }
-        else if (safeIdx == -2 && blankMinute >= 0)
+        else if (safeIdx == -2 && isBoundedBlank)
         {
-            var startTotal = props.DayStartHour * 60 + props.DayStartMinute + blankMinute;
-            var hh = ((startTotal / 60) % 24 + 24) % 24;
-            var mm = ((startTotal % 60) + 60) % 60;
-            var text = L10n.F("{0:D2}:{1:D2} · 该时段无前台活跃记录", hh, mm);
+            var gapSecs = Math.Max(60L, (long)Math.Round((state.BlankEndRatio - state.BlankStartRatio) * DaySeconds));
+            var startStr = FormatClockFromRatio(props, state.BlankStartRatio, includeSeconds: segShowSeconds);
+            var endStr = FormatClockFromRatio(props, state.BlankEndRatio, includeSeconds: segShowSeconds);
+            var durText = FormatDurationForReadout(gapSecs);
+            var text = L10n.F("{0} – {1} · 无前台活跃记录 · {2}", startStr, endStr, durText);
+
+            if (host.PlainText.Text != text)
+            {
+                host.PlainText.Text = text;
+            }
+            if (host.SegmentRow.Visibility != Visibility.Collapsed)
+            {
+                host.SegmentRow.Visibility = Visibility.Collapsed;
+            }
+            if (host.PlainText.Visibility != Visibility.Visible)
+            {
+                host.PlainText.Visibility = Visibility.Visible;
+            }
+        }
+        else if (safeIdx == -2 && cursorSlot >= 0)
+        {
+            string text;
+            if (blankShowSeconds)
+            {
+                var dayStartSecs = props.DayStartHour * 3600L + props.DayStartMinute * 60L;
+                var clockSecs = ((dayStartSecs + cursorSlot) % 86400L + 86400L) % 86400L;
+                var hh = (int)(clockSecs / 3600L);
+                var mm = (int)((clockSecs % 3600L) / 60L);
+                var ss = (int)(clockSecs % 60L);
+                text = L10n.F("{0:D2}:{1:D2}:{2:D2} · 该时段无前台活跃记录", hh, mm, ss);
+            }
+            else
+            {
+                var startTotal = props.DayStartHour * 60L + props.DayStartMinute + cursorSlot;
+                var clockMins = ((startTotal % 1440L) + 1440L) % 1440L;
+                var hh = (int)(clockMins / 60L);
+                var mm = (int)(clockMins % 60L);
+                text = L10n.F("{0:D2}:{1:D2} · 该时段无前台活跃记录", hh, mm);
+            }
+
             if (host.PlainText.Text != text)
             {
                 host.PlainText.Text = text;
@@ -1761,7 +2255,9 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         }
         else
         {
-            var hint = ResolveIdleHint(props);
+            var hint = segments.Count > 0 && isZoomed
+                ? L10n.F("已放大至 {0} · 滚轮缩放，拖拽平移，右键复位", UsageCharts.FormatMinsShort(zoomMins))
+                : ResolveIdleHint(props);
             if (host.PlainText.Text != hint)
             {
                 host.PlainText.Text = hint;
@@ -1777,90 +2273,461 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         }
     }
 
-    private static int HitTestSegment(IReadOnlyList<TimelineSegmentDto> segments, double ratio, double width)
+    private static HitTestResult HitTestSegment(
+        IReadOnlyList<TimelineSegmentDto> segments,
+        double ratio,
+        double viewStart,
+        double viewSpan,
+        double width)
     {
-        if (segments.Count == 0 || width <= 1) return -1;
-        var minHitHalfRatio = Math.Max(0.0025, 3.0 / width);
+        if (segments.Count == 0 || width <= 1 || viewSpan <= 0)
+        {
+            return new HitTestResult(-1);
+        }
 
-        var bestIdx = -2;
-        var bestDist = double.MaxValue;
+        var prevIdx = -1;
+        var nextIdx = -1;
 
+        // 1. 精确落入色块优先命中
         for (var i = 0; i < segments.Count; i++)
         {
             var s = segments[i];
             if (ratio >= s.StartRatio && ratio <= s.EndRatio)
             {
-                return i;
+                return new HitTestResult(i);
             }
-            var dist = ratio < s.StartRatio ? s.StartRatio - ratio : ratio - s.EndRatio;
-            if (dist <= minHitHalfRatio && dist < bestDist)
+
+            if (s.EndRatio < ratio)
             {
-                bestDist = dist;
-                bestIdx = i;
+                prevIdx = i;
+            }
+            else if (nextIdx == -1 && s.StartRatio > ratio)
+            {
+                nextIdx = i;
+                break;
             }
         }
 
-        return bestIdx;
+        var cursorPx = (ratio - viewStart) / viewSpan * width;
+
+        // 2. 极窄子像素色块（真实宽度 < 1px）仅保留其实际绘制所在的 1px 命中列，避免落入整数像素缝隙而无法选中
+        if (prevIdx >= 0)
+        {
+            var prev = segments[prevIdx];
+            var prevWidthPx = (prev.EndRatio - prev.StartRatio) / viewSpan * width;
+            if (prevWidthPx < 1.0)
+            {
+                var drawnX0 = Math.Round((prev.StartRatio - viewStart) / viewSpan * width);
+                if (cursorPx >= drawnX0 && cursorPx < drawnX0 + 1.0)
+                {
+                    return new HitTestResult(prevIdx);
+                }
+            }
+        }
+
+        if (nextIdx >= 0)
+        {
+            var next = segments[nextIdx];
+            var nextWidthPx = (next.EndRatio - next.StartRatio) / viewSpan * width;
+            if (nextWidthPx < 1.0)
+            {
+                var drawnX0 = Math.Round((next.StartRatio - viewStart) / viewSpan * width);
+                if (cursorPx >= drawnX0 && cursorPx < drawnX0 + 1.0)
+                {
+                    return new HitTestResult(nextIdx);
+                }
+            }
+        }
+
+        // 3. 首段前 / 末段后开放空白：绝不被左右色块强行吸附
+        if (prevIdx < 0 && nextIdx >= 0)
+        {
+            return new HitTestResult(-2, IsBoundedBlank: false, BlankStartRatio: 0.0, BlankEndRatio: segments[nextIdx].StartRatio);
+        }
+
+        if (prevIdx >= 0 && nextIdx < 0)
+        {
+            return new HitTestResult(-2, IsBoundedBlank: false, BlankStartRatio: segments[prevIdx].EndRatio, BlankEndRatio: 1.0);
+        }
+
+        // 4. 相邻两段之间的间隔：真实空白（>= 60s 且当前视口宽 >= 2px）直接返回有界空白并记录精确起止 ratio
+        if (prevIdx >= 0 && nextIdx >= 0)
+        {
+            var prev = segments[prevIdx];
+            var next = segments[nextIdx];
+            var gapRatio = next.StartRatio - prev.EndRatio;
+            var gapSecs = gapRatio * DaySeconds;
+            var gapPx = (gapRatio / viewSpan) * width;
+
+            if (gapSecs >= RealGapMinSeconds && gapPx >= 2.0)
+            {
+                return new HitTestResult(
+                    -2,
+                    IsBoundedBlank: true,
+                    BlankStartRatio: prev.EndRatio,
+                    BlankEndRatio: next.StartRatio);
+            }
+
+            // 非真实空白（< 60s 或在当前视口窄于 2px）：在视口 3px 容差内就近吸附
+            var minHitHalfRatio = (3.0 / width) * viewSpan;
+            var distPrev = ratio - prev.EndRatio;
+            var distNext = next.StartRatio - ratio;
+            if (distPrev <= distNext && distPrev <= minHitHalfRatio)
+            {
+                return new HitTestResult(prevIdx);
+            }
+            if (distNext < distPrev && distNext <= minHitHalfRatio)
+            {
+                return new HitTestResult(nextIdx);
+            }
+
+            return new HitTestResult(-2, IsBoundedBlank: false, BlankStartRatio: prev.EndRatio, BlankEndRatio: next.StartRatio);
+        }
+
+        return new HitTestResult(-2);
     }
 
-    private static void OnCanvasPointerMoved(object sender, PointerRoutedEventArgs e)
+    private static void OnHitZonePointerEntered(object sender, PointerRoutedEventArgs e)
     {
-        if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
-        if (state.Props.Segments.Count == 0) return;
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        state.PointerEnteredMs = Environment.TickCount64;
+    }
 
-        var w = ctrl.ActualWidth;
+    private static void OnHitZonePointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        var canvas = state.Canvas;
+        if (canvas is null || state.Props is null || state.Props.Segments.Count == 0) return;
+
+        var w = canvas.ActualWidth;
         if (w <= 1) return;
 
-        var x = e.GetCurrentPoint(ctrl).Position.X;
-        var ratio = Math.Clamp(x / w, 0.0, 1.0);
-        var idx = HitTestSegment(state.Props.Segments, ratio, w);
-        var bucket = (int)Math.Round(ratio * 480);
+        var point = e.GetCurrentPoint(canvas);
+        var delta = point.Properties.MouseWheelDelta;
+        if (delta == 0) return;
 
-        if (state.HoveredIdx != idx || state.LastCursorBucket != bucket)
+        var now = Environment.TickCount64;
+        var isCtrl = (e.KeyModifiers & VirtualKeyModifiers.Control) != 0;
+        var wasZoomed = state.IsZoomed;
+
+        if (!isCtrl && !wasZoomed)
         {
-            state.HoveredIdx = idx;
-            state.HoverRatio = ratio;
-            state.LastCursorBucket = bucket;
-            ctrl.Invalidate();
+            if (delta < 0)
+            {
+                // 滑动惯性阻尼锁：刚缩回 24h 后的残余惯性下滚全部吞掉并滑动续期 350ms，冷却后自动交还外层 ScrollViewer
+                if (now < state.ZoomOutDampingUntilMs)
+                {
+                    state.ZoomOutDampingUntilMs = Math.Max(state.ZoomOutDampingUntilMs, now + ZoomOutDampingSlideMs);
+                    e.Handled = true;
+                }
+                return;
+            }
+
+            // 快速滚页路过热区 < 150ms：透传外层 ScrollViewer，绝不劫持
+            if ((now - state.PointerEnteredMs) < WheelHoverGuardMs) return;
+        }
+
+        e.Handled = true;
+
+        if (delta > 0)
+        {
+            state.ZoomOutDampingUntilMs = 0;
+        }
+
+        var clampedNotches = Math.Clamp(delta / 120.0, -20.0, 20.0);
+        var zoomFactor = Math.Pow(1.22, clampedNotches);
+        var normX = Math.Clamp(point.Position.X / w, 0.0, 1.0);
+        var anchorTime = state.ViewStart + normX * state.ViewSpan;
+
+        var newSpan = Math.Clamp(state.ViewSpan / zoomFactor, MinViewSpan, MaxViewSpan);
+        double newStart;
+        if (newSpan >= ZoomEpsilon)
+        {
+            newSpan = MaxViewSpan;
+            newStart = 0.0;
+            if (wasZoomed && delta < 0)
+            {
+                state.ZoomOutDampingUntilMs = now + ZoomOutDampingInitialMs;
+            }
         }
         else
         {
-            state.HoverRatio = ratio;
+            newStart = Math.Clamp(anchorTime - normX * newSpan, 0.0, 1.0 - newSpan);
         }
 
-        SyncReadoutVisual(state, force: false);
-    }
-
-    private static void OnCanvasPointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
-        if (state.HoveredIdx != -1 || state.LastCursorBucket != -1)
+        if (Math.Abs(newStart - state.ViewStart) < 1e-9 && Math.Abs(newSpan - state.ViewSpan) < 1e-9)
         {
-            state.HoveredIdx = -1;
-            state.HoverRatio = -1.0;
-            state.LastCursorBucket = -1;
-            ctrl.Invalidate();
+            return;
         }
-        SyncReadoutVisual(state, force: false);
+
+        state.ViewStart = newStart;
+        state.ViewSpan = newSpan;
+        state.LastBlankClickMs = 0;
+
+        if (state.IsLeftPressed)
+        {
+            state.DragStartX = point.Position.X;
+            state.DragStartViewStart = newStart;
+        }
+
+        var clampedX = Math.Clamp(point.Position.X, 0.0, w);
+        var ratio = state.ViewStart + (clampedX / w) * state.ViewSpan;
+        var hit = HitTestSegment(state.Props.Segments, ratio, state.ViewStart, state.ViewSpan, w);
+        state.HoveredIdx = hit.Index;
+        state.HoverRatio = ratio;
+        state.HasBoundedBlank = hit.IsBoundedBlank;
+        state.BlankStartRatio = hit.BlankStartRatio;
+        state.BlankEndRatio = hit.BlankEndRatio;
+        state.LastCursorBucket = (int)Math.Round(clampedX);
+
+        SyncTicks(state, force: false);
+        SyncReadoutVisual(state, force: true);
+        canvas.Invalidate();
     }
 
-    private static void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs e)
+    private static void OnHitZonePointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (sender is not CanvasControl ctrl || !BoundCanvases.TryGetValue(ctrl, out var state)) return;
-        if (state.Props.Segments.Count == 0) return;
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        var canvas = state.Canvas;
+        if (canvas is null || state.Props is null || state.Props.Segments.Count == 0) return;
 
-        var props = e.GetCurrentPoint(ctrl).Properties;
-        if (!props.IsLeftButtonPressed) return;
-
-        var w = ctrl.ActualWidth;
+        var w = canvas.ActualWidth;
         if (w <= 1) return;
 
-        var ratio = Math.Clamp(e.GetCurrentPoint(ctrl).Position.X / w, 0.0, 1.0);
-        var idx = HitTestSegment(state.Props.Segments, ratio, w);
-        if (idx >= 0 && idx < state.Props.Segments.Count)
+        var x = e.GetCurrentPoint(canvas).Position.X;
+
+        if (state.IsLeftPressed && state.IsZoomed)
         {
-            var appId = state.Props.Segments[idx].AppId;
-            state.Props.OnSelectApp?.Invoke(appId);
+            var dx = x - state.DragStartX;
+            if (!state.HasDragged && Math.Abs(dx) >= DragThresholdPx)
+            {
+                state.HasDragged = true;
+                state.LastBlankClickMs = 0;
+            }
+
+            if (state.HasDragged)
+            {
+                var newStart = Math.Clamp(
+                    state.DragStartViewStart - (dx / w) * state.ViewSpan,
+                    0.0,
+                    1.0 - state.ViewSpan);
+                var viewChanged = Math.Abs(newStart - state.ViewStart) > 1e-9;
+                state.ViewStart = newStart;
+
+                var dragClampedX = Math.Clamp(x, 0.0, w);
+                var dragRatio = state.ViewStart + (dragClampedX / w) * state.ViewSpan;
+                var dragHit = HitTestSegment(state.Props.Segments, dragRatio, state.ViewStart, state.ViewSpan, w);
+                var dragBucket = (int)Math.Round(dragClampedX);
+                var dragHoverChanged = state.HoveredIdx != dragHit.Index ||
+                                       state.LastCursorBucket != dragBucket ||
+                                       state.HasBoundedBlank != dragHit.IsBoundedBlank ||
+                                       state.BlankStartRatio != dragHit.BlankStartRatio ||
+                                       state.BlankEndRatio != dragHit.BlankEndRatio;
+
+                state.HoveredIdx = dragHit.Index;
+                state.HoverRatio = dragRatio;
+                state.HasBoundedBlank = dragHit.IsBoundedBlank;
+                state.BlankStartRatio = dragHit.BlankStartRatio;
+                state.BlankEndRatio = dragHit.BlankEndRatio;
+                state.LastCursorBucket = dragBucket;
+
+                if (viewChanged)
+                {
+                    SyncTicks(state, force: false);
+                }
+
+                if (viewChanged || dragHoverChanged)
+                {
+                    canvas.Invalidate();
+                }
+
+                SyncReadoutVisual(state, force: viewChanged);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        var clampedX = Math.Clamp(x, 0.0, w);
+        var ratio = state.ViewStart + (clampedX / w) * state.ViewSpan;
+        var hit = HitTestSegment(state.Props.Segments, ratio, state.ViewStart, state.ViewSpan, w);
+        var bucket = (int)Math.Round(clampedX);
+
+        var needsRedraw = state.HoveredIdx != hit.Index ||
+                          state.LastCursorBucket != bucket ||
+                          state.HasBoundedBlank != hit.IsBoundedBlank ||
+                          state.BlankStartRatio != hit.BlankStartRatio ||
+                          state.BlankEndRatio != hit.BlankEndRatio;
+        state.HoveredIdx = hit.Index;
+        state.HoverRatio = ratio;
+        state.HasBoundedBlank = hit.IsBoundedBlank;
+        state.BlankStartRatio = hit.BlankStartRatio;
+        state.BlankEndRatio = hit.BlankEndRatio;
+        state.LastCursorBucket = bucket;
+
+        if (needsRedraw)
+        {
+            canvas.Invalidate();
+        }
+
+        SyncReadoutVisual(state, force: false);
+    }
+
+    private static void OnHitZonePointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        if (state.IsLeftPressed && state.HasPointerCapture) return;
+
+        state.ZoomOutDampingUntilMs = 0;
+
+        if (state.HoveredIdx != -1 || state.LastCursorBucket != -1)
+        {
+            ClearHoverState(state);
+            state.Canvas?.Invalidate();
+        }
+
+        SyncReadoutVisual(state, force: false);
+    }
+
+    private static void OnHitZonePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        var canvas = state.Canvas;
+        if (canvas is null || state.Props is null || state.Props.Segments.Count == 0) return;
+
+        var w = canvas.ActualWidth;
+        if (w <= 1) return;
+
+        var point = e.GetCurrentPoint(canvas);
+        var props = point.Properties;
+
+        // 放大态下右键或中键按下：立即秒复位至 24h 全貌
+        if (state.IsZoomed && (props.IsRightButtonPressed || props.IsMiddleButtonPressed))
+        {
+            if (state.HasPointerCapture)
+            {
+                state.HasPointerCapture = false;
+                hitZone.ReleasePointerCaptures();
+            }
+            state.IsLeftPressed = false;
+            state.HasDragged = false;
+            ResetViewport(canvas, state, point.Position.X);
+            e.Handled = true;
+            return;
+        }
+
+        if (!state.IsLeftPressed && props.IsLeftButtonPressed)
+        {
+            state.DragStartX = point.Position.X;
+            state.DragStartViewStart = state.ViewStart;
+            state.IsLeftPressed = true;
+            state.HasDragged = false;
+            state.HasPointerCapture = hitZone.CapturePointer(e.Pointer);
+            e.Handled = true;
+        }
+    }
+
+    private static void OnHitZonePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+
+        var hitZonePoint = e.GetCurrentPoint(hitZone);
+        var props = hitZonePoint.Properties;
+        if (!state.IsLeftPressed || props.IsLeftButtonPressed) return;
+
+        var wasDragged = state.HasDragged;
+        var dragStartX = state.DragStartX;
+        state.IsLeftPressed = false;
+        state.HasDragged = false;
+
+        if (state.HasPointerCapture)
+        {
+            state.HasPointerCapture = false;
+            hitZone.ReleasePointerCapture(e.Pointer);
+        }
+
+        var canvas = state.Canvas;
+        var hitPos = hitZonePoint.Position;
+        var isOutsideHitZone = hitPos.X < 0 || hitPos.X > hitZone.ActualWidth ||
+                               hitPos.Y < 0 || hitPos.Y > hitZone.ActualHeight;
+
+        if (isOutsideHitZone)
+        {
+            state.ZoomOutDampingUntilMs = 0;
+            if (state.HoveredIdx != -1 || state.LastCursorBucket != -1)
+            {
+                ClearHoverState(state);
+                canvas?.Invalidate();
+                SyncReadoutVisual(state, force: false);
+            }
+        }
+
+        if (canvas is null || wasDragged || state.Props is null || state.Props.Segments.Count == 0) return;
+
+        var w = canvas.ActualWidth;
+        if (w <= 1) return;
+
+        var pos = e.GetCurrentPoint(canvas).Position;
+        if (isOutsideHitZone || Math.Abs(pos.X - dragStartX) >= DragThresholdPx) return;
+
+        var ratio = state.ViewStart + Math.Clamp(pos.X / w, 0.0, 1.0) * state.ViewSpan;
+        var hit = HitTestSegment(state.Props.Segments, ratio, state.ViewStart, state.ViewSpan, w);
+        var nearBar = pos.Y >= -BarClickVerticalMarginPx && pos.Y <= canvas.ActualHeight + BarClickVerticalMarginPx;
+
+        if (hit.Index >= 0 && hit.Index < state.Props.Segments.Count)
+        {
+            state.LastBlankClickMs = 0;
+            if (nearBar)
+            {
+                var appId = state.Props.Segments[hit.Index].AppId;
+                state.Props.OnSelectApp?.Invoke(appId);
+            }
+        }
+        else if (hit.Index == -2)
+        {
+            var now = Environment.TickCount64;
+            if (state.IsZoomed &&
+                state.LastBlankClickMs > 0 &&
+                (now - state.LastBlankClickMs) <= DoubleClickWindowMs)
+            {
+                ResetViewport(canvas, state, pos.X);
+            }
+            else
+            {
+                state.LastBlankClickMs = state.IsZoomed ? now : 0;
+            }
+        }
+    }
+
+    private static void OnHitZonePointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        state.IsLeftPressed = false;
+        state.HasDragged = false;
+        if (state.HasPointerCapture)
+        {
+            state.HasPointerCapture = false;
+            hitZone.ReleasePointerCapture(e.Pointer);
+        }
+    }
+
+    private static void OnHitZonePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        state.IsLeftPressed = false;
+        state.HasDragged = false;
+        state.HasPointerCapture = false;
+    }
+
+    private static void OnHitZoneUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Border hitZone || !BoundHitZones.TryGetValue(hitZone, out var state)) return;
+        state.IsLeftPressed = false;
+        state.HasDragged = false;
+        state.ZoomOutDampingUntilMs = 0;
+        if (state.HasPointerCapture)
+        {
+            state.HasPointerCapture = false;
+            hitZone.ReleasePointerCaptures();
         }
     }
 
@@ -1869,7 +2736,18 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         var segments = state.Props.Segments;
         if (state.FocusedIdx >= 0 && state.FocusedIdx < segments.Count)
         {
-            var spoken = FormatSegmentSpokenText(segments[state.FocusedIdx]);
+            var seg = segments[state.FocusedIdx];
+            if (state.IsZoomed)
+            {
+                var mid = (seg.StartRatio + seg.EndRatio) * 0.5;
+                if (mid < state.ViewStart || mid > state.ViewStart + state.ViewSpan)
+                {
+                    state.ViewStart = Math.Clamp(mid - state.ViewSpan * 0.5, 0.0, 1.0 - state.ViewSpan);
+                    SyncTicks(state, force: false);
+                }
+            }
+
+            var spoken = FormatSegmentSpokenText(seg);
             AutomationProperties.SetName(ctrl, spoken);
             if (announceNow)
             {
@@ -1924,36 +2802,28 @@ internal sealed class InteractiveTimelineRibbon : Component<TimelineRibbonProps>
         {
             case VirtualKey.Left:
                 state.FocusedIdx = state.FocusedIdx < 0 ? count - 1 : Math.Max(0, state.FocusedIdx - 1);
-                state.HoveredIdx = -1;
-                state.HoverRatio = -1.0;
-                state.LastCursorBucket = -1;
+                ClearHoverState(state);
                 e.Handled = true;
                 SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
                 break;
 
             case VirtualKey.Right:
                 state.FocusedIdx = state.FocusedIdx < 0 ? 0 : Math.Min(count - 1, state.FocusedIdx + 1);
-                state.HoveredIdx = -1;
-                state.HoverRatio = -1.0;
-                state.LastCursorBucket = -1;
+                ClearHoverState(state);
                 e.Handled = true;
                 SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
                 break;
 
             case VirtualKey.Home:
                 state.FocusedIdx = 0;
-                state.HoveredIdx = -1;
-                state.HoverRatio = -1.0;
-                state.LastCursorBucket = -1;
+                ClearHoverState(state);
                 e.Handled = true;
                 SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
                 break;
 
             case VirtualKey.End:
                 state.FocusedIdx = count - 1;
-                state.HoveredIdx = -1;
-                state.HoverRatio = -1.0;
-                state.LastCursorBucket = -1;
+                ClearHoverState(state);
                 e.Handled = true;
                 SyncKeyboardFocusVisual(ctrl, state, announceNow: true);
                 break;

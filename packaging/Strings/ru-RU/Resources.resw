@@ -19,7 +19,7 @@
     <value>Фоновая служба записи FluentTime</value>
   </data>
   <data name="WidgetRingDisplayName" xml:space="preserve">
-    <value>Обзор экрана (кольцо)</value>
+    <value>Обзор экрана</value>
   </data>
   <data name="WidgetRingDescription" xml:space="preserve">
     <value>Распределение экранного времени за сегодня по категориям и доля популярных приложений</value>
@@ -28,7 +28,7 @@
     <value>Предпросмотр виджета FluentTime «Обзор экрана (кольцо)»</value>
   </data>
   <data name="WidgetBarsDisplayName" xml:space="preserve">
-    <value>Обзор экрана (столбцы)</value>
+    <value>Обзор экрана</value>
   </data>
   <data name="WidgetBarsDescription" xml:space="preserve">
     <value>Почасовой график использования за 24 часа по категориям и популярные приложения</value>

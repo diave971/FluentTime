@@ -51,7 +51,7 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
     private sealed record TimezoneOption(int? OffsetMinutes, string Label);
     private sealed record DayStartOption(byte Hour, byte Minute, string Label);
     private sealed record IdleOption(uint Minutes, string Label);
-    private sealed record ThirdPartyCredit(string Name, string License, string Role);
+    private sealed record ThirdPartyCredit(string Name, string License, string Url);
 
     private const double ControlColumnWidth = 216.0;
 
@@ -105,12 +105,12 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
 
     private static readonly uint[] PresetIdleMinutes = [3, 5, 10, 15, 30];
 
-    private static ThirdPartyCredit[] GetCredits() =>
+    private static readonly ThirdPartyCredit[] Credits =
     [
-        new("Mystic-Stars/echo", "GPL-3.0-only", L10n.T("上游项目（2026 年修改派生，承继 Rust 核心采集与统计逻辑）")),
-        new("Microsoft.UI.Reactor", "MIT", L10n.T(".NET 10 Native AOT 声明式 WinUI 3 UI 框架")),
-        new("Microsoft Fluent System Icons", "MIT", L10n.T("微软原生 Fluent 2 系统矢量图标集")),
-        new("SQLite", "Public Domain", L10n.T("本地 WAL 模式轻量持久化存储引擎")),
+        new("Mystic-Stars/echo", "GPL-3.0-only", "https://github.com/Mystic-Stars/echo"),
+        new("Microsoft.UI.Reactor", "MIT", "https://github.com/microsoft/microsoft-ui-reactor"),
+        new("Microsoft Fluent System Icons", "MIT", "https://github.com/microsoft/fluentui-system-icons"),
+        new("SQLite", "Public Domain", "https://sqlite.org"),
     ];
 
     public override Element Render()
@@ -2411,47 +2411,13 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
         .Padding(0, 12, 0, 12)
         .HAlign(HorizontalAlignment.Stretch);
 
-        var credits = GetCredits();
-        var creditRows = new List<Element>(credits.Length * 2);
-        for (var i = 0; i < credits.Length; i++)
+        static void OpenExternalUrl(string url)
         {
-            if (i > 0)
+            try
             {
-                creditRows.Add(Border(Empty())
-                    .Height(1)
-                    .Background(Theme.DividerStroke)
-                    .WithKey($"credit-sep-{i}"));
+                _ = Launcher.LaunchUriAsync(new Uri(url));
             }
-
-            var c = credits[i];
-            creditRows.Add(
-                (Grid(
-                    columns: [GridSize.Star(), GridSize.Auto],
-                    rows: [GridSize.Auto],
-                    VStack(2,
-                        Body(c.Name)
-                            .Foreground(Theme.PrimaryText),
-                        Caption(c.Role)
-                            .TextWrapping(TextWrapping.WrapWholeWords)
-                            .Foreground(Theme.SecondaryText)
-                    )
-                    .VAlign(VerticalAlignment.Center)
-                    .Grid(column: 0),
-                    Border(
-                        Caption(c.License).Foreground(Theme.SecondaryText)
-                    )
-                    .Background(Theme.SubtleFill)
-                    .CornerRadius(4)
-                    .Padding(8, 2, 8, 2)
-                    .VAlign(VerticalAlignment.Center)
-                    .Grid(column: 1)
-                ) with
-                {
-                    ColumnSpacing = 12
-                })
-                .Padding(16, 10, 16, 10)
-                .HAlign(HorizontalAlignment.Stretch)
-                .WithKey($"credit-{c.Name}"));
+            catch { }
         }
 
         static void OpenBundledDocOrUrl(string fileName, string fallbackUrl)
@@ -2470,11 +2436,63 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
             }
             catch { }
 
-            try
+            OpenExternalUrl(fallbackUrl);
+        }
+
+        var creditRows = new List<Element>(Credits.Length * 2);
+        for (var i = 0; i < Credits.Length; i++)
+        {
+            if (i > 0)
             {
-                _ = Launcher.LaunchUriAsync(new Uri(fallbackUrl));
+                creditRows.Add(Border(Empty())
+                    .Height(1)
+                    .Background(Theme.DividerStroke)
+                    .WithKey($"credit-sep-{i}"));
             }
-            catch { }
+
+            var c = Credits[i];
+            var isLast = i == Credits.Length - 1;
+            var rowContent = (Grid(
+                columns: [GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto],
+                Body(c.Name)
+                    .Foreground(Theme.PrimaryText)
+                    .VAlign(VerticalAlignment.Center)
+                    .Grid(column: 0),
+                HStack(12,
+                    Border(
+                        Caption(c.License).Foreground(Theme.SecondaryText)
+                    )
+                    .Background(Theme.SubtleFill)
+                    .CornerRadius(4)
+                    .Padding(8, 2, 8, 2)
+                    .VAlign(VerticalAlignment.Center),
+                    FluentSystemIcons.Glyph(FluentSystemIcons.Open, size: 14, foreground: Theme.SecondaryText)
+                        .VAlign(VerticalAlignment.Center)
+                        .AccessibilityHidden()
+                )
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 1)
+            ) with
+            {
+                ColumnSpacing = 12
+            })
+            .HAlign(HorizontalAlignment.Stretch);
+
+            creditRows.Add(
+                Button(rowContent, () => OpenExternalUrl(c.Url))
+                    .SubtleButton()
+                    .BorderThickness(0)
+                    .CornerRadius(4)
+                    .Margin(4, 2, 4, isLast ? 4 : 2)
+                    .Padding(12, 9, 12, 9)
+                    .MinHeight(40)
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .HorizontalContentAlignment(HorizontalAlignment.Stretch)
+                    .VerticalContentAlignment(VerticalAlignment.Center)
+                    .ToolTip(c.Url)
+                    .AutomationName($"{c.Name} ({c.License})")
+                    .WithKey($"credit-{c.Name}"));
         }
 
         var detailsBody = VStack(0,
@@ -2491,9 +2509,6 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
                     .Foreground(Theme.SecondaryText),
                 (FlexRow(
                     HyperlinkButton(L10n.T("源代码（GitHub）"), new Uri("https://github.com/diave971/FluentTime"))
-                        .Padding(0, 2, 0, 2)
-                        .Flex(shrink: 0, minWidth: 0),
-                    HyperlinkButton(L10n.T("上游项目（Mystic-Stars/echo）"), new Uri("https://github.com/Mystic-Stars/echo"))
                         .Padding(0, 2, 0, 2)
                         .Flex(shrink: 0, minWidth: 0),
                     HyperlinkButton(L10n.T("隐私政策"), new Uri("https://github.com/diave971/FluentTime/blob/main/PRIVACY.md"))
@@ -2519,7 +2534,7 @@ internal sealed class SettingsPage : ResponsiveComponent<SettingsPageProps>
             Border(Empty()).Height(1).Background(Theme.DividerStroke),
             BodyStrong(L10n.T("第三方开源致谢"))
                 .Foreground(Theme.PrimaryText)
-                .Padding(16, 12, 16, 4),
+                .Padding(16, 12, 16, 6),
             VStack(0, creditRows.ToArray())
         )
         .HAlign(HorizontalAlignment.Stretch);

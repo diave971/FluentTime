@@ -448,8 +448,17 @@ impl Record {
             .any(|e| e.trim().eq_ignore_ascii_case(exe_name.trim()))
     }
 
-    /// 返回应用所属分类：用户手动设定优先，其次按常见 Windows 进程名自动推断。
+    /// 返回应用所属分类（无路径上下文时兼容调用）：等价于 `category_for_app(exe_name, "")`。
     pub fn category_for(&self, exe_name: &str) -> String {
+        self.category_for_app(exe_name, "")
+    }
+
+    /// 返回应用所属分类，严格按优先级判定：
+    /// 1. 用户手动 `app_categories`（按小写 `exe_name` 匹配）；
+    /// 2. 内置显式分类表（含常见游戏/启动器与非游戏工具）；
+    /// 3. `exe_path` 游戏安装目录启发式；
+    /// 4. 兜底「其他」。
+    pub fn category_for_app(&self, exe_name: &str, exe_path: &str) -> String {
         let key = exe_name.trim().to_ascii_lowercase();
         if let Some(custom) = self.app_categories.get(&key) {
             let trimmed = custom.trim();
@@ -457,12 +466,17 @@ impl Record {
                 return trimmed.to_string();
             }
         }
-        default_category_for(&key).to_string()
+        if let Some(explicit) = explicit_default_category_for(&key) {
+            return explicit.to_string();
+        }
+        if is_game_install_path(exe_path) {
+            return "游戏".to_string();
+        }
+        "其他".to_string()
     }
 }
 
-/// 内置常见 Windows 进程默认分类映射（纯离线规则，用户随时可覆盖）。
-pub fn default_category_for(exe_lower: &str) -> &'static str {
+fn explicit_default_category_for(exe_lower: &str) -> Option<&'static str> {
     match exe_lower {
         "code.exe"
         | "code - insiders.exe"
@@ -491,20 +505,22 @@ pub fn default_category_for(exe_lower: &str) -> &'static str {
         | "datagrip64.exe"
         | "dbeaver.exe"
         | "docker desktop.exe"
-        | "githubdesktop.exe" => "开发",
+        | "githubdesktop.exe" => Some("开发"),
 
         "msedge.exe" | "chrome.exe" | "firefox.exe" | "brave.exe" | "arc.exe" | "opera.exe"
-        | "vivaldi.exe" | "zen.exe" => "浏览",
+        | "vivaldi.exe" | "zen.exe" => Some("浏览"),
 
         "wechat.exe" | "weixin.exe" | "qq.exe" | "tim.exe" | "feishu.exe" | "lark.exe"
         | "dingtalk.exe" | "wxwork.exe" | "slack.exe" | "discord.exe" | "telegram.exe"
         | "ms-teams.exe" | "teams.exe" | "olk.exe" | "outlook.exe" | "thunderbird.exe"
-        | "zoom.exe" | "wemeetapp.exe" => "沟通",
+        | "zoom.exe" | "wemeetapp.exe" => Some("沟通"),
 
         "obsidian.exe" | "notion.exe" | "typora.exe" | "logseq.exe" | "winword.exe"
         | "excel.exe" | "powerpnt.exe" | "onenote.exe" | "wps.exe" | "et.exe" | "wpp.exe"
         | "figma.exe" | "blender.exe" | "photoshop.exe" | "notepad.exe" | "notepad++.exe"
-        | "powertoys.exe" | "explorer.exe" | "everything.exe" => "效率",
+        | "powertoys.exe" | "explorer.exe" | "everything.exe" | "mstsc.exe" => Some("效率"),
+
+        "aseprite.exe" => Some("设计"),
 
         "spotify.exe"
         | "cloudmusic.exe"
@@ -514,13 +530,58 @@ pub fn default_category_for(exe_lower: &str) -> &'static str {
         | "vlc.exe"
         | "mpv.exe"
         | "bilibili.exe"
-        | "steam.exe"
+        | "obs64.exe" => Some("媒体"),
+
+        "wallpaper32.exe" | "wallpaper64.exe" => Some("系统"),
+
+        "steam.exe"
         | "steamwebhelper.exe"
         | "epicgameslauncher.exe"
-        | "obs64.exe" => "媒体",
+        | "wegame.exe"
+        | "pallas.exe"
+        | "riotclientservices.exe"
+        | "riotclientux.exe"
+        | "battlenet.exe"
+        | "battle.net.exe"
+        | "league of legends.exe"
+        | "leagueclientux.exe"
+        | "ubisoftconnect.exe"
+        | "eadesktop.exe"
+        | "galaxyclient.exe"
+        | "playnite.desktopapp.exe" => Some("游戏"),
 
-        _ => "其他",
+        _ => None,
     }
+}
+
+fn is_game_install_path(exe_path: &str) -> bool {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = trimmed.to_ascii_lowercase().replace('/', "\\");
+    const GAME_PATH_MARKERS: [&str; 14] = [
+        "\\steamapps\\common\\",
+        "\\epic games\\",
+        "\\riot games\\",
+        "\\wegameapps\\",
+        "\\xboxgames\\",
+        "\\gog galaxy\\games\\",
+        "\\ubisoft game launcher\\games\\",
+        "\\battle.net\\",
+        "\\ea games\\",
+        "\\origin games\\",
+        "\\mihoyo\\",
+        "\\hoyogame\\",
+        "\\genshin impact\\",
+        "\\honkai",
+    ];
+    GAME_PATH_MARKERS.iter().any(|m| normalized.contains(m))
+}
+
+/// 内置常见 Windows 进程默认分类映射（纯离线规则，用户随时可覆盖）。
+pub fn default_category_for(exe_lower: &str) -> &'static str {
+    explicit_default_category_for(exe_lower).unwrap_or("其他")
 }
 
 // ---------------------------------------------------------------- 提醒
@@ -1040,5 +1101,115 @@ mod tests {
                 .unwrap();
         assert_eq!(fallback.appearance.backdrop, BackdropMode::Mica);
         assert_eq!(fallback.appearance.accent_mode, AccentMode::System);
+    }
+
+    #[test]
+    fn category_for_app_precedence_and_game_path_heuristics() {
+        let mut rec = Record::default();
+        rec.app_categories
+            .insert("valorant.exe".into(), "开发".into());
+        rec.app_categories.insert("steam.exe".into(), "媒体".into());
+
+        // 1. 用户手动覆盖优先级最高（高于内置显式表与路径启发式）
+        assert_eq!(
+            rec.category_for_app("Valorant.exe", "C:\\Riot Games\\VALORANT\\Valorant.exe"),
+            "开发"
+        );
+        assert_eq!(
+            rec.category_for_app("STEAM.EXE", "C:\\Program Files (x86)\\Steam\\steam.exe"),
+            "媒体"
+        );
+
+        // 2. 内置显式分类表优先于路径启发式：Steam 版非游戏工具保持非游戏分类
+        let default_rec = Record::default();
+        assert_eq!(
+            default_rec.category_for_app(
+                "blender.exe",
+                "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Blender\\blender.exe"
+            ),
+            "效率"
+        );
+        assert_eq!(
+            default_rec.category_for_app(
+                "obs64.exe",
+                "D:\\SteamLibrary\\steamapps\\common\\OBS Studio\\bin\\64bit\\obs64.exe"
+            ),
+            "媒体"
+        );
+        assert_eq!(
+            default_rec.category_for_app(
+                "aseprite.exe",
+                "D:\\SteamLibrary\\steamapps\\common\\Aseprite\\aseprite.exe"
+            ),
+            "设计"
+        );
+        assert_eq!(
+            default_rec.category_for_app(
+                "wallpaper32.exe",
+                "D:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper32.exe"
+            ),
+            "系统"
+        );
+        assert_eq!(
+            default_rec.category_for_app(
+                "wallpaper64.exe",
+                "D:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe"
+            ),
+            "系统"
+        );
+        assert_eq!(default_rec.category_for("mstsc.exe"), "效率");
+
+        // 内置显式游戏/启动器（空路径与 category_for 兼容调用均命中「游戏」）
+        for exe in [
+            "steam.exe",
+            "steamwebhelper.exe",
+            "epicgameslauncher.exe",
+            "wegame.exe",
+            "pallas.exe",
+            "riotclientservices.exe",
+            "riotclientux.exe",
+            "battlenet.exe",
+            "battle.net.exe",
+            "league of legends.exe",
+            "leagueclientux.exe",
+            "ubisoftconnect.exe",
+            "eadesktop.exe",
+            "galaxyclient.exe",
+            "playnite.desktopapp.exe",
+        ] {
+            assert_eq!(default_rec.category_for(exe), "游戏", "exe={exe}");
+            assert_eq!(default_rec.category_for_app(exe, ""), "游戏", "exe={exe}");
+        }
+
+        // 3. 未命中内置显式表时走 exe_path 安装目录启发式（大小写不敏感、正反斜杠统一）
+        for path in [
+            "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hades\\Hades.exe",
+            "D:/Epic Games/Fortnite/FortniteClient.exe",
+            "C:\\Riot Games\\VALORANT\\live\\ShooterGame\\Binaries\\Win64\\VALORANT-Win64-Shipping.exe",
+            "E:\\WeGameApps\\rail_apps\\CF\\crossfire.exe",
+            "C:\\XboxGames\\Halo Infinite\\Content\\game.exe",
+            "D:\\GOG Galaxy\\Games\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe",
+            "D:\\Ubisoft Game Launcher\\games\\AC\\ac.exe",
+            "C:\\Program Files (x86)\\Battle.net\\Overwatch\\Overwatch.exe",
+            "D:\\EA Games\\Apex\\r5apex.exe",
+            "D:\\Origin Games\\Titanfall2\\Titanfall2.exe",
+            "D:\\miHoYo\\Launcher\\game.exe",
+            "D:\\HoYoGame\\ZZZ\\ZenlessZoneZero.exe",
+            "D:\\Games\\Genshin Impact\\GenshinImpact.exe",
+            "D:\\Games\\Honkai Star Rail\\StarRail.exe",
+        ] {
+            assert_eq!(
+                default_rec.category_for_app("UnknownGame.exe", path),
+                "游戏",
+                "path={path}"
+            );
+        }
+
+        // 4. 均未命中时兜底「其他」
+        assert_eq!(
+            default_rec.category_for_app("CustomTool.exe", "C:\\Tools\\CustomTool.exe"),
+            "其他"
+        );
+        assert_eq!(default_rec.category_for("CustomTool.exe"), "其他");
     }
 }

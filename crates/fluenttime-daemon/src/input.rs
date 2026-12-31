@@ -25,6 +25,13 @@ use crate::recorder::Recorder;
 const RI_MOUSE_LEFT_DOWN: u16 = 0x0001;
 const RI_MOUSE_RIGHT_DOWN: u16 = 0x0004;
 const RI_MOUSE_MIDDLE_DOWN: u16 = 0x0010;
+const RI_MOUSE_BUTTON_4_DOWN: u16 = 0x0040;
+const RI_MOUSE_BUTTON_5_DOWN: u16 = 0x0100;
+const RI_MOUSE_ANY_BUTTON_DOWN: u16 = RI_MOUSE_LEFT_DOWN
+    | RI_MOUSE_RIGHT_DOWN
+    | RI_MOUSE_MIDDLE_DOWN
+    | RI_MOUSE_BUTTON_4_DOWN
+    | RI_MOUSE_BUTTON_5_DOWN;
 /// 单次事件里光标跳得比这还远，认为是程序瞬移光标，不计距离
 const MAX_JUMP_PX: f64 = 1500.0;
 const MM_PER_INCH: f64 = 25.4;
@@ -62,7 +69,7 @@ impl InputTracker {
         rec: &mut Recorder,
         tz: &dyn TimeZone,
         idle_secs: i64,
-    ) {
+    ) -> bool {
         let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
         let mut size = size_of::<RAWINPUT>() as u32;
         let n = unsafe {
@@ -75,31 +82,42 @@ impl InputTracker {
             )
         };
         if n == 0 || n == u32::MAX {
-            return;
+            return false;
+        }
+        if !rec.is_recording() {
+            return false;
         }
         let now = crate::win::now_unix();
-        if !rec.is_recording() {
-            return;
-        }
-        rec.note_input(now, idle_secs);
         match raw.header.dwType {
-            RIM_TYPEKEYBOARD => self.on_key(unsafe { raw.data.keyboard }, rec, now, tz),
-            RIM_TYPEMOUSE => self.on_mouse(unsafe { raw.data.mouse }, rec, now),
-            _ => {}
+            RIM_TYPEKEYBOARD => self.on_key(unsafe { raw.data.keyboard }, rec, now, tz, idle_secs),
+            RIM_TYPEMOUSE => self.on_mouse(unsafe { raw.data.mouse }, rec, now, idle_secs),
+            _ => false,
         }
     }
 
     #[optimize(speed)]
-    fn on_key(&mut self, kb: RAWKEYBOARD, rec: &mut Recorder, now: i64, tz: &dyn TimeZone) {
+    fn on_key(
+        &mut self,
+        kb: RAWKEYBOARD,
+        rec: &mut Recorder,
+        now: i64,
+        tz: &dyn TimeZone,
+        idle_secs: i64,
+    ) -> bool {
+        if !rec.is_recording() {
+            return false;
+        }
         let Some(vk) = keys::normalize_vk(kb.VKey, kb.MakeCode, kb.Flags) else {
-            return;
+            return false;
         };
         if kb.Flags as u32 & RI_KEY_BREAK != 0 {
             self.keys.release(vk);
-            return;
+            return false;
         }
+        // 确认发生真实按键按下（含长按重复）后再唤醒并记录活跃。
+        rec.note_input(now, idle_secs);
         if !self.keys.press(vk) {
-            return; // 长按重复
+            return true; // 长按重复：确认活跃但不重复计按键数
         }
         let combo = if keys::is_modifier(vk) {
             None
@@ -107,14 +125,58 @@ impl InputTracker {
             keys::match_shortcut(self.keys.modifiers(), vk)
         };
         rec.add_key(vk, combo, now, tz);
+        true
     }
 
     #[optimize(speed)]
-    fn on_mouse(&mut self, m: RAWMOUSE, rec: &mut Recorder, now: i64) {
+    fn on_mouse(&mut self, m: RAWMOUSE, rec: &mut Recorder, now: i64, idle_secs: i64) -> bool {
+        self.on_mouse_with(m, rec, now, idle_secs, query_cursor, Self::dpi_at)
+    }
+
+    #[optimize(speed)]
+    fn on_mouse_with(
+        &mut self,
+        m: RAWMOUSE,
+        rec: &mut Recorder,
+        now: i64,
+        idle_secs: i64,
+        get_cursor: impl FnOnce() -> Option<CURSORINFO>,
+        dpi_at: impl FnOnce(&mut Self, POINT) -> f64,
+    ) -> bool {
+        if !rec.is_recording() {
+            return false;
+        }
         let (flags, data) = unsafe {
             let b = m.Anonymous.Anonymous;
             (b.usButtonFlags, b.usButtonData)
         };
+        let button_down = flags & RI_MOUSE_ANY_BUTTON_DOWN != 0;
+        let wheel_active = flags as u32 & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 && data != 0;
+        let is_abs = m.usFlags & MOUSE_MOVE_ABSOLUTE != 0;
+        let rel_moved = !is_abs && (m.lLastX != 0 || m.lLastY != 0);
+
+        let mut cursor_sample: Option<(POINT, CURSORINFO)> = None;
+        let mut moved = rel_moved;
+        if rel_moved || is_abs {
+            if let Some(cursor) = get_cursor() {
+                let p = cursor.ptScreenPos;
+                if let Some(last) = self.last_pt.replace(p) {
+                    if last.x != p.x || last.y != p.y {
+                        moved = true;
+                    }
+                    cursor_sample = Some((last, cursor));
+                }
+            } else {
+                self.last_pt = None;
+            }
+        }
+
+        if !(button_down || wheel_active || moved) {
+            return false;
+        }
+
+        rec.note_input(now, idle_secs);
+
         if flags & RI_MOUSE_LEFT_DOWN != 0 {
             rec.add_click(Button::Left, now);
         }
@@ -124,7 +186,7 @@ impl InputTracker {
         if flags & RI_MOUSE_MIDDLE_DOWN != 0 {
             rec.add_click(Button::Middle, now);
         }
-        if flags as u32 & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
+        if wheel_active {
             self.wheel_acc += (data as i16 as i32).abs();
             let ticks = self.wheel_acc / WHEEL_DELTA as i32;
             if ticks > 0 {
@@ -132,33 +194,16 @@ impl InputTracker {
                 rec.add_scroll(ticks as i64, now);
             }
         }
-        if m.lLastX != 0 || m.lLastY != 0 || m.usFlags & MOUSE_MOVE_ABSOLUTE != 0 {
-            self.on_move(m, rec, now);
+        if let Some((last, cursor)) = cursor_sample
+            && rec.current_app().is_some()
+        {
+            let p = cursor.ptScreenPos;
+            let mm = move_mm(last, &cursor, &m, || dpi_at(self, p));
+            if mm > 0.0 {
+                rec.add_mouse_mm(mm, now);
+            }
         }
-    }
-
-    #[optimize(speed)]
-    fn on_move(&mut self, m: RAWMOUSE, rec: &mut Recorder, now: i64) {
-        if rec.current_app().is_none() {
-            self.last_pt = None;
-            return;
-        }
-        let mut cursor = CURSORINFO {
-            cbSize: size_of::<CURSORINFO>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetCursorInfo(&mut cursor) } == 0 {
-            self.last_pt = None;
-            return;
-        }
-        let p = cursor.ptScreenPos;
-        let Some(last) = self.last_pt.replace(p) else {
-            return;
-        };
-        let mm = move_mm(last, &cursor, &m, || self.dpi_at(p));
-        if mm > 0.0 {
-            rec.add_mouse_mm(mm, now);
-        }
+        true
     }
 
     /// 光标所在显示器的有效 DPI（缓存显示器矩形，离开矩形才重新查）。
@@ -215,6 +260,15 @@ impl InputTracker {
     }
 }
 
+#[optimize(speed)]
+fn query_cursor() -> Option<CURSORINFO> {
+    let mut cursor = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    (unsafe { GetCursorInfo(&mut cursor) } != 0).then_some(cursor)
+}
+
 /// 按屏幕像素计算里程。只有光标隐藏且被固定时才估算原始移动距离。
 /// Raw Input 不提供鼠标的实际 CPI，锁定时按 800 CPI 估算，避免受显示缩放影响。
 #[optimize(speed)]
@@ -239,7 +293,60 @@ fn move_mm(last: POINT, cursor: &CURSORINFO, m: &RAWMOUSE, dpi: impl FnOnce() ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluenttime_core::daytime::{DayStart, FixedOffset};
     use windows_sys::Win32::UI::WindowsAndMessaging::CURSOR_SHOWING;
+
+    const TZ: FixedOffset = FixedOffset(8 * 3600);
+    const IDLE_SECS: i64 = 300;
+    const RI_MOUSE_LEFT_UP: u16 = 0x0002;
+
+    fn raw_key(vkey: u16, make: u16, flags: u16) -> RAWKEYBOARD {
+        RAWKEYBOARD {
+            MakeCode: make,
+            Flags: flags,
+            VKey: vkey,
+            ..Default::default()
+        }
+    }
+
+    fn raw_mouse(us_flags: u16, button_flags: u16, button_data: u16, dx: i32, dy: i32) -> RAWMOUSE {
+        let mut m = RAWMOUSE {
+            usFlags: us_flags,
+            lLastX: dx,
+            lLastY: dy,
+            ..Default::default()
+        };
+        m.Anonymous.Anonymous.usButtonFlags = button_flags;
+        m.Anonymous.Anonymous.usButtonData = button_data;
+        m
+    }
+
+    fn showing_cursor(x: i32, y: i32) -> CURSORINFO {
+        CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            flags: CURSOR_SHOWING,
+            ptScreenPos: POINT { x, y },
+            ..Default::default()
+        }
+    }
+
+    fn away_recorder_with_cursor(tracker: &mut InputTracker) -> Recorder {
+        let mut rec = Recorder::new(DayStart::default());
+        rec.set_foreground(Some(1), 0);
+        // 离开前先建立一次 last_pt 基线
+        assert!(tracker.on_mouse_with(
+            raw_mouse(0, 0, 0, 1, 0),
+            &mut rec,
+            100,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(rec.go_away(100, 400));
+        assert!(rec.is_away());
+        assert_eq!(rec.current_app(), None);
+        rec
+    }
 
     #[test]
     fn raw_motion_requires_a_hidden_stationary_cursor_and_relative_input() {
@@ -272,5 +379,210 @@ mod tests {
             move_mm(POINT { x: 2000, y: 100 }, &cursor, &mouse, || 96.0),
             0.0
         );
+    }
+
+    #[test]
+    fn zero_motion_mouse_and_key_up_do_not_wake_away() {
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+
+        // 无线鼠标 5 分钟休眠空包（零位移、无按键、无滚轮）
+        assert!(!tracker.on_mouse_with(
+            raw_mouse(0, 0, 0, 0, 0),
+            &mut rec,
+            403,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        // 绝对坐标模式但光标原地未动
+        assert!(!tracker.on_mouse_with(
+            raw_mouse(MOUSE_MOVE_ABSOLUTE, 0, 0, 32768, 32768),
+            &mut rec,
+            404,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!tracker.on_mouse_with(
+            raw_mouse(MOUSE_MOVE_ABSOLUTE, 0, 0, 0, 0),
+            &mut rec,
+            405,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        // 仅鼠标按键抬起或滚轮增量为 0
+        assert!(!tracker.on_mouse_with(
+            raw_mouse(0, RI_MOUSE_LEFT_UP, 0, 0, 0),
+            &mut rec,
+            406,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!tracker.on_mouse_with(
+            raw_mouse(0, RI_MOUSE_WHEEL as u16, 0, 0, 0),
+            &mut rec,
+            407,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        // 键抬起与无效键码
+        assert!(!tracker.on_key(
+            raw_key(u16::from(b'A'), 0x1E, RI_KEY_BREAK as u16),
+            &mut rec,
+            408,
+            &TZ,
+            IDLE_SECS,
+        ));
+        assert!(!tracker.on_key(raw_key(0, 0, 0), &mut rec, 409, &TZ, IDLE_SECS));
+        assert!(!tracker.on_key(raw_key(0xFF, 0, 0), &mut rec, 410, &TZ, IDLE_SECS));
+
+        assert!(rec.is_away());
+        assert_eq!(rec.away_since(), Some(100));
+        // AWAY 期间不得丢弃 last_pt，确保后续绝对坐标真实移动能立即识别
+        assert_eq!(tracker.last_pt.map(|p| (p.x, p.y)), Some((500, 500)));
+        assert!(rec.live_delta(410).input.is_empty());
+    }
+
+    #[test]
+    fn real_key_press_and_hold_wake_and_count() {
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+
+        // 真实按键按下：立即唤醒并计 1 次按键
+        assert!(tracker.on_key(
+            raw_key(u16::from(b'A'), 0x1E, 0),
+            &mut rec,
+            450,
+            &TZ,
+            IDLE_SECS
+        ));
+        assert!(!rec.is_away());
+        assert_eq!(rec.current_app(), Some(1));
+        assert_eq!(rec.live_delta(451).input[0].counts.keys, 1);
+
+        // 长按重复：仍视为有效活跃输入，但不重复累加按键次数
+        assert!(tracker.on_key(
+            raw_key(u16::from(b'A'), 0x1E, 0),
+            &mut rec,
+            451,
+            &TZ,
+            IDLE_SECS
+        ));
+        assert_eq!(rec.live_delta(452).input[0].counts.keys, 1);
+
+        // 抬起不触发 note_input，但正常释放键状态
+        assert!(!tracker.on_key(
+            raw_key(u16::from(b'A'), 0x1E, RI_KEY_BREAK as u16),
+            &mut rec,
+            452,
+            &TZ,
+            IDLE_SECS,
+        ));
+        assert!(tracker.on_key(
+            raw_key(u16::from(b'A'), 0x1E, 0),
+            &mut rec,
+            453,
+            &TZ,
+            IDLE_SECS
+        ));
+        assert_eq!(rec.live_delta(454).input[0].counts.keys, 2);
+    }
+
+    #[test]
+    fn real_mouse_click_xbutton_scroll_and_move_wake_and_count() {
+        // 1. 左键点击唤醒并计数
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+        assert!(tracker.on_mouse_with(
+            raw_mouse(0, RI_MOUSE_LEFT_DOWN, 0, 0, 0),
+            &mut rec,
+            450,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!rec.is_away());
+        assert_eq!(rec.live_delta(451).input[0].counts.lclick, 1);
+
+        // 2. XBUTTON1 / XBUTTON2 按下也能唤醒
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+        assert!(tracker.on_mouse_with(
+            raw_mouse(0, RI_MOUSE_BUTTON_4_DOWN, 0, 0, 0),
+            &mut rec,
+            450,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!rec.is_away());
+
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+        assert!(tracker.on_mouse_with(
+            raw_mouse(0, RI_MOUSE_BUTTON_5_DOWN, 0, 0, 0),
+            &mut rec,
+            450,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!rec.is_away());
+
+        // 3. 非零滚轮（含负向水平滚轮）唤醒并计滚轮格数
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+        assert!(tracker.on_mouse_with(
+            raw_mouse(0, RI_MOUSE_HWHEEL as u16, (-120i16) as u16, 0, 0),
+            &mut rec,
+            450,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!rec.is_away());
+        assert_eq!(rec.live_delta(451).input[0].counts.scroll, 1);
+
+        // 4. 相对位移唤醒并累计鼠标移动距离
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+        assert!(tracker.on_mouse_with(
+            raw_mouse(0, 0, 0, 12, 0),
+            &mut rec,
+            450,
+            IDLE_SECS,
+            || Some(showing_cursor(512, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!rec.is_away());
+        assert!(rec.live_delta(451).input[0].counts.mouse_mm >= 3);
+
+        // 5. 绝对坐标真实移动（即使 lLastX==0 && lLastY==0，靠保留的 last_pt 判断光标真动）立即唤醒并计数
+        let mut tracker = InputTracker::default();
+        let mut rec = away_recorder_with_cursor(&mut tracker);
+        // 先来一次空包确认不会抹掉 last_pt
+        assert!(!tracker.on_mouse_with(
+            raw_mouse(MOUSE_MOVE_ABSOLUTE, 0, 0, 0, 0),
+            &mut rec,
+            403,
+            IDLE_SECS,
+            || Some(showing_cursor(500, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(rec.is_away());
+        assert!(tracker.on_mouse_with(
+            raw_mouse(MOUSE_MOVE_ABSOLUTE, 0, 0, 0, 0),
+            &mut rec,
+            450,
+            IDLE_SECS,
+            || Some(showing_cursor(520, 500)),
+            |_, _| 96.0,
+        ));
+        assert!(!rec.is_away());
+        assert!(rec.live_delta(451).input[0].counts.mouse_mm >= 5);
     }
 }

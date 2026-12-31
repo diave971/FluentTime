@@ -245,8 +245,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_INPUT => {
             with_daemon(|d| {
+                let idle_secs = i64::from(d.config.record.idle_secs());
                 let Daemon { input, rec, tz, .. } = d;
-                input.on_wm_input(lp, rec, tz, i64::from(d.config.record.idle_secs()));
+                if input.on_wm_input(lp, rec, tz, idle_secs) {
+                    d.on_valid_wm_input();
+                }
             });
         }
         foreground::WM_APP_FOREGROUND => {

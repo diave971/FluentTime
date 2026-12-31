@@ -19,7 +19,7 @@
     <value>FluentTime 背景記錄服務</value>
   </data>
   <data name="WidgetRingDisplayName" xml:space="preserve">
-    <value>螢幕概覽（環形）</value>
+    <value>螢幕概覽</value>
   </data>
   <data name="WidgetRingDescription" xml:space="preserve">
     <value>以分類圓環檢視今日螢幕使用構成與常用應用程式佔比</value>
@@ -28,7 +28,7 @@
     <value>FluentTime 螢幕環形概覽小工具預覽</value>
   </data>
   <data name="WidgetBarsDisplayName" xml:space="preserve">
-    <value>螢幕概覽（柱狀）</value>
+    <value>螢幕概覽</value>
   </data>
   <data name="WidgetBarsDescription" xml:space="preserve">
     <value>以 24 小時堆疊柱狀圖檢視今日使用分佈與常用應用程式</value>

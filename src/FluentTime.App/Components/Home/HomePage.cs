@@ -638,7 +638,7 @@ internal sealed class HomePage : ResponsiveComponent<HomePageProps>
             data.DayStartHour,
             data.DayStartMinute,
             Props.IsDark,
-            barHeight: 30,
+            barHeight: 40,
             onSelectApp: appId => Props.OnOpenAppDetail(appId, data.Day));
 
         var items = new List<Element> { headerRow, headerDivider, ribbon };

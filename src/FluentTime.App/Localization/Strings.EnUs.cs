@@ -10,7 +10,6 @@ internal static class StringsEnUs
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [" · 首位应用 {0}"] = " · Top app: {0}",
-            [".NET 10 Native AOT 声明式 WinUI 3 UI 框架"] = "Declarative WinUI 3 UI framework on .NET 10 Native AOT",
             ["0 分钟"] = "0 min",
             ["04:00（默认）"] = "04:00 (Default)",
             ["1 小时"] = "1 hr",
@@ -110,8 +109,6 @@ internal static class StringsEnUs
             ["上周同日（{0}）"] = "Same day last week ({0})",
             ["上周周报已生成"] = "Last week's report is ready",
             ["上方向键"] = "Up Arrow",
-            ["上游项目（2026 年修改派生，承继 Rust 核心采集与统计逻辑）"] = "Upstream project (modified and derived in 2026, inheriting the Rust collection and analytics core)",
-            ["上游项目（Mystic-Stars/echo）"] = "Upstream project (Mystic-Stars/echo)",
             ["下一周"] = "Next week",
             ["下一天"] = "Next day",
             ["下一年"] = "Next year",
@@ -436,7 +433,6 @@ internal static class StringsEnUs
             ["当日活跃应用 {0} 个"] = "{0} active apps that day",
             ["当日达到 80% 与 100% 时发送带此应用图标的系统通知"] = "Send a system notification with this app's icon at 80% and 100% of the daily limit",
             ["往日回响"] = "Last week's echo",
-            ["微软原生 Fluent 2 系统矢量图标集"] = "Native Microsoft Fluent 2 system vector icon set",
             ["快速暂停记录"] = "Quick pause tracking",
             ["总体完成度 {0}%"] = "Overall progress {0}%",
             ["总时长"] = "Total time",
@@ -596,7 +592,6 @@ internal static class StringsEnUs
             ["本周期最晚使用记录"] = "Latest activity in this period",
             ["本周期累计屏幕活跃 {0}，活跃 {1} 天，日均 {2}，共敲击键盘 {3} 次。"] = "Total active screen time {0} across {1} active days, averaging {2}/day with {3} keystrokes.",
             ["本周每日应用堆叠"] = "Daily app breakdown this week",
-            ["本地 WAL 模式轻量持久化存储引擎"] = "Lightweight local persistent storage engine in WAL mode",
             ["本地存储"] = "Local storage",
             ["本地汇总周报、月报与年度回顾，支持一键隐私脱敏后导出分享"] = "Local weekly, monthly, and yearly summaries with one-click privacy redaction for sharing",
             ["本月每天"] = "Daily this month",
@@ -902,5 +897,9 @@ internal static class StringsEnUs
             ["撤销分类修改失败：{0}"] = "Failed to undo category change: {0}",
             ["排除应用失败：{0}"] = "Failed to exclude app: {0}",
             ["已恢复 {0} 的分类为「{1}」"] = "Restored {0}'s category to \"{1}\"",
+            ["{0} 秒"] = "{0} sec",
+            ["{0} – {1} · 无前台活跃记录 · {2}"] = "{0} – {1} · No foreground activity · {2}",
+            ["{0:D2}:{1:D2}:{2:D2} · 该时段无前台活跃记录"] = "{0:D2}:{1:D2}:{2:D2} · No foreground activity in this slot",
+            ["已放大至 {0} · 滚轮缩放，拖拽平移，右键复位"] = "Zoomed to {0} · Scroll to zoom, drag to pan, right-click to reset",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 }
