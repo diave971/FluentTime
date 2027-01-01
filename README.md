@@ -96,6 +96,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
 
 ## 开源协议
 
-本项目按 [GNU GPL-3.0-only](LICENSE) 开源，不提供任何担保。
+本项目按 [GNU GPL-3.0](LICENSE) 开源，不提供任何担保。
 
-FluentTime 由 `diave971` 基于 [Mystic-Stars/echo](https://github.com/Mystic-Stars/echo)（Copyright © Mystic-Stars and contributors，GPL-3.0-only）于 2026 年修改派生，保留并改动了其 Rust 后台采集与统计核心，重写了桌面界面与 FFI 层。完整第三方依赖声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
+FluentTime 由 `diave971` 基于 [Mystic-Stars/echo](https://github.com/Mystic-Stars/echo)（Copyright © Mystic-Stars and contributors，GPL-3.0）于 2026 年修改派生，保留并改动了其 Rust 后台采集与统计核心，重写了桌面界面与 FFI 层。完整第三方依赖声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。
+
+## 社区与友链
+
+- 在 [LINUX DO](https://linux.do/) 开源推广，欢迎各位佬友来交流、提 Issue 和 PR。

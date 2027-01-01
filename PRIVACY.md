@@ -6,7 +6,7 @@
 
 ## 中文版
 
-FluentTime 是一款**完全离线、隐私优先**的 Windows 原生屏幕使用时间与键鼠活跃统计工具，以 [GNU GPL-3.0-only](LICENSE) 协议开源。
+FluentTime 是一款**完全离线、隐私优先**的 Windows 原生屏幕使用时间与键鼠活跃统计工具，以 [GNU GPL-3.0](LICENSE) 协议开源。
 
 ### 1. 我们不会收集、存储或上传的数据
 - **绝不记录按键内容或按键顺序**：不会记录你输入过的任何文字、密码、聊天内容或输入序列。
@@ -36,7 +36,7 @@ FluentTime 全部源代码公开托管于 <https://github.com/diave971/FluentTim
 
 ## English Version
 
-FluentTime is a **100% offline, privacy-first** native screen time and input activity tracker for Windows, open-sourced under [GNU GPL-3.0-only](LICENSE).
+FluentTime is a **100% offline, privacy-first** native screen time and input activity tracker for Windows, open-sourced under [GNU GPL-3.0](LICENSE).
 
 ### 1. What We Never Collect, Store, or Transmit
 - **No keystroke content or keystroke sequences**: FluentTime never logs typed text, passwords, messages, or input order.

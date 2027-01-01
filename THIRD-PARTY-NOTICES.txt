@@ -1,7 +1,7 @@
 FluentTime 第三方组件与许可声明 / Third-Party Notices
 ======================================================
 
-FluentTime 以 GNU General Public License v3.0 only（GPL-3.0-only）开源发布，
+FluentTime 以 GNU General Public License v3.0（GPL-3.0）开源发布，
 完整协议文本见仓库根目录 LICENSE 文件。
 FluentTime 包含或基于下列开源项目、框架、图标库与依赖组件构建，谨向各位作者致谢。
 
@@ -11,14 +11,14 @@ FluentTime 包含或基于下列开源项目、框架、图标库与依赖组件
 ------------------------------------------------------------------------
 https://github.com/Mystic-Stars/echo
 Copyright (C) Mystic-Stars and contributors
-License: GNU General Public License v3.0 only (GPL-3.0-only)
+License: GNU General Public License v3.0 (GPL-3.0)
 
 修改声明（GPL-3.0 §5(a)）：
 FluentTime 由 diave971 基于 Mystic-Stars/echo 于 2026 年修改派生而成。
 本派生版本保留并修改了 Mystic-Stars/echo 的 Rust 后台窗口/键鼠采集守护进程、
 SQLite 数据库结构与离线统计核心逻辑，同时全新构建了基于 Microsoft.UI.Reactor
 （.NET 10 Native AOT）的 Windows 11 原生界面与 csbindgen FFI 桥接层。
-FluentTime 严格继续遵循 GPL-3.0-only 开源条款对外发布；完整 GPL-3.0 协议文本
+FluentTime 严格继续遵循 GPL-3.0 开源条款对外发布；完整 GPL-3.0 协议文本
 请参见仓库根目录 LICENSE 文件。
 
 
@@ -100,7 +100,7 @@ https://www.apache.org/licenses/LICENSE-2.0）：
   Rust Standard Library   MIT OR Apache-2.0    https://www.rust-lang.org
 
 间接依赖的许可信息可通过 `cargo metadata` 或 `cargo tree` 查询，涵盖 MIT、Apache-2.0、
-Unlicense、Zlib 与 Unicode-3.0 等开源许可，均兼容 GPL-3.0-only。
+Unlicense、Zlib 与 Unicode-3.0 等开源许可，均兼容 GPL-3.0。
 
 
 ------------------------------------------------------------------------
